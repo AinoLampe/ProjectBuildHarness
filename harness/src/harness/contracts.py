@@ -14,11 +14,12 @@ on failure before giving up loudly.
 import json
 import re
 from collections.abc import Callable, Collection
-from typing import Literal, Protocol
+from typing import Literal, Protocol, Self
 
-from pydantic import BaseModel, ValidationError, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
-from harness.core.errors import StageError
+from harness.core.errors import DagReferenceError, StageError
+from harness.dag import normalise_ticket_id
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*\n(.*?)```", re.DOTALL)
 
@@ -109,17 +110,81 @@ class TicketConnections(BaseModel):
     blocks: list[str] = []
     relates_to: list[str] = []
 
+    @field_validator("depends_on", "blocks", "relates_to")
+    @classmethod
+    def _normalise_ids(cls, value: list[str]) -> list[str]:
+        """Bare 3-digit ids however the model spelled them (`T-010`, `010-x`);
+        a reference to the overview (`000`) is dropped — never a node."""
+        ids: list[str] = []
+        for item in value:
+            if not item.strip():
+                continue
+            try:
+                ids.append(normalise_ticket_id(item))
+            except DagReferenceError as exc:
+                raise ValueError(str(exc)) from exc
+        return [i for i in ids if i != "000"]
+
+
+_TICKET_ID_RE = re.compile(r"^\d{3}$")
+_EPIC_ID_RE = re.compile(r"^E\d{2}$")
+
+
+class Epic(BaseModel):
+    """A vertically cohesive slice of the concept delivering one externally
+    observable capability, verifiable by an end-to-end acceptance test
+    (T-640, concept v1.1 section 9)."""
+
+    id: str
+    slug: str
+    goal: str
+    capability: str
+    acceptance_scenarios: list[str] = Field(min_length=1)
+    depends_on_epics: list[str] = []
+    definition_of_done: str
+
+    @field_validator("id")
+    @classmethod
+    def _valid_id(cls, value: str) -> str:
+        if _EPIC_ID_RE.match(value) is None:
+            raise ValueError(f"epic id must look like E01, got {value!r}")
+        return value
+
+
+class EpicPlan(BaseModel):
+    """Stage 2's first output: the overview prose plus at least one epic."""
+
+    overview_md: str
+    epics: list[Epic] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique_epic_ids(self) -> Self:
+        ids = [epic.id for epic in self.epics]
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"duplicate epic ids in the epic plan: {ids}")
+        return self
+
 
 class TicketItem(BaseModel):
     id: str
     slug: str
     body: str
+    epic: str
+    tests: list[str] = Field(min_length=1)
     phase: str | None = None
     connections: TicketConnections = TicketConnections()
 
+    @field_validator("id")
+    @classmethod
+    def _valid_id(cls, value: str) -> str:
+        if _TICKET_ID_RE.match(value) is None:
+            raise ValueError(f"ticket id must be 3 digits, got {value!r}")
+        return value
+
 
 class TicketSet(BaseModel):
-    """Stage 2's ticket batch (concept §9) — the overview is `tickets[0]`."""
+    """One epic's ticket batch (concept section 9); the overview is not a
+    ticket here — it comes from the `EpicPlan`."""
 
     tickets: list[TicketItem]
 

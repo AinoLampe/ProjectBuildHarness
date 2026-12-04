@@ -7,6 +7,7 @@ import pytest
 
 from harness.core.errors import DagCycleError
 from harness.stages.implement import (
+    EpicSpec,
     diff_changed_paths,
     parse_ticket_file,
     plan_build_order,
@@ -15,6 +16,9 @@ from harness.stages.implement import (
 
 TICKET_010 = """# T-010 — Scaffolding
 
+### Epic
+E01
+
 ## Connections
 - depends on:
 - blocks: 020
@@ -22,13 +26,19 @@ TICKET_010 = """# T-010 — Scaffolding
 
 TICKET_020 = """# T-020 — Core
 
+### Epic
+E01
+
 ## Connections
 - depends on: 010
 - blocks:
 """
 
-CYCLIC_A = "# T-010\n\n## Connections\n- depends on: 020\n"
-CYCLIC_B = "# T-020\n\n## Connections\n- depends on: 010\n"
+EPIC = EpicSpec(
+    id="E01", path=Path("E01-core.md"), depends_on_epics=[], ticket_ids=[], scenarios=[]
+)
+CYCLIC_A = "# T-010\n\n### Epic\nE01\n\n## Connections\n- depends on: 020\n"
+CYCLIC_B = "# T-020\n\n### Epic\nE01\n\n## Connections\n- depends on: 010\n"
 
 
 def test_parse_ticket_file_derives_id_from_filename() -> None:
@@ -49,7 +59,7 @@ def test_plan_build_order_respects_dependencies() -> None:
         parse_ticket_file(Path("spec/tickets/020-core.md"), TICKET_020),
         parse_ticket_file(Path("spec/tickets/010-scaffolding.md"), TICKET_010),
     ]
-    order = plan_build_order(specs)
+    order = [i for _epic, ids in plan_build_order(specs, [EPIC]) for i in ids]
     assert order.index("T-010") < order.index("T-020")
 
 
@@ -59,30 +69,30 @@ def test_plan_build_order_raises_on_cycle() -> None:
         parse_ticket_file(Path("spec/tickets/020-b.md"), CYCLIC_B),
     ]
     with pytest.raises(DagCycleError):
-        plan_build_order(specs)
+        plan_build_order(specs, [EPIC])
 
 
 def test_plan_build_order_handles_empty_list() -> None:
-    assert plan_build_order([]) == []
+    assert plan_build_order([], []) == []
 
 
 def test_connections_referencing_the_t_prefixed_form_normalise_correctly() -> None:
     # a model writing "depends on: T-010" (not the bare "010") must not
     # become the nonsensical "T-T-010" (T-360).
-    text = "# T-020\n\n## Connections\n- depends on: T-010\n"
+    text = "# T-020\n\n### Epic\nE01\n\n## Connections\n- depends on: T-010\n"
     spec = parse_ticket_file(Path("spec/tickets/020-core.md"), text)
     assert spec.depends_on == ["T-010"]
 
 
 def test_connections_referencing_the_overview_are_dropped_not_fatal() -> None:
-    text = "# T-010\n\n## Connections\n- depends on: 000\n"
+    text = "# T-010\n\n### Epic\nE01\n\n## Connections\n- depends on: 000\n"
     spec = parse_ticket_file(Path("spec/tickets/010-scaffolding.md"), text)
     assert spec.depends_on == []
 
 
 def test_parse_ticket_file_extracts_declared_test_scope() -> None:
     text = (
-        "# T-010\n\n## Connections\n- depends on:\n\n"
+        "# T-010\n\n### Epic\nE01\n\n## Connections\n- depends on:\n\n"
         "### Tests\n- tests/unit/test_dag.py\n- tests/unit/test_folder.py\n"
     )
     spec = parse_ticket_file(Path("spec/tickets/010-scaffolding.md"), text)

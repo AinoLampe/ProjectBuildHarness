@@ -891,3 +891,8 @@ Deviations: ObjectiveResult gained a 'details' per-check output map so synthetic
 Review dialogue: per-round resolution reports and findings ledger persisted under journal/<unit>/round-NN-*; objective-red rounds yield F-OBJ findings without calling the reviewer; missing reports yield F-RPT-1; exhaustion escalates with numbered proposals (reviewer-generated, fixed fallback); resolve --choose N records the choice and restarts the unit; crash-resume from round files.
 
 Deviations: Pre-existing test_sandbox docker test fails (no docker daemon), unrelated
+
+## T-640 — T-640
+Stage 2 is now two-level: one epic_plan call then one epic_tickets call per epic, both validated contracts (EpicPlan, TicketSet with mandatory epic/tests). The harness renders overview (with epic order and tickets per epic), epics/E0N-slug.md and ticket files with Epic/Tests/Connections sections. Closure rule, epic DAG and ticket DAG validated; Stage 3 reads epic files and orders epics then tickets via topological_order_grouped; status lists epics with done/pending counts; tickets.md template retired.
+
+Deviations: A ticket's Epic section is mandatory in parse_ticket_file (StageError otherwise); dependent test fixtures updated accordingly

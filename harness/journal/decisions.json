@@ -46,5 +46,17 @@
     "conflict": "retry_budget vs max_review_rounds",
     "resolution": "retry_budget stays as a deprecated alias (warning on load); setting both is a config error",
     "reasoning": "Backward-compatible configs without silent ambiguity"
+  },
+  {
+    "ticket": "T-640",
+    "conflict": "Where the epic-plan graph and closure rule are checked",
+    "resolution": "Contracts check shape only (ids, min counts); acyclicity, unknown refs and the closure rule are pure functions in stages/tickets.py raising DagCycleError/DagReferenceError/EpicClosureError",
+    "reasoning": "These errors must surface as typed harness errors, not as pydantic ValidationErrors that would trigger a pointless re-ask"
+  },
+  {
+    "ticket": "T-640",
+    "conflict": "Overview written when",
+    "resolution": "000-overview.md, epic files and tickets are written only after every call and validation succeeded; prompts get the overview rendered in memory",
+    "reasoning": "A failed or rejected Stage 2 never leaves a half-written spec/tickets/ behind"
   }
 ]

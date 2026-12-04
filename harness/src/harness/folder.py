@@ -72,6 +72,14 @@ class ProjectFolder:
         return self.spec_dir / "tickets"
 
     @property
+    def spec_tickets_epics_dir(self) -> Path:
+        return self.spec_tickets_dir / "epics"
+
+    def spec_epic_md(self, epic_id: str, slug: str) -> Path:
+        """`spec/tickets/epics/E0N-<slug>.md` (T-640)."""
+        return self.spec_tickets_epics_dir / f"{epic_id}-{slug}.md"
+
+    @property
     def spec_tickets_deferred_dir(self) -> Path:
         """Base directory for tickets written for a not-yet-active phase
         (T-540); tickets for phase `<id>` live under `<this>/<id>/`."""

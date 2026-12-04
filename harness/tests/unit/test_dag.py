@@ -3,7 +3,12 @@
 import pytest
 
 from harness.core.errors import DagCycleError, DagReferenceError
-from harness.dag import TicketNode, normalise_ticket_id, topological_order
+from harness.dag import (
+    TicketNode,
+    normalise_ticket_id,
+    topological_order,
+    topological_order_grouped,
+)
 
 
 def test_empty_dag_yields_empty_order() -> None:
@@ -121,3 +126,25 @@ def test_normalise_ticket_id_handles_every_spelling(raw: str, expected: str) -> 
 def test_normalise_ticket_id_rejects_unparseable_input() -> None:
     with pytest.raises(DagReferenceError):
         normalise_ticket_id("not-a-ticket-id")
+
+
+def test_topological_order_grouped_orders_groups_then_nodes() -> None:
+    groups = {
+        "E02": [TicketNode(id="T-030", depends_on=["T-020"])],
+        "E01": [TicketNode(id="T-020"), TicketNode(id="T-010", blocks=["T-020"])],
+    }
+    assert topological_order_grouped(groups, {"E02": ["E01"]}) == [
+        ("E01", ["T-010", "T-020"]),
+        ("E02", ["T-030"]),
+    ]
+
+
+def test_topological_order_grouped_raises_at_either_level() -> None:
+    with pytest.raises(DagCycleError):
+        topological_order_grouped({"A": [], "B": []}, {"A": ["B"], "B": ["A"]})
+    with pytest.raises(DagReferenceError):
+        topological_order_grouped({"A": []}, {"A": ["Z"]})
+    with pytest.raises(DagCycleError):
+        topological_order_grouped(
+            {"A": [TicketNode(id="1", depends_on=["2"]), TicketNode(id="2", depends_on=["1"])]}, {}
+        )

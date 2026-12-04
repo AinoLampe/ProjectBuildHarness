@@ -24,7 +24,17 @@ EXPECTED_VARIABLES: dict[str, set[str]] = {
     "concept_revise": {"concept", "resolutions"},
     "guidelines": {"concept", "project_state"},
     "guidelines_consolidation": {"concept", "guidelines"},
-    "tickets": {"concept", "guidelines", "phasing", "project_state"},
+    "epic_plan": {"concept", "guidelines", "phasing", "project_state"},
+    "epic_tickets": {
+        "concept",
+        "guidelines",
+        "project_state",
+        "overview",
+        "epic_id",
+        "epic_file",
+        "earlier_tickets",
+        "next_ticket_number",
+    },
     "implement_bootstrap": {
         "ticket_id",
         "ticket_text",

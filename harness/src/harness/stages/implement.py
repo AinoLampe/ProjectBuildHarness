@@ -23,7 +23,7 @@ from harness.contracts import (
 )
 from harness.core.clock import Clock
 from harness.core.errors import EscalationRequired, StageError
-from harness.dag import TicketNode, normalise_ticket_id, topological_order
+from harness.dag import TicketNode, normalise_ticket_id, topological_order_grouped
 from harness.folder import ProjectFolder
 from harness.freeze import is_stale, read_frozen
 from harness.journal import (
@@ -55,6 +55,11 @@ _CONNECTIONS_LINE_RE = re.compile(r"-\s*(depends on|blocks)\s*:\s*(.*)", re.IGNO
 _FILENAME_NUMBER_RE = re.compile(r"^(\d{3})")
 _TESTS_SECTION_RE = re.compile(r"###\s*Tests\s*\n(.*?)(?=\n##|\Z)", re.IGNORECASE | re.DOTALL)
 _BULLET_LINE_RE = re.compile(r"^-\s*(.+)$")
+_EPIC_SECTION_RE = re.compile(r"###\s*Epic\s*\n\s*(E\d{2})\b", re.IGNORECASE)
+_EPIC_DEPS_RE = re.compile(r"-\s*depends on epics\s*:\s*(.*)", re.IGNORECASE)
+_EPIC_ID_IN_TEXT_RE = re.compile(r"\bE\d{2}\b")
+_EPIC_FILENAME_RE = re.compile(r"^(E\d{2})-")
+_SECTION_RE = r"###\s*{name}\s*\n(.*?)(?=\n###\s|\Z)"
 FINAL_ACCEPTANCE_MARKER = "__final_acceptance__"
 
 
@@ -66,6 +71,18 @@ class TicketSpec:
     depends_on: list[str]
     blocks: list[str]
     test_paths: list[str] = field(default_factory=list[str])
+    epic: str = ""
+
+
+@dataclass(frozen=True)
+class EpicSpec:
+    """An epic as read back from `spec/tickets/epics/E0N-<slug>.md` (T-640)."""
+
+    id: str
+    path: Path
+    depends_on_epics: list[str]
+    ticket_ids: list[str]
+    scenarios: list[str]
 
 
 def _parse_ids(raw: str) -> list[str]:
@@ -119,6 +136,12 @@ def parse_ticket_file(path: Path, text: str) -> TicketSpec:
             depends_on = _parse_ids(ids_text)
         elif kind == "blocks":
             blocks = _parse_ids(ids_text)
+    epic_match = _EPIC_SECTION_RE.search(text)
+    if epic_match is None:
+        raise StageError(
+            f"ticket file {path.name} has no `### Epic` section naming its epic (E01, ...) — "
+            "regenerate Stage 2; there is no silent default (T-640)"
+        )
     return TicketSpec(
         id=f"T-{number}",
         path=path,
@@ -126,17 +149,67 @@ def parse_ticket_file(path: Path, text: str) -> TicketSpec:
         depends_on=depends_on,
         blocks=blocks,
         test_paths=_parse_test_paths(text),
+        epic=epic_match.group(1).upper(),
     )
 
 
-def plan_build_order(specs: list[TicketSpec]) -> list[str]:
-    """The topological build order over `specs` (T-080); raises
-    `DagCycleError` on a cyclic Connections graph."""
-    nodes = [
-        TicketNode(id=spec.id, depends_on=list(spec.depends_on), blocks=list(spec.blocks))
-        for spec in specs
+def _section(text: str, name: str) -> str:
+    match = re.search(_SECTION_RE.format(name=name), text, re.IGNORECASE | re.DOTALL)
+    return match.group(1).strip() if match else ""
+
+
+def parse_epic_file(path: Path, text: str) -> EpicSpec:
+    """Read an epic file: id (from the filename), `depends on epics`, the
+    ticket ids listed under `### Tickets`, and the acceptance scenarios."""
+    name_match = _EPIC_FILENAME_RE.match(path.name)
+    if name_match is None:
+        raise StageError(f"epic file {path.name} must be named E0N-<slug>.md")
+    deps: list[str] = []
+    for line in _section(text, "Depends on epics").splitlines():
+        dep_match = _EPIC_DEPS_RE.match(line.strip())
+        if dep_match:
+            deps = _EPIC_ID_IN_TEXT_RE.findall(dep_match.group(1).upper())
+    ticket_ids = [
+        f"T-{normalise_ticket_id(bullet.group(1))}"
+        for line in _section(text, "Tickets").splitlines()
+        if (bullet := _BULLET_LINE_RE.match(line.strip()))
     ]
-    return topological_order(nodes)
+    scenarios = [
+        bullet.group(1).strip()
+        for line in _section(text, "Acceptance scenarios").splitlines()
+        if (bullet := _BULLET_LINE_RE.match(line.strip()))
+    ]
+    return EpicSpec(
+        id=name_match.group(1),
+        path=path,
+        depends_on_epics=deps,
+        ticket_ids=ticket_ids,
+        scenarios=scenarios,
+    )
+
+
+def plan_build_order(specs: list[TicketSpec], epics: list[EpicSpec]) -> list[tuple[str, list[str]]]:
+    """Epics in topological order of the epic DAG, tickets in topological
+    order within each epic (T-640). A ticket naming an epic with no epic
+    file is an error (`StageError`); a cyclic graph raises `DagCycleError`."""
+    known = {epic.id for epic in epics}
+    for spec in specs:
+        if spec.epic not in known:
+            raise StageError(
+                f"ticket {spec.id} names epic {spec.epic!r}, but no such epic file exists "
+                "under spec/tickets/epics/"
+            )
+    groups = {
+        epic.id: [
+            TicketNode(id=spec.id, depends_on=list(spec.depends_on), blocks=list(spec.blocks))
+            for spec in specs
+            if spec.epic == epic.id
+        ]
+        for epic in epics
+    }
+    return topological_order_grouped(
+        groups, {epic.id: list(epic.depends_on_epics) for epic in epics}
+    )
 
 
 def snapshot_tree(root: Path) -> dict[Path, tuple[int, int]]:
@@ -259,6 +332,7 @@ class ImplementStage:
             version_dir / "guidelines.md",
             self.folder.requirements_md,
             *ticket_paths,
+            *sorted(self.folder.spec_tickets_epics_dir.glob("E*.md")),
         ]
 
     @property
@@ -587,7 +661,12 @@ class ImplementStage:
             spec.id: spec
             for spec in (parse_ticket_file(p, guard.read_text(p) or "") for p in ticket_paths)
         }
-        order = plan_build_order(list(specs.values()))
+        epic_specs = [
+            parse_epic_file(p, guard.read_text(p) or "")
+            for p in sorted(folder.spec_tickets_epics_dir.glob("E*.md"))
+        ]
+        grouped_order = plan_build_order(list(specs.values()), epic_specs)
+        order = [ticket_id for _epic, ids in grouped_order for ticket_id in ids]
 
         state = resume_state(
             folder, all_units=[*order, FINAL_ACCEPTANCE_MARKER], frozen_version=self.frozen_version

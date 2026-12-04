@@ -110,11 +110,11 @@ def test_open_questions_parses_severity_tagged_items() -> None:
 
 def test_ticket_set_parses_connections() -> None:
     text = (
-        '{"tickets": [{"id": "000", "slug": "overview", "body": "Index."}, '
-        '{"id": "010", "slug": "core", "body": "Do it.", "phase": "phase-1", '
-        '"connections": {"depends_on": ["000"], "blocks": [], "relates_to": []}}]}'
+        '{"tickets": [{"id": "010", "slug": "core", "body": "Do it.", "phase": "phase-1", '
+        '"epic": "E01", "tests": ["tests/test_core.py"], '
+        '"connections": {"depends_on": ["T-005"], "blocks": [], "relates_to": []}}]}'
     )
     result = parse_structured(text, TicketSet)
-    assert len(result.tickets) == 2
-    assert result.tickets[1].connections.depends_on == ["000"]
-    assert result.tickets[1].phase == "phase-1"
+    assert result.tickets[0].connections.depends_on == ["005"]
+    assert result.tickets[0].phase == "phase-1"
+    assert result.tickets[0].epic == "E01"

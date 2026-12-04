@@ -80,7 +80,14 @@ def test_every_spec_stage_receives_the_project_state(tmp_path: Path) -> None:
 
     marker = folder.read_text(folder.spec_project_state_md) or ""
     assert marker
-    covered = {"brainstorm", "concept_write", "concept_self_review", "guidelines", "tickets"}
+    covered = {
+        "brainstorm",
+        "concept_write",
+        "concept_self_review",
+        "guidelines",
+        "epic_plan",
+        "epic_tickets",
+    }
     seen: set[str] = set()
     for (prompt, files), (template, _version) in zip(
         text_adapter.calls, text_adapter.templates, strict=True

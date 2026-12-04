@@ -38,7 +38,7 @@ from harness.journal import (
 )
 from harness.orchestrator import Orchestrator
 from harness.sandbox import Sandbox
-from harness.stages.implement import parse_ticket_file
+from harness.stages.implement import parse_epic_file, parse_ticket_file
 from harness.stages.survey import read_survey_mode
 
 app = typer.Typer(help="AI harness for project initialisation.")
@@ -241,6 +241,7 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
         outcome = latest_gate_outcome(folder, stage)
         typer.echo(f"  - {stage}: {outcome.decision if outcome is not None else 'pending'}")
     typer.echo(f"  - implement: {'done' if progress else 'pending'} ({len(progress)} ticket(s))")
+    _echo_epics(folder, {entry.ticket for entry in progress})
     typer.echo()
 
     if not run_log:
@@ -270,6 +271,23 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     typer.echo(f"Decisions: {len(decisions)} entries")
     for decision in decisions:
         typer.echo(f"  - {decision.ticket or 'unscoped'}: {decision.resolution}")
+
+
+def _echo_epics(folder: ProjectFolder, done_ids: set[str]) -> None:
+    """One line per epic with its ticket counts done/pending (T-640)."""
+    if not folder.spec_tickets_epics_dir.is_dir():
+        return
+    epics = [
+        parse_epic_file(p, folder.read_text(p) or "")
+        for p in sorted(folder.spec_tickets_epics_dir.glob("E*.md"))
+    ]
+    if not epics:
+        return
+    typer.echo("Epics:")
+    for epic in epics:
+        done = sum(1 for tid in epic.ticket_ids if tid in done_ids)
+        pending = len(epic.ticket_ids) - done
+        typer.echo(f"  - {epic.id}: {done} done / {pending} pending")
 
 
 def _units_in_review(folder: ProjectFolder) -> list[tuple[str, list[RoundRecord]]]:

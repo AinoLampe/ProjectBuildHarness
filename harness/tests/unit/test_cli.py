@@ -178,6 +178,24 @@ def test_status_prints_progress_and_decisions(tmp_path: Path) -> None:
     assert "y wins" in result.stdout
 
 
+def test_status_lists_epics_with_done_and_pending_ticket_counts(tmp_path: Path) -> None:
+    from harness.contracts import Epic
+    from harness.stages.tickets import render_epic_md
+    from tests.fakes.fake_tickets import epic_json
+
+    folder = seed_project(tmp_path)
+    epic = Epic.model_validate(epic_json("E01", "core"))
+    folder.write_text(
+        folder.spec_epic_md(epic.id, epic.slug), render_epic_md(epic, ["010", "020", "030"])
+    )
+    record_progress(folder, ProgressEntry(timestamp=FIXED, ticket="T-010", summary="done"))
+
+    result = runner.invoke(app, ["status", "--project", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "E01: 1 done / 2 pending" in result.stdout
+
+
 def test_status_shows_open_escalations_before_progress(tmp_path: Path) -> None:
     from harness.journal import EscalationRecord, record_escalation
 
@@ -380,7 +398,7 @@ def _seed_phased_project(tmp_path: Path) -> ProjectFolder:
         "  - id: phase-2\n    name: Later\n    active: false\n"
         "stop_after_active_phase: true\n",
     )
-    folder.write_text(folder.spec_tickets_dir / "010-thing.md", "# T-010\n")
+    folder.write_text(folder.spec_tickets_dir / "010-thing.md", "# T-010\n\n### Epic\nE01\n")
     record_progress(folder, ProgressEntry(timestamp=FIXED, ticket="T-010", summary="done"))
     folder.write_text(
         folder.spec_tickets_deferred_phase_dir("phase-2") / "020-later.md", "# T-020\n"
@@ -411,7 +429,7 @@ def test_phase_next_refuses_while_the_active_phase_is_incomplete(tmp_path: Path)
         "  - id: phase-2\n    name: Later\n    active: false\n"
         "stop_after_active_phase: true\n",
     )
-    folder.write_text(folder.spec_tickets_dir / "010-thing.md", "# T-010\n")
+    folder.write_text(folder.spec_tickets_dir / "010-thing.md", "# T-010\n\n### Epic\nE01\n")
     # no progress recorded for T-010 — the phase isn't complete
 
     result = runner.invoke(app, ["phase", "--project", str(tmp_path), "--next"])

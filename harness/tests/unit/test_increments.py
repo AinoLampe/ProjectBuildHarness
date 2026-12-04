@@ -24,6 +24,7 @@ from harness.journal import (
 )
 from harness.stages.concept import ConceptStage
 from tests.fakes.fake_text import FakeTextAdapter
+from tests.fakes.fake_tickets import single_epic_script
 from tests.unit.test_concept_stage import (
     NO_BLOCKING_QUESTIONS,
     READY_CONCEPT_WITH_PHASING,
@@ -89,7 +90,6 @@ def test_changed_requirements_archive_the_old_spec_and_start_inc_0002(tmp_path: 
         CONSOLIDATION_NO_CONFLICT,
         GUIDELINES_TEXT,
         NO_BLOCKING,
-        TICKETS_RESPONSE,
     )
 
     text = FakeTextAdapter(
@@ -99,7 +99,7 @@ def test_changed_requirements_archive_the_old_spec_and_start_inc_0002(tmp_path: 
             gen(NO_BLOCKING),
             gen(GUIDELINES_TEXT),
             gen(CONSOLIDATION_NO_CONFLICT),
-            gen(TICKETS_RESPONSE),
+            *single_epic_script(),
         ]
     )
     orchestrator.concept_adapter = orchestrator.guidelines_adapter = text

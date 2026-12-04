@@ -24,6 +24,7 @@ from harness.sandbox import CommandResult, Sandbox
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
 from tests.fakes.fake_reviewer import review_result
 from tests.fakes.fake_text import FakeTextAdapter
+from tests.fakes.fake_tickets import single_epic_script
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -60,19 +61,6 @@ GUIDELINES_TEXT = "# Guidelines\n\nTest-first, typed, small modules."
 CONSOLIDATION_NO_CONFLICT = (
     '{"conflict_found": false, "conflict": null, "resolution": null, "revised_concept": null}'
 )
-
-TICKETS_RESPONSE = """
-## TICKET: 000-overview
-### Goal
-Index ticket: dependency graph and build order.
-
-## TICKET: 010-thing
-### Goal
-Implement the first thing.
-
-### Connections
-- depends on:
-"""
 
 CONFIG_YAML = """
 project:
@@ -126,7 +114,7 @@ def text_script(concept_text: str = READY_CONCEPT) -> list[GenerationResult | Ex
         GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),  # self-review
         GenerationResult(text=GUIDELINES_TEXT, usage=TokenUsage(10, 10)),  # guidelines
         GenerationResult(text=CONSOLIDATION_NO_CONFLICT, usage=TokenUsage(10, 10)),
-        GenerationResult(text=TICKETS_RESPONSE, usage=TokenUsage(10, 10)),  # tickets
+        *single_epic_script(),  # epic plan + one epic's tickets
     ]
 
 

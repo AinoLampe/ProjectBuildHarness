@@ -23,6 +23,7 @@ from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
 from tests.fakes.fake_inspector import FakeInspector, inspect_result
 from tests.fakes.fake_reviewer import review_result
 from tests.fakes.fake_text import FakeTextAdapter
+from tests.fakes.fake_tickets import single_epic_script
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -55,19 +56,6 @@ GUIDELINES_TEXT = "# Guidelines\n\nBest practices."
 CONSOLIDATION_NO_CONFLICT = (
     '{"conflict_found": false, "conflict": null, "resolution": null, "revised_concept": null}'
 )
-
-TICKETS_RESPONSE = """
-## TICKET: 000-overview
-### Goal
-Index.
-
-## TICKET: 010-thing
-### Goal
-Do the thing.
-
-### Connections
-- depends on:
-"""
 
 CONFIG_YAML = """
 project:
@@ -133,7 +121,7 @@ def setup_orchestrator(
             GenerationResult(
                 text=CONSOLIDATION_NO_CONFLICT, usage=TokenUsage(10, 10)
             ),  # consolidation
-            GenerationResult(text=TICKETS_RESPONSE, usage=TokenUsage(10, 10)),  # tickets
+            *single_epic_script(),  # epic plan + one epic's tickets
         ]
     )
     coding_agent = FakeCodingAgent(
@@ -239,7 +227,7 @@ def test_crash_and_resume_skips_completed_text_stages(tmp_path: Path) -> None:
         script=[
             GenerationResult(text=GUIDELINES_TEXT, usage=TokenUsage(10, 10)),
             GenerationResult(text=CONSOLIDATION_NO_CONFLICT, usage=TokenUsage(10, 10)),
-            GenerationResult(text=TICKETS_RESPONSE, usage=TokenUsage(10, 10)),
+            *single_epic_script(),
         ]
     )
     coding_agent = FakeCodingAgent(
@@ -265,7 +253,7 @@ def test_crash_and_resume_skips_completed_text_stages(tmp_path: Path) -> None:
 
     orchestrator.run()
 
-    assert len(text_adapter.calls) == 3  # guidelines + consolidation + tickets — concept skipped
+    assert len(text_adapter.calls) == 4  # guidelines + consolidation + epic plan + tickets
 
 
 def test_budget_halt_before_exceeding_cap(tmp_path: Path) -> None:
@@ -398,9 +386,7 @@ def test_editing_an_approved_artifact_forces_the_gate_to_run_again(tmp_path: Pat
     # a fresh concept *generation* (apply_gate re-approves the edited text
     # directly; no adapter call is needed for concept itself).
     folder.write_text(folder.spec_concept_md, READY_CONCEPT + "\n## Extra\nedited by hand.\n")
-    orchestrator.tickets_adapter = FakeTextAdapter(
-        script=[GenerationResult(text=TICKETS_RESPONSE, usage=TokenUsage(10, 10))]
-    )
+    orchestrator.tickets_adapter = FakeTextAdapter(script=[*single_epic_script()])
     orchestrator.coding_adapter = FakeCodingAgent(
         script=[
             ScriptedRun(result=agent_ok("reimplemented")),
@@ -444,7 +430,7 @@ def test_crash_before_gate_approval_regates_the_existing_artifact_without_regene
         script=[
             GenerationResult(text=GUIDELINES_TEXT, usage=TokenUsage(10, 10)),
             GenerationResult(text=CONSOLIDATION_NO_CONFLICT, usage=TokenUsage(10, 10)),
-            GenerationResult(text=TICKETS_RESPONSE, usage=TokenUsage(10, 10)),
+            *single_epic_script(),
         ]
     )
     gate_calls: list[str] = []
@@ -478,7 +464,7 @@ def test_crash_before_gate_approval_regates_the_existing_artifact_without_regene
     assert gate_calls  # the gate ran on the pre-existing artifact
     # only guidelines + consolidation + tickets called the shared adapter —
     # concept generation never consumed any of its scripted items
-    assert len(text_adapter.calls) == 3
+    assert len(text_adapter.calls) == 4
 
 
 def test_run_log_has_one_entry_per_text_adapter_call_with_template_identity(
@@ -490,14 +476,15 @@ def test_run_log_has_one_entry_per_text_adapter_call_with_template_identity(
     call_entries = [
         e for e in read_run_log(folder) if e.event is None and e.provider_or_agent == "anthropic"
     ]
-    assert len(call_entries) == len(text_adapter.calls) == 6
+    assert len(call_entries) == len(text_adapter.calls) == 7
     assert [e.prompt_template for e in call_entries] == [
         "brainstorm",
         "concept_write",
         "concept_self_review",
         "guidelines",
         "guidelines_consolidation",
-        "tickets",
+        "epic_plan",
+        "epic_tickets",
     ]
     assert all(e.prompt_version == "v1" for e in call_entries)
     assert all(e.wall_time_s >= 0 for e in call_entries)
@@ -576,9 +563,7 @@ def test_editing_concept_after_freeze_reflows_and_invalidates_downstream(tmp_pat
     # editing concept.md re-approves the existing (edited) text directly —
     # no fresh concept generation — but invalidates tickets, so the tickets/
     # implement fakes need a second round's worth of scripted responses.
-    tickets_round: list[GenerationResult | Exception] = [
-        GenerationResult(text=TICKETS_RESPONSE, usage=TokenUsage(10, 10))
-    ]
+    tickets_round: list[GenerationResult | Exception] = [*single_epic_script()]
     orchestrator, folder, _text, _coding = setup_orchestrator(tmp_path)
     orchestrator.run()
     old_version = latest_version(folder)
@@ -637,9 +622,7 @@ def test_from_tickets_invalidates_tickets_and_regenerates_without_touching_conce
 ) -> None:
     from harness.freeze import latest_version
 
-    tickets_round: list[GenerationResult | Exception] = [
-        GenerationResult(text=TICKETS_RESPONSE, usage=TokenUsage(10, 10))
-    ]
+    tickets_round: list[GenerationResult | Exception] = [*single_epic_script()]
     orchestrator, folder, _text, _coding = setup_orchestrator(tmp_path)
     orchestrator.run()
     version_after_first = latest_version(folder)

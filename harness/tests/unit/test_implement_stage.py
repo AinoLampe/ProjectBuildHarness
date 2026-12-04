@@ -8,6 +8,7 @@ import pytest
 from harness.adapters.claude_code import ReviewResult
 from harness.adapters.coding import AgentResult
 from harness.adapters.text import TokenUsage
+from harness.contracts import Epic
 from harness.core.clock import FrozenClock
 from harness.core.errors import EscalationRequired, StageError
 from harness.folder import ProjectFolder
@@ -15,8 +16,10 @@ from harness.freeze import freeze_spec
 from harness.journal import ProgressEntry, latest_escalation_for, record_progress
 from harness.sandbox import CommandResult, Sandbox
 from harness.stages.implement import ImplementStage
+from harness.stages.tickets import render_epic_md
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
 from tests.fakes.fake_reviewer import review_result
+from tests.fakes.fake_tickets import epic_json
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -70,20 +73,27 @@ def make_agent_result(summary: str = "did it") -> AgentResult:
     return agent_ok(summary)
 
 
+def write_epic(folder: ProjectFolder, epic_id: str = "E01") -> None:
+    epic = Epic.model_validate(epic_json(epic_id, "core"))
+    folder.write_text(folder.spec_epic_md(epic.id, epic.slug), render_epic_md(epic))
+
+
 def setup_project(tmp_path: Path) -> tuple[ProjectFolder, str]:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.requirements_md, "build a thing")
     folder.write_text(folder.spec_concept_md, "# Concept")
     folder.write_text(folder.spec_guidelines_md, "# Guidelines")
     frozen = freeze_spec(folder, FrozenClock(FIXED))
+    write_epic(folder)
     folder.write_text(
         folder.spec_tickets_dir / "010-scaffolding.md",
-        "# T-010\n\n## Connections\n- depends on:\n- blocks: 020\n",
+        "# T-010\n\n### Epic\nE01\n\n## Connections\n- depends on:\n- blocks: 020\n",
     )
     folder.write_text(
         folder.spec_tickets_dir / "020-core.md",
-        "# T-020\n\n## Connections\n- depends on: 010\n",
+        "# T-020\n\n### Epic\nE01\n\n## Connections\n- depends on: 010\n",
     )
+    write_epic(folder)
     return folder, frozen.version
 
 
@@ -256,9 +266,11 @@ def test_declared_test_scope_runs_pytest_scoped_not_the_whole_suite(tmp_path: Pa
     folder.write_text(folder.spec_concept_md, "# Concept")
     folder.write_text(folder.spec_guidelines_md, "# Guidelines")
     frozen = freeze_spec(folder, FrozenClock(FIXED))
+    write_epic(folder)
     folder.write_text(
         folder.spec_tickets_dir / "010-scaffolding.md",
-        "# T-010\n\n## Connections\n- depends on:\n\n### Tests\n- tests/unit/test_dag.py\n",
+        "# T-010\n\n### Epic\nE01\n\n## Connections\n- depends on:\n\n"
+        "### Tests\n- tests/unit/test_dag.py\n",
     )
     sandbox = RecordingSandbox(folder.root)
     coding_agent = FakeCodingAgent(script=[ScriptedRun(result=make_agent_result())])

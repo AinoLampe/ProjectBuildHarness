@@ -82,3 +82,34 @@ def topological_order(nodes: list[TicketNode]) -> list[str]:
         raise DagCycleError(f"ticket dependency graph has a cycle among: {remaining}")
 
     return order
+
+
+def topological_order_grouped(
+    groups: dict[str, list[TicketNode]], group_deps: dict[str, list[str]]
+) -> list[tuple[str, list[str]]]:
+    """Group order (a topological order over the groups' own dependency
+    graph), then node order within each group (T-640). A node may only be
+    ordered by edges inside its own group here; cross-group edges are the
+    caller's closure rule. `DagCycleError`/`DagReferenceError` at either
+    level."""
+    group_nodes = [
+        TicketNode(id=group_id, depends_on=list(group_deps.get(group_id, [])))
+        for group_id in groups
+    ]
+    for group_id in group_deps:
+        if group_id not in groups:
+            raise DagReferenceError(f"group_deps names unknown group {group_id!r}")
+    ordered: list[tuple[str, list[str]]] = []
+    for group_id in topological_order(group_nodes):
+        members = groups[group_id]
+        member_ids = {node.id for node in members}
+        local = [
+            TicketNode(
+                id=node.id,
+                depends_on=[d for d in node.depends_on if d in member_ids],
+                blocks=[b for b in node.blocks if b in member_ids],
+            )
+            for node in members
+        ]
+        ordered.append((group_id, topological_order(local)))
+    return ordered
