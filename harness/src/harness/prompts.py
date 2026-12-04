@@ -23,7 +23,7 @@ NAMED_TEMPLATES = (
     "implement_bootstrap",
     "review_gate",
     "final_acceptance",
-    "implement_retry",
+    "implement_round",
     "concept_revise",
     "survey_summarise",
     "review_proposals",

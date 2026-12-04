@@ -1,12 +1,49 @@
 """Reference `CodingAgentAdapter` double: simulates writing `src/` (and
 journal) files from a script, no real agent or spend (guidelines §4.3)."""
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from harness.adapters.coding import AgentResult
+from harness.adapters.text import TokenUsage
 from harness.core.errors import AdapterError
 from harness.sandbox import Sandbox
+
+
+def report_json(
+    summary: str = "implemented",
+    *,
+    responses: list[tuple[str, str, str]] | None = None,
+    open_questions: list[str] | None = None,
+    decisions: list[tuple[str, str, str]] | None = None,
+    deviations: list[str] | None = None,
+) -> str:
+    """The `ResolutionReport` JSON an implementer ends its turn with (T-660)."""
+    return json.dumps(
+        {
+            "summary": summary,
+            "changed_files": [],
+            "deviations": deviations or [],
+            "decisions": [
+                {"conflict": c, "resolution": r, "reasoning": w} for c, r, w in decisions or []
+            ],
+            "finding_responses": [
+                {"finding_id": i, "action": a, "explanation": e} for i, a, e in responses or []
+            ],
+            "open_questions": open_questions or [],
+        }
+    )
+
+
+def agent_ok(summary: str = "implemented", *, cost_usd: float = 0.0, **kwargs: Any) -> AgentResult:
+    return AgentResult(
+        success=True,
+        summary=report_json(summary, **kwargs),
+        usage=TokenUsage(1, 1),
+        cost_usd=cost_usd,
+    )
 
 
 @dataclass(frozen=True)

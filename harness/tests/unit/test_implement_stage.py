@@ -15,7 +15,7 @@ from harness.freeze import freeze_spec
 from harness.journal import ProgressEntry, latest_escalation_for, record_progress
 from harness.sandbox import CommandResult, Sandbox
 from harness.stages.implement import ImplementStage
-from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun
+from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
 from tests.fakes.fake_reviewer import review_result
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
@@ -67,7 +67,7 @@ class RecordingSandbox(Sandbox):
 
 
 def make_agent_result(summary: str = "did it") -> AgentResult:
-    return AgentResult(success=True, summary=summary, usage=TokenUsage(1, 1), cost_usd=0.0)
+    return agent_ok(summary)
 
 
 def setup_project(tmp_path: Path) -> tuple[ProjectFolder, str]:
@@ -87,14 +87,16 @@ def setup_project(tmp_path: Path) -> tuple[ProjectFolder, str]:
     return folder, frozen.version
 
 
-def make_stage(folder: ProjectFolder, version: str, *, retry_budget: int = 2) -> ImplementStage:
+def make_stage(
+    folder: ProjectFolder, version: str, *, max_review_rounds: int = 3
+) -> ImplementStage:
     return ImplementStage(
         folder=folder,
         frozen_version=version,
         clock=FrozenClock(FIXED),
         sandbox=ScriptedSandbox(folder.root),
         reviewer=FakeReviewerAdapter(verdicts=[]),
-        retry_budget=retry_budget,
+        max_review_rounds=max_review_rounds,
     )
 
 
@@ -127,7 +129,7 @@ def test_retry_then_success(tmp_path: Path) -> None:
             review_result(passed=True, reasons=[], usage=TokenUsage(0, 0)),
         ]
     )
-    stage = make_stage(folder, version, retry_budget=2)
+    stage = make_stage(folder, version, max_review_rounds=3)
     stage.reviewer = reviewer
 
     stage.run(folder, coding_agent, rendered_prompt="")
@@ -144,20 +146,20 @@ def test_retry_budget_exhaustion_escalates_and_stops(tmp_path: Path) -> None:
     reviewer = FakeReviewerAdapter(
         verdicts=[review_result(passed=False, reasons=["always fails"], usage=TokenUsage(0, 0))]
     )
-    stage = make_stage(folder, version, retry_budget=1)
+    stage = make_stage(folder, version, max_review_rounds=2)
     stage.reviewer = reviewer
 
     with pytest.raises(EscalationRequired):
         stage.run(folder, coding_agent, rendered_prompt="")
 
-    # only T-010 was attempted (2 = retry_budget+1 attempts); T-020 never reached
+    # only T-010 was attempted (2 = max_review_rounds); T-020 never reached
     assert reviewer.calls == ["T-010", "T-010"]
 
     escalation = latest_escalation_for(folder, "T-010")
     assert escalation is not None
-    assert escalation.kind == "retry_exhausted"
+    assert escalation.kind == "review_exhausted"
     assert escalation.resolution is None
-    assert "always fails" in escalation.context
+    assert any("always fails" in f.description for f in escalation.ledger)
 
 
 def test_crash_and_resume_skips_completed_tickets(tmp_path: Path) -> None:
@@ -364,7 +366,7 @@ def test_resolving_an_escalation_injects_the_answer_and_gets_a_fresh_retry_budge
     reviewer = FakeReviewerAdapter(
         verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
     )
-    stage = make_stage(folder, version, retry_budget=1)
+    stage = make_stage(folder, version, max_review_rounds=2)
     stage.reviewer = reviewer
 
     stage.run(folder, coding_agent, rendered_prompt="")

@@ -20,12 +20,16 @@ from harness.folder import ProjectFolder
 from harness.freeze import latest_version
 from harness.gates import GateResponse, apply_gate
 from harness.journal import (
+    EscalationRecord,
     GateOutcome,
+    RoundRecord,
+    choose_proposal,
     latest_gate_outcome,
     open_escalations,
     read_decisions,
     read_increment,
     read_progress,
+    read_rounds,
     read_run_log,
     record_gate_outcome,
     resolve_escalation,
@@ -59,6 +63,13 @@ def _interactive_gate_io(artifact: str) -> GateResponse:
 def _interactive_ask_user(question: str) -> str:
     typer.echo(question)
     return typer.prompt("> ")
+
+
+def _echo_escalation_detail(escalation: EscalationRecord) -> None:
+    for finding in escalation.ledger:
+        typer.echo(f"      finding {finding.render()} [{finding.status}]")
+    for proposal in escalation.proposals:
+        typer.echo(f"      proposal {proposal.id}: {proposal.title} — {proposal.description}")
 
 
 def _merged_rate_table(config: HarnessConfig) -> dict[str, ModelRate]:
@@ -145,7 +156,7 @@ def run(
         raise typer.Exit(code=1)
 
     folder = ProjectFolder(project)
-    config = load_config(folder.harness_config_yaml)
+    config = load_config(folder.harness_config_yaml, on_warning=lambda m: typer.echo(m, err=True))
     orchestrator = build_orchestrator(folder, config, SystemClock())
     if from_stage is not None:
         orchestrator.invalidate_from(from_stage)
@@ -157,9 +168,12 @@ def run(
         typer.echo("Escalated — this run needs human input before it can continue:")
         for warning in result.warnings:
             typer.echo(f"  - {warning}")
+        for escalation in open_escalations(folder):
+            _echo_escalation_detail(escalation)
         typer.echo(
             "Run `harness status --project <dir>` to see open escalations, then "
-            "`harness resolve --project <dir> --ticket <id> --answer ...` to answer one."
+            "`harness resolve --project <dir> --ticket <id> --answer ...` (or `--choose N` "
+            "to pick a numbered proposal) to answer one."
         )
         raise typer.Exit(code=5)
 
@@ -203,6 +217,7 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
             typer.echo(
                 f"  - [{escalation.kind}] {escalation.ticket or 'run'}: {escalation.context}"
             )
+            _echo_escalation_detail(escalation)
         typer.echo()
 
     increment = read_increment(folder)
@@ -241,11 +256,34 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
 
     typer.echo(f"Progress: {len(progress)} entries")
     for entry in progress:
-        typer.echo(f"  - {entry.ticket}: {entry.summary}")
+        rounds = f" [{entry.rounds} round(s)]" if entry.rounds else ""
+        typer.echo(f"  - {entry.ticket}{rounds}: {entry.summary}")
+    for unit_id, unit_rounds in _units_in_review(folder):
+        last = unit_rounds[-1]
+        open_count = sum(1 for f in last.findings.findings if f.status == "open")
+        disputed = sum(1 for f in last.findings.findings if f.status == "declined_rejected")
+        typer.echo(
+            f"  - {unit_id}: {len(unit_rounds)} round(s) used, {open_count} open / "
+            f"{disputed} declined-rejected finding(s)"
+        )
 
     typer.echo(f"Decisions: {len(decisions)} entries")
     for decision in decisions:
         typer.echo(f"  - {decision.ticket or 'unscoped'}: {decision.resolution}")
+
+
+def _units_in_review(folder: ProjectFolder) -> list[tuple[str, list[RoundRecord]]]:
+    """Units with recorded rounds that have no progress entry yet."""
+    done = {entry.ticket for entry in read_progress(folder)}
+    units: list[tuple[str, list[RoundRecord]]] = []
+    root = folder.journal_tickets_dir
+    if root.is_dir():
+        for directory in sorted(p for p in root.iterdir() if p.is_dir()):
+            if directory.name not in done:
+                rounds = read_rounds(folder, directory.name)
+                if rounds:
+                    units.append((directory.name, rounds))
+    return units
 
 
 @app.command(name="survey")
@@ -295,14 +333,24 @@ def resolve(
     ticket: str | None = typer.Option(
         None, "--ticket", help="Ticket id (e.g. T-010), or omit for a run-level escalation."
     ),
-    answer: str = typer.Option(..., "--answer", help="The human's answer/decision."),
+    answer: str | None = typer.Option(None, "--answer", help="The human's answer/decision."),
+    choose: int | None = typer.Option(
+        None, "--choose", help="Pick numbered proposal N from the escalation instead."
+    ),
 ) -> None:
     """Answer an open escalation (T-530) so the next `harness run` retries
     the affected ticket with the answer folded in and a fresh retry budget,
     instead of refusing to touch it again."""
+    if (answer is None) == (choose is None):
+        typer.echo("specify exactly one of --answer or --choose", err=True)
+        raise typer.Exit(code=1)
     folder = ProjectFolder(project)
     try:
-        resolve_escalation(folder, ticket, answer, SystemClock().now())
+        if choose is not None:
+            choose_proposal(folder, ticket, choose, SystemClock().now())
+        else:
+            assert answer is not None
+            resolve_escalation(folder, ticket, answer, SystemClock().now())
     except ValueError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc

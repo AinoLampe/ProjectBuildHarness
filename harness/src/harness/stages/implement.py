@@ -6,10 +6,21 @@ loop with a final acceptance pass against the original requirements.
 
 import asyncio
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from harness.adapters.coding import AgentResult, CodingAgentAdapter
+from harness.adapters.coding import CodingAgentAdapter, InspectorAdapter
+from harness.contracts import (
+    DEFAULT_BLOCKING_SEVERITIES,
+    EscalationProposals,
+    Finding,
+    Proposal,
+    ResolutionReport,
+    ReviewFindings,
+    Severity,
+    parse_structured,
+)
 from harness.core.clock import Clock
 from harness.core.errors import EscalationRequired, StageError
 from harness.dag import TicketNode, normalise_ticket_id, topological_order
@@ -20,15 +31,25 @@ from harness.journal import (
     EscalationRecord,
     ProgressEntry,
     latest_escalation_for,
+    latest_round,
+    read_rounds,
     record_decision,
     record_escalation,
     record_progress,
+    record_round,
     resume_state,
 )
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.sandbox import Sandbox
 from harness.stages.base import StageResult, declared_io_for
-from harness.stages.review import ReviewerAdapter, run_objective_checks, run_review_gate
+from harness.stages.review import (
+    GateResult,
+    ReviewerAdapter,
+    render_ledger,
+    report_finding,
+    run_objective_checks,
+    run_review_gate,
+)
 
 _CONNECTIONS_LINE_RE = re.compile(r"-\s*(depends on|blocks)\s*:\s*(.*)", re.IGNORECASE)
 _FILENAME_NUMBER_RE = re.compile(r"^(\d{3})")
@@ -138,6 +159,78 @@ def diff_changed_paths(
     return sorted(p for p, fingerprint in after.items() if before.get(p) != fingerprint)
 
 
+_FALLBACK_PROPOSALS = (
+    (
+        "Accept the implementer's arguments",
+        "Treat the declined findings as settled in the implementer's favour and pass the unit.",
+        "accept_argument",
+    ),
+    (
+        "Waive the remaining non-blocking findings",
+        "Waive what is left and move on; the findings stay in the journal.",
+        "waive",
+    ),
+    (
+        "Split the ticket",
+        "Split the ticket so the contested part becomes a separate, smaller unit.",
+        "split_ticket",
+    ),
+    (
+        "Retry with a different approach",
+        "Restart the unit with a fresh cap and an explicit instruction to change approach.",
+        "change_approach",
+    ),
+    (
+        "Amend the acceptance criteria",
+        "Correct or clarify the acceptance criteria the dialogue could not agree on.",
+        "amend_criteria",
+    ),
+)
+
+
+@dataclass(frozen=True)
+class RoundContext:
+    """What a unit's round>1 prompt builder receives."""
+
+    round_number: int
+    max_rounds: int
+    ledger: str
+    previous_report: str
+    human_resolution: str | None
+
+
+ReviewCallable = Callable[[int, ReviewFindings | None, str, list[Path]], GateResult]
+
+
+@dataclass(frozen=True)
+class DialogueUnit:
+    """Everything `_run_dialogue` needs about one unit (a ticket, or — T-670
+    — an epic acceptance-test/close unit)."""
+
+    unit_id: str
+    ticket_text: str
+    first_prompt: str
+    round_prompt: Callable[[RoundContext], str]
+    review: ReviewCallable
+    escalation_kind: str = "review_exhausted"
+
+
+@dataclass(frozen=True)
+class DialogueOutcome:
+    report: ResolutionReport | None
+    summary: str
+    rounds: int
+
+
+def _without_objective(ledger: ReviewFindings | None) -> ReviewFindings | None:
+    """Drop synthetic `F-OBJ-*` findings: they are regenerated from the
+    checks of each round, never carried over."""
+    if ledger is None:
+        return None
+    kept = [f for f in ledger.findings if not f.id.startswith("F-OBJ-")]
+    return ledger.model_copy(update={"findings": kept})
+
+
 @dataclass
 class ImplementStage:
     folder: ProjectFolder
@@ -145,7 +238,11 @@ class ImplementStage:
     clock: Clock
     sandbox: Sandbox
     reviewer: ReviewerAdapter
-    retry_budget: int = 2
+    max_review_rounds: int = 3
+    blocking_severities: tuple[Severity, ...] = DEFAULT_BLOCKING_SEVERITIES
+    # read-only agent used to write escalation proposals (T-660); `None` or
+    # a failing/unparseable call falls back to the fixed proposal list
+    proposals_inspector: InspectorAdapter | None = None
     prompt_version: str = DEFAULT_TEMPLATE_VERSION
     template_dir: Path | None = None
     require_tests_green: bool = True
@@ -187,17 +284,34 @@ class ImplementStage:
                 "frozen_concept_path": str(self._frozen_version_dir / "concept.md"),
                 "frozen_guidelines_path": str(self._frozen_version_dir / "guidelines.md"),
                 "overview_path": str(self.folder.spec_tickets_dir / "000-overview.md"),
-                "journal_dir": str(self.folder.journal_dir),
             },
             template_dir=self.template_dir,
         )
 
-    def _render_retry(self, original_prompt: str, reasons: list[str]) -> str:
-        return render_prompt(
-            "implement_retry",
+    def _render_round(self, unit_id: str, ticket_text: str, context: RoundContext) -> str:
+        prompt = render_prompt(
+            "implement_round",
             self.prompt_version,
-            {"original_prompt": original_prompt, "reasons": "; ".join(reasons)},
+            {
+                "ticket_id": unit_id,
+                "ticket_text": ticket_text,
+                "ledger": context.ledger,
+                "previous_report": context.previous_report,
+                "round_number": str(context.round_number),
+                "max_rounds": str(context.max_rounds),
+                "frozen_concept_path": str(self._frozen_version_dir / "concept.md"),
+                "frozen_guidelines_path": str(self._frozen_version_dir / "guidelines.md"),
+            },
             template_dir=self.template_dir,
+        )
+        return self._with_human_resolution(prompt, context.human_resolution)
+
+    @staticmethod
+    def _with_human_resolution(prompt: str, resolution: str | None) -> str:
+        if resolution is None:
+            return prompt
+        return (
+            f"{prompt}\n\n## Human resolution for a previous escalation on this unit:\n{resolution}"
         )
 
     def _render_final_acceptance(self, requirements_text: str, frozen_concept: str) -> str:
@@ -208,40 +322,21 @@ class ImplementStage:
             template_dir=self.template_dir,
         )
 
-    def _implement_one_ticket(self, adapter: CodingAgentAdapter, spec: TicketSpec) -> AgentResult:
-        open_escalation = latest_escalation_for(self.folder, spec.id)
-        if open_escalation is not None and open_escalation.resolution is None:
-            # T-530: never silently re-attempt a ticket with an unresolved
-            # escalation — that would thrash the same failure every run.
-            raise EscalationRequired(
-                f"{spec.id} has an open escalation from a previous run; resolve it with "
-                f"`harness resolve --ticket {spec.id} --answer ...` before running again: "
-                f"{open_escalation.context}"
-            )
+    # -- the review dialogue -------------------------------------------------
 
-        prompt = self._render_bootstrap(spec.id, spec.text)
-        if open_escalation is not None and open_escalation.resolution is not None:
-            # a resolved escalation gets a fresh retry budget (below) and
-            # the human's answer folded into the bootstrap prompt
-            prompt += (
-                "\n\n## Human resolution for a previous escalation on this ticket:\n"
-                f"{open_escalation.resolution}"
-            )
-
-        attempt = 0
-        max_attempts = self.retry_budget + 1
-
-        while True:
-            attempt += 1
-            before = snapshot_tree(self.folder.src_dir)
-            agent_result = adapter.run(self.folder.root, prompt, self.sandbox)
-            changed_paths = diff_changed_paths(before, snapshot_tree(self.folder.src_dir))
-            gate_result = asyncio.run(
+    def _ticket_unit(self, spec: TicketSpec, human_resolution: str | None) -> DialogueUnit:
+        def review(
+            round_number: int,
+            prior: ReviewFindings | None,
+            report_md: str,
+            changed: list[Path],
+        ) -> GateResult:
+            return asyncio.run(
                 run_review_gate(
                     ticket_id=spec.id,
                     ticket_text=spec.text,
                     test_paths=spec.test_paths,
-                    changed_paths=changed_paths or [self.folder.src_dir],
+                    changed_paths=changed or [self.folder.src_dir],
                     sandbox=self.sandbox,
                     adapter=self.reviewer,
                     prompt_version=self.prompt_version,
@@ -250,28 +345,208 @@ class ImplementStage:
                     require_llm_review=self.require_llm_review,
                     concept_path=str(self._frozen_version_dir / "concept.md"),
                     guidelines_path=str(self._frozen_version_dir / "guidelines.md"),
+                    round_number=round_number,
+                    prior_findings=prior,
+                    resolution_report=report_md,
+                    blocking_severities=set(self.blocking_severities),
                 )
             )
-            if gate_result.passed:
-                return agent_result
-            if attempt >= max_attempts:
-                record_escalation(
-                    self.folder,
-                    EscalationRecord(
-                        timestamp=self.clock.now(),
-                        kind="retry_exhausted",
-                        ticket=spec.id,
-                        context=(
-                            f"failed the review gate after {attempt} attempt(s). "
-                            f"Reasons: {gate_result.reasons}"
+
+        first_prompt = self._with_human_resolution(
+            self._render_bootstrap(spec.id, spec.text), human_resolution
+        )
+        return DialogueUnit(
+            unit_id=spec.id,
+            ticket_text=spec.text,
+            first_prompt=first_prompt,
+            round_prompt=lambda ctx: self._render_round(spec.id, spec.text, ctx),
+            review=review,
+        )
+
+    def _escalate_ambiguity(self, unit: DialogueUnit, questions: list[str]) -> None:
+        context = "the implementer raised open question(s) before review: " + "; ".join(questions)
+        record_escalation(
+            self.folder,
+            EscalationRecord(
+                timestamp=self.clock.now(), kind="ambiguity", ticket=unit.unit_id, context=context
+            ),
+        )
+        raise EscalationRequired(
+            f"{unit.unit_id} raised open question(s); answer them with "
+            f"`harness resolve --ticket {unit.unit_id} --answer ...` before running again: "
+            + "; ".join(questions)
+        )
+
+    def _proposals(
+        self, unit: DialogueUnit, ledger: ReviewFindings, last_report: str
+    ) -> list[Proposal]:
+        if self.proposals_inspector is not None:
+            prompt = render_prompt(
+                "review_proposals",
+                self.prompt_version,
+                {
+                    "ticket_text": unit.ticket_text,
+                    "ledger": render_ledger(ledger),
+                    "last_report": last_report or "(no report)",
+                },
+                template_dir=self.template_dir,
+            )
+            result = self.proposals_inspector.inspect(prompt)
+            try:
+                return parse_structured(result.summary, EscalationProposals).proposals
+            except StageError:
+                pass
+        open_ids = [f.id for f in ledger.unresolved()]
+        return [
+            Proposal(id=i, title=title, description=text, action=action, finding_ids=open_ids)  # type: ignore[arg-type]  # fixed literals
+            for i, (title, text, action) in enumerate(_FALLBACK_PROPOSALS, 1)
+        ]
+
+    def _run_dialogue(self, adapter: CodingAgentAdapter, unit: DialogueUnit) -> DialogueOutcome:
+        """Bounded implementer <-> reviewer rounds for one unit (concept
+        §10.3-§10.4): fresh IA and RA processes every round, the round
+        artifacts under `journal/` as the memory; crash-resumable."""
+        escalation = latest_escalation_for(self.folder, unit.unit_id)
+        if escalation is not None and escalation.resolution is None:
+            # T-530: never silently re-attempt a unit with an unresolved escalation
+            raise EscalationRequired(
+                f"{unit.unit_id} has an open escalation from a previous run; resolve it with "
+                f"`harness resolve --ticket {unit.unit_id} --answer ...` (or `--choose N`) "
+                f"before running again: {escalation.context}"
+            )
+        human_resolution = escalation.resolution if escalation is not None else None
+
+        prior: ReviewFindings | None = None
+        previous_report: ResolutionReport | None = None
+        round_number = 1
+        done = read_rounds(self.folder, unit.unit_id)
+        if done:
+            last = latest_round(self.folder, unit.unit_id)
+            assert last is not None
+            prior, previous_report, round_number = last.findings, last.report, last.round + 1
+            if last.findings.verdict == "pass":
+                summary = last.report.summary if last.report else last.findings.summary
+                return DialogueOutcome(last.report, summary, last.round)
+
+        agent_summary = ""
+        while round_number <= self.max_review_rounds:
+            if round_number == 1:
+                prompt = unit.first_prompt
+            else:
+                prompt = unit.round_prompt(
+                    RoundContext(
+                        round_number=round_number,
+                        max_rounds=self.max_review_rounds,
+                        ledger=render_ledger(
+                            prior.model_copy(update={"findings": prior.unresolved()})
+                            if prior
+                            else None
                         ),
-                    ),
+                        previous_report=previous_report.render() if previous_report else "(none)",
+                        human_resolution=human_resolution,
+                    )
                 )
-                raise EscalationRequired(
-                    f"{spec.id} failed the review gate after {attempt} attempt(s); "
-                    f"escalating to the user. Reasons: {gate_result.reasons}"
+            before = snapshot_tree(self.folder.src_dir)
+            agent_result = adapter.run(self.folder.root, prompt, self.sandbox)
+            changed = diff_changed_paths(before, snapshot_tree(self.folder.src_dir))
+            agent_summary = agent_result.summary
+
+            report: ResolutionReport | None
+            try:
+                report = parse_structured(agent_result.summary, ResolutionReport).model_copy(
+                    update={"round": round_number}
                 )
-            prompt = self._render_retry(prompt, gate_result.reasons)
+                report = report.validate_against(prior)
+            except StageError:
+                report = None  # no re-ask process for agent output (000-overview §6)
+            if report is not None:
+                for decision in report.decisions:
+                    record_decision(
+                        self.folder,
+                        DecisionRecord(
+                            timestamp=self.clock.now(),
+                            ticket=unit.unit_id,
+                            conflict=decision.conflict,
+                            resolution=decision.resolution,
+                            reasoning=decision.reasoning,
+                        ),
+                    )
+                if report.open_questions:
+                    self._escalate_ambiguity(unit, report.open_questions)
+
+            for_review = _without_objective(prior)
+            rpt_findings: list[Finding] = []
+            if report is None:
+                rpt_findings = [
+                    report_finding(
+                        round_number,
+                        "the implementer produced no valid ResolutionReport this round",
+                    )
+                ]
+                for_review = (
+                    for_review
+                    or ReviewFindings(round=round_number - 1, verdict="changes_requested")
+                ).model_copy(
+                    update={
+                        "findings": [*(for_review.findings if for_review else []), *rpt_findings]
+                    }
+                )
+            gate = unit.review(
+                round_number, for_review, report.render() if report else "(no report)", changed
+            )
+            ledger = gate.findings or ReviewFindings(
+                round=round_number, verdict="pass" if gate.passed else "changes_requested"
+            )
+            if gate.llm_verdict is None and prior is not None and not gate.passed:
+                # objective red, no reviewer turn: keep the prior findings and
+                # attach the fresh synthetic F-OBJ blockers
+                kept = _without_objective(for_review)
+                ledger = ledger.model_copy(
+                    update={"findings": [*(kept.findings if kept else []), *ledger.findings]}
+                )
+            elif rpt_findings and not any(f.id == rpt_findings[0].id for f in ledger.findings):
+                ledger = ledger.model_copy(update={"findings": [*ledger.findings, *rpt_findings]})
+            ledger = ledger.model_copy(update={"round": round_number}).validate_verdict(
+                self.blocking_severities
+            )
+            record_round(self.folder, unit.unit_id, round_number, report, ledger)
+
+            if gate.passed and ledger.verdict == "pass":
+                summary = (report.summary if report else "") or agent_summary
+                return DialogueOutcome(report, summary, round_number)
+            prior, previous_report = ledger, report
+            round_number += 1
+
+        assert prior is not None
+        proposals = self._proposals(
+            unit, prior, previous_report.render() if previous_report else ""
+        )
+        record_escalation(
+            self.folder,
+            EscalationRecord(
+                timestamp=self.clock.now(),
+                kind=unit.escalation_kind,
+                ticket=unit.unit_id,
+                context=(
+                    f"{unit.unit_id} did not pass review within {self.max_review_rounds} "
+                    f"round(s); {len(prior.unresolved())} unresolved finding(s)"
+                ),
+                ledger=prior.unresolved(),
+                proposals=proposals,
+            ),
+        )
+        raise EscalationRequired(
+            f"{unit.unit_id} failed review after {self.max_review_rounds} round(s); escalating "
+            f"to the user. Unresolved: {[f.render() for f in prior.unresolved()]}. "
+            "Pick a proposal with `harness resolve --choose N`."
+        )
+
+    def _implement_one_ticket(
+        self, adapter: CodingAgentAdapter, spec: TicketSpec
+    ) -> DialogueOutcome:
+        escalation = latest_escalation_for(self.folder, spec.id)
+        resolution = escalation.resolution if escalation is not None else None
+        return self._run_dialogue(adapter, self._ticket_unit(spec, resolution))
 
     def run(
         self, folder: ProjectFolder, adapter: CodingAgentAdapter, rendered_prompt: str
@@ -325,14 +600,16 @@ class ImplementStage:
                 continue
             implemented_any = True
             spec = specs[ticket_id]
-            agent_result = self._implement_one_ticket(adapter, spec)
+            outcome = self._implement_one_ticket(adapter, spec)
             record_progress(
                 folder,
                 ProgressEntry(
                     timestamp=self.clock.now(),
                     ticket=ticket_id,
-                    summary=agent_result.summary,
+                    summary=outcome.summary,
+                    deviations=outcome.report.deviations if outcome.report else [],
                     frozen_version=self.frozen_version,
+                    rounds=outcome.rounds,
                 ),
             )
 
@@ -357,8 +634,11 @@ class ImplementStage:
             final_verdict = self.reviewer.review(
                 FINAL_ACCEPTANCE_MARKER, [folder.src_dir], frozen.concept_text, "", final_prompt
             )
+            final_ledger = final_verdict.findings.validate_verdict(self.blocking_severities)
             summary = (
-                "; ".join(final_verdict.reasons) if final_verdict.reasons else "no drift found"
+                "; ".join(f.render() for f in final_ledger.unresolved())
+                if final_ledger.unresolved()
+                else "no drift found"
             )
             record_progress(
                 folder,
@@ -369,7 +649,7 @@ class ImplementStage:
                     frozen_version=self.frozen_version,
                 ),
             )
-            if not final_verdict.passed:
+            if final_ledger.verdict != "pass":
                 record_escalation(
                     folder,
                     EscalationRecord(

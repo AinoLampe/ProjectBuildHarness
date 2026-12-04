@@ -262,6 +262,8 @@ class _RecordingInspector:
     folder: ProjectFolder
     clock: Clock
     guard: BudgetGuard
+    stage: str = "survey"
+    template: str = "survey_summarise"
 
     def inspect(self, prompt: str) -> AgentResult:
         start = time.perf_counter()
@@ -271,10 +273,10 @@ class _RecordingInspector:
             self.folder,
             RunLogEntry(
                 timestamp=self.clock.now(),
-                stage="survey",
+                stage=self.stage,
                 provider_or_agent="claude-code",
                 model=self.model,
-                prompt_template="survey_summarise",
+                prompt_template=self.template,
                 prompt_version="-",
                 input_tokens=result.usage.input_tokens,
                 output_tokens=result.usage.output_tokens,
@@ -282,7 +284,7 @@ class _RecordingInspector:
                 wall_time_s=elapsed,
             ),
         )
-        self.guard.record_direct_cost("survey", result.cost_usd)
+        self.guard.record_direct_cost(self.stage, result.cost_usd)
         return result
 
 
@@ -788,13 +790,26 @@ class Orchestrator:
             self.clock,
             self.budget_guard,
         )
+        proposals_inspector: InspectorAdapter | None = None
+        if isinstance(self.reviewer_adapter, InspectorAdapter):
+            proposals_inspector = _RecordingInspector(
+                self.reviewer_adapter,
+                self.config.models.review.model,
+                self.folder,
+                self.clock,
+                self.budget_guard,
+                stage="implement",
+                template="review_proposals",
+            )
         stage = ImplementStage(
             folder=self.folder,
             frozen_version=frozen_version,
             clock=self.clock,
             sandbox=self.sandbox,
             reviewer=reviewer_adapter,
-            retry_budget=self.config.implementation.retry_budget,
+            max_review_rounds=self.config.implementation.max_review_rounds,
+            blocking_severities=tuple(self.config.implementation.blocking_severities),
+            proposals_inspector=proposals_inspector,
             prompt_version=self.config.prompts.version,
             template_dir=self.config.prompts.template_dir,
             require_tests_green=self.config.implementation.review.require_tests_green,

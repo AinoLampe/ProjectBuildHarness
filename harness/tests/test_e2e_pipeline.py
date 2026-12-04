@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 from harness.adapters.claude_code import ReviewResult
-from harness.adapters.coding import AgentResult
 from harness.adapters.text import GenerationResult, TokenUsage
 from harness.budget import BudgetGuard
 from harness.config import load_config
@@ -22,7 +21,7 @@ from harness.gates import GateIO, GateResponse
 from harness.journal import read_decisions, read_progress
 from harness.orchestrator import Orchestrator
 from harness.sandbox import CommandResult, Sandbox
-from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun
+from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
 from tests.fakes.fake_reviewer import review_result
 from tests.fakes.fake_text import FakeTextAdapter
 
@@ -133,16 +132,8 @@ def text_script(concept_text: str = READY_CONCEPT) -> list[GenerationResult | Ex
 
 def coding_script() -> list[ScriptedRun | Exception]:
     return [
-        ScriptedRun(
-            result=AgentResult(
-                success=True, summary="implemented", usage=TokenUsage(1, 1), cost_usd=0.0
-            )
-        ),
-        ScriptedRun(
-            result=AgentResult(
-                success=True, summary="matches requirements", usage=TokenUsage(1, 1), cost_usd=0.0
-            )
-        ),
+        ScriptedRun(result=agent_ok("implemented")),
+        ScriptedRun(result=agent_ok("matches requirements")),
     ]
 
 

@@ -4,14 +4,16 @@ implement/review stages to the Claude Code agent; the `provider`/`agent` fields
 exist for v1 pluggability but other values are rejected with a clear message.
 """
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 from pydantic_core import ErrorDetails
 
 from harness.budget import RATE_TABLE
+from harness.contracts import Severity
 from harness.core.errors import ConfigError
 
 GatePolicy = Literal["interactive", "auto_approve"]
@@ -107,7 +109,12 @@ class ReviewPolicy(_Strict):
 class ImplementationConfig(_Strict):
     order: Literal["dependency_graph"] = "dependency_graph"
     review: ReviewPolicy = ReviewPolicy()
-    retry_budget: int = 2
+    # Deprecated alias (T-660): `max_review_rounds = retry_budget + 1`.
+    retry_budget: int | None = None
+    # Implementer/reviewer rounds per unit before escalation (concept §10.3).
+    max_review_rounds: int = 3
+    # Findings of these severities block a `pass` (T-650).
+    blocking_severities: list[Severity] = ["blocker", "major"]
     # `single` (default): everything in the requirements is in scope now and
     # the concept may not defer scope. `concept_decides` keeps the v0
     # phasing behaviour, dormant by default (T-620, concept §6.3).
@@ -116,6 +123,24 @@ class ImplementationConfig(_Strict):
     # Bounds a single `claude -p` implementer/reviewer invocation (T-380) so
     # a wedged agent process cannot block an unattended run forever.
     agent_timeout_s: float = 1800.0
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_alias_and_replacement_together(cls, data: object) -> object:
+        if isinstance(data, dict):
+            keys = set(cast("dict[str, object]", data))
+            if {"retry_budget", "max_review_rounds"} <= keys:
+                raise ValueError(
+                    "implementation.retry_budget (deprecated) and implementation."
+                    "max_review_rounds are both set — remove retry_budget"
+                )
+        return cast("object", data)
+
+    @model_validator(mode="after")
+    def _apply_deprecated_retry_budget(self) -> "ImplementationConfig":
+        if self.retry_budget is not None:
+            self.max_review_rounds = self.retry_budget + 1
+        return self
 
 
 class SandboxConfig(_Strict):
@@ -188,7 +213,7 @@ def _field_path(error: ErrorDetails) -> str:
     return ".".join(str(part) for part in error["loc"])
 
 
-def load_config(path: Path) -> HarnessConfig:
+def load_config(path: Path, on_warning: Callable[[str], None] | None = None) -> HarnessConfig:
     """Load and validate `harness.config.yaml`, raising `ConfigError` naming
     the offending field on any failure."""
     try:
@@ -207,6 +232,12 @@ def load_config(path: Path) -> HarnessConfig:
         first = exc.errors()[0]
         field = _field_path(first)
         raise ConfigError(f"{field}: {first['msg']}") from exc
+
+    if config.implementation.retry_budget is not None and on_warning is not None:
+        on_warning(
+            "implementation.retry_budget is deprecated: use implementation.max_review_rounds "
+            f"(treated as {config.implementation.retry_budget + 1} = retry_budget + 1)"
+        )
 
     if not config.prompts.template_dir.is_absolute():
         # Resolved against the config file's own directory (T-400), not the

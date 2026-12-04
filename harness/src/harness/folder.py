@@ -6,10 +6,19 @@ that a stage may only read its declared inputs and write its declared outputs.
 import json
 import os
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from harness.core.errors import FolderError
+
+
+@dataclass(frozen=True)
+class RoundPaths:
+    resolution_json: Path
+    resolution_md: Path
+    review_json: Path
+    review_md: Path
 
 
 class ProjectFolder:
@@ -129,6 +138,32 @@ class ProjectFolder:
     @property
     def journal_escalations_json(self) -> Path:
         return self.journal_dir / "escalations.json"
+
+    @property
+    def journal_tickets_dir(self) -> Path:
+        return self.journal_dir / "tickets"
+
+    @property
+    def journal_epics_dir(self) -> Path:
+        return self.journal_dir / "epics"
+
+    def journal_unit_dir(self, unit_id: str) -> Path:
+        """Round artifacts of one unit: `journal/tickets/<T-0NN>/`; epic
+        units (`E0N::<name>`) map to `journal/epics/<E0N>/<name>/` (T-670)."""
+        if "::" in unit_id:
+            epic_id, name = unit_id.split("::", 1)
+            return self.journal_epics_dir / epic_id / name
+        return self.journal_tickets_dir / unit_id
+
+    def journal_round_paths(self, unit_id: str, round_number: int) -> "RoundPaths":
+        directory = self.journal_unit_dir(unit_id)
+        stem = f"round-{round_number:02d}"
+        return RoundPaths(
+            resolution_json=directory / f"{stem}-resolution.json",
+            resolution_md=directory / f"{stem}-resolution.md",
+            review_json=directory / f"{stem}-review.json",
+            review_md=directory / f"{stem}-review.md",
+        )
 
     @property
     def src_dir(self) -> Path:

@@ -162,5 +162,12 @@
     "deviations": [
       "ObjectiveResult gained a 'details' per-check output map so synthetic findings quote the failing check's own tail. The final acceptance pass still reads verdict/reasons (derived from the ledger); applying blocking-severity validation there lands with the config knob in T-660."
     ]
+  },
+  {
+    "ticket": "T-660",
+    "summary": "Review dialogue: per-round resolution reports and findings ledger persisted under journal/<unit>/round-NN-*; objective-red rounds yield F-OBJ findings without calling the reviewer; missing reports yield F-RPT-1; exhaustion escalates with numbered proposals (reviewer-generated, fixed fallback); resolve --choose N records the choice and restarts the unit; crash-resume from round files.",
+    "deviations": [
+      "Pre-existing test_sandbox docker test fails (no docker daemon), unrelated"
+    ]
   }
 ]

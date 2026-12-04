@@ -19,7 +19,7 @@ from harness.gates import GateResponse
 from harness.journal import GateOutcome, read_progress, read_run_log, record_gate_outcome
 from harness.orchestrator import Orchestrator
 from harness.sandbox import CommandResult, Sandbox
-from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun
+from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
 from tests.fakes.fake_inspector import FakeInspector, inspect_result
 from tests.fakes.fake_reviewer import review_result
 from tests.fakes.fake_text import FakeTextAdapter
@@ -138,16 +138,8 @@ def setup_orchestrator(
     )
     coding_agent = FakeCodingAgent(
         script=[
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="implemented", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="no drift", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
+            ScriptedRun(result=agent_ok("implemented")),
+            ScriptedRun(result=agent_ok("no drift")),
         ]
     )
     sandbox = ScriptedSandbox(root=tmp_path)
@@ -252,16 +244,8 @@ def test_crash_and_resume_skips_completed_text_stages(tmp_path: Path) -> None:
     )
     coding_agent = FakeCodingAgent(
         script=[
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="implemented", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="no drift", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
+            ScriptedRun(result=agent_ok("implemented")),
+            ScriptedRun(result=agent_ok("no drift")),
         ]
     )
     orchestrator = Orchestrator(
@@ -419,16 +403,8 @@ def test_editing_an_approved_artifact_forces_the_gate_to_run_again(tmp_path: Pat
     )
     orchestrator.coding_adapter = FakeCodingAgent(
         script=[
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="reimplemented", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="no drift", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
+            ScriptedRun(result=agent_ok("reimplemented")),
+            ScriptedRun(result=agent_ok("no drift")),
         ]
     )
     gate_calls: list[str] = []
@@ -486,16 +462,8 @@ def test_crash_before_gate_approval_regates_the_existing_artifact_without_regene
         tickets_adapter=text_adapter,
         coding_adapter=FakeCodingAgent(
             script=[
-                ScriptedRun(
-                    result=AgentResult(
-                        success=True, summary="implemented", usage=TokenUsage(1, 1), cost_usd=0.0
-                    )
-                ),
-                ScriptedRun(
-                    result=AgentResult(
-                        success=True, summary="no drift", usage=TokenUsage(1, 1), cost_usd=0.0
-                    )
-                ),
+                ScriptedRun(result=agent_ok("implemented")),
+                ScriptedRun(result=agent_ok("no drift")),
             ]
         ),
         reviewer_adapter=AlwaysPassReviewer(),
@@ -622,16 +590,8 @@ def test_editing_concept_after_freeze_reflows_and_invalidates_downstream(tmp_pat
     orchestrator.tickets_adapter = FakeTextAdapter(script=tickets_round)
     orchestrator.coding_adapter = FakeCodingAgent(
         script=[
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="reimplemented", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="no drift", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
+            ScriptedRun(result=agent_ok("reimplemented")),
+            ScriptedRun(result=agent_ok("no drift")),
         ]
     )
     folder.write_text(folder.spec_concept_md, READY_CONCEPT + "\n## Extra\nedited by hand.\n")
@@ -688,16 +648,8 @@ def test_from_tickets_invalidates_tickets_and_regenerates_without_touching_conce
     orchestrator.tickets_adapter = FakeTextAdapter(script=tickets_round)
     orchestrator.coding_adapter = FakeCodingAgent(
         script=[
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="reimplemented", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="no drift", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
+            ScriptedRun(result=agent_ok("reimplemented")),
+            ScriptedRun(result=agent_ok("no drift")),
         ]
     )
     orchestrator.invalidate_from("tickets")
@@ -791,13 +743,7 @@ def test_agent_reported_cost_counts_against_the_same_budget_ledger_as_text_stage
 def test_agent_cost_accumulates_with_text_stage_cost_in_one_total(tmp_path: Path) -> None:
     orchestrator, _folder, _text, _coding = setup_orchestrator(tmp_path)
     orchestrator.coding_adapter = FakeCodingAgent(
-        script=[
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="implemented", usage=TokenUsage(1, 1), cost_usd=3.0
-                )
-            )
-        ]
+        script=[ScriptedRun(result=agent_ok("implemented", cost_usd=3.0))]
     )
 
     orchestrator.run()
@@ -823,19 +769,11 @@ def test_retry_exhaustion_halts_cleanly_instead_of_raising_a_traceback(tmp_path:
                 passed=False, reasons=["never good enough"], usage=TokenUsage(0, 0)
             )
 
-    tight_retry_config = CONFIG_YAML + "\nimplementation:\n  retry_budget: 0\n"
+    tight_retry_config = CONFIG_YAML + "\nimplementation:\n  max_review_rounds: 1\n"
     orchestrator, folder, _text, _coding = setup_orchestrator(
         tmp_path, config_text=tight_retry_config
     )
-    orchestrator.coding_adapter = FakeCodingAgent(
-        script=[
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="tried", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            )
-        ]
-    )
+    orchestrator.coding_adapter = FakeCodingAgent(script=[ScriptedRun(result=agent_ok("tried"))])
     orchestrator.reviewer_adapter = AlwaysFailReviewer()
 
     result = orchestrator.run()
@@ -847,7 +785,7 @@ def test_retry_exhaustion_halts_cleanly_instead_of_raising_a_traceback(tmp_path:
 
     escalation = latest_escalation_for(folder, "T-010")
     assert escalation is not None
-    assert escalation.kind == "retry_exhausted"
+    assert escalation.kind == "review_exhausted"
 
 
 def test_reviewer_cost_from_the_envelope_reaches_the_budget_ledger_and_run_log(

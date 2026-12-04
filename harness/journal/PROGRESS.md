@@ -886,3 +886,8 @@ Deviations: Added journal.open_escalations() (latest record per ticket) and swit
 Structured review: Finding/ReviewFindings(validate_verdict downgrade)/Proposal/EscalationProposals/synthetic_objective_findings contracts; ClaudeCodeAdapter.review() now delegates to inspect(), parses a ReviewFindings ledger (unparseable -> F-RPT-1 blocker, no re-ask process), ReviewResult carries findings + real cost_usd with derived passed/reasons; run_review_gate gained round_number/prior_findings/resolution_report/blocking_severities and returns the ledger (objective red -> F-OBJ-N, no reviewer call); review_gate/final_acceptance templates rewritten, review_proposals.md added; reviewer cost now reaches BudgetGuard and run.log. Test-side review_result()/finding()/ledger() builders.
 
 Deviations: ObjectiveResult gained a 'details' per-check output map so synthetic findings quote the failing check's own tail. The final acceptance pass still reads verdict/reasons (derived from the ledger); applying blocking-severity validation there lands with the config knob in T-660.
+
+## T-660 — T-660
+Review dialogue: per-round resolution reports and findings ledger persisted under journal/<unit>/round-NN-*; objective-red rounds yield F-OBJ findings without calling the reviewer; missing reports yield F-RPT-1; exhaustion escalates with numbered proposals (reviewer-generated, fixed fallback); resolve --choose N records the choice and restarts the unit; crash-resume from round files.
+
+Deviations: Pre-existing test_sandbox docker test fails (no docker daemon), unrelated

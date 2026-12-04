@@ -6,7 +6,6 @@ from pathlib import Path
 
 import pytest
 
-from harness.adapters.text import TokenUsage
 from harness.config import load_config
 from harness.core.errors import StageError
 from harness.folder import ProjectFolder
@@ -105,13 +104,12 @@ def test_changed_requirements_archive_the_old_spec_and_start_inc_0002(tmp_path: 
     )
     orchestrator.concept_adapter = orchestrator.guidelines_adapter = text
     orchestrator.tickets_adapter = text
-    from harness.adapters.coding import AgentResult
-    from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun
+    from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
 
     orchestrator.coding_adapter = FakeCodingAgent(
         [
-            ScriptedRun(AgentResult(True, "impl 2", TokenUsage(1, 1), 0.0)),
-            ScriptedRun(AgentResult(True, "no drift", TokenUsage(1, 1), 0.0)),
+            ScriptedRun(agent_ok("impl 2")),
+            ScriptedRun(agent_ok("no drift")),
         ]
     )
     inspector = FakeInspector([inspect_result()])

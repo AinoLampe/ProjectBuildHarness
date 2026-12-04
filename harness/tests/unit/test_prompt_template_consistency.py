@@ -31,7 +31,6 @@ EXPECTED_VARIABLES: dict[str, set[str]] = {
         "frozen_concept_path",
         "frozen_guidelines_path",
         "overview_path",
-        "journal_dir",
     },
     "review_gate": {
         "ticket_text",
@@ -47,7 +46,16 @@ EXPECTED_VARIABLES: dict[str, set[str]] = {
     },
     "review_proposals": {"ticket_text", "ledger", "last_report"},
     "final_acceptance": {"requirements", "frozen_concept"},
-    "implement_retry": {"original_prompt", "reasons"},
+    "implement_round": {
+        "ticket_id",
+        "ticket_text",
+        "frozen_concept_path",
+        "frozen_guidelines_path",
+        "ledger",
+        "max_rounds",
+        "previous_report",
+        "round_number",
+    },
 }
 
 

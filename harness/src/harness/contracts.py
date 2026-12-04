@@ -210,6 +210,66 @@ class EscalationProposals(BaseModel):
         return value
 
 
+class DecisionItem(BaseModel):
+    conflict: str
+    resolution: str
+    reasoning: str = ""
+
+
+class FindingResponse(BaseModel):
+    finding_id: str
+    action: Literal["fixed", "partially_fixed", "declined"]
+    explanation: str = ""
+
+
+class ResolutionReport(BaseModel):
+    """The implementer's structured report for one round (T-660): what it
+    did, what it decided, and — per prior finding — whether it fixed or
+    declined it. The orchestrator is the single `DECISIONS.md` writer."""
+
+    round: int = 1
+    summary: str = ""
+    changed_files: list[str] = []
+    deviations: list[str] = []
+    decisions: list[DecisionItem] = []
+    finding_responses: list[FindingResponse] = []
+    open_questions: list[str] = []
+
+    def validate_against(self, prior: "ReviewFindings | None") -> "ResolutionReport":
+        """Every prior finding that is still `open` or `declined_rejected`
+        needs a response; a missing one is added as `declined` with
+        "(no response given)" so the reviewer sees the gap."""
+        if prior is None:
+            return self
+        answered = {r.finding_id for r in self.finding_responses}
+        added = [
+            FindingResponse(finding_id=f.id, action="declined", explanation="(no response given)")
+            for f in prior.findings
+            if f.is_unresolved and f.id not in answered
+        ]
+        if not added:
+            return self
+        return self.model_copy(update={"finding_responses": [*self.finding_responses, *added]})
+
+    def render(self) -> str:
+        lines = [f"Round {self.round} resolution report", "", self.summary or "(no summary)"]
+        if self.changed_files:
+            lines += ["", "Changed files: " + ", ".join(self.changed_files)]
+        if self.deviations:
+            lines += ["", "Deviations:"] + [f"- {d}" for d in self.deviations]
+        if self.decisions:
+            lines += ["", "Decisions:"] + [
+                f"- {d.conflict} -> {d.resolution} ({d.reasoning})" for d in self.decisions
+            ]
+        if self.finding_responses:
+            lines += ["", "Responses to findings:"] + [
+                f"- {r.finding_id}: {r.action} — {r.explanation}" for r in self.finding_responses
+            ]
+        if self.open_questions:
+            lines += ["", "Open questions:"] + [f"- {q}" for q in self.open_questions]
+        return "\n".join(lines) + "\n"
+
+
 class ObjectiveLike(Protocol):
     @property
     def tests_passed(self) -> bool: ...

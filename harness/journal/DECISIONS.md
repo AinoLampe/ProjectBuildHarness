@@ -132,3 +132,13 @@
 - **Conflict:** Greenfield definition (overview §2) lists only requirements/instructions/config/spec/journal as harness-owned; a folder containing .git or the generated tickets.zip would count as existing.
 - **Resolution:** Treat .git and tickets.zip as non-project files for the greenfield check.
 - **Reasoning:** Version-control metadata and a harness artifact say nothing about an existing project; counting them would force a model survey on every git-initialised new project.
+
+## 2026-12-04 — T-660
+- **Conflict:** Escalation resolution vs. fresh round cap
+- **Resolution:** On resolve, round files are archived to archive-NN/ (never deleted) and the unit restarts at round 1
+- **Reasoning:** Keeps the journal append-only while giving the chosen proposal a full fresh round budget
+
+## 2026-12-04 — T-660
+- **Conflict:** retry_budget vs max_review_rounds
+- **Resolution:** retry_budget stays as a deprecated alias (warning on load); setting both is a config error
+- **Reasoning:** Backward-compatible configs without silent ambiguity
