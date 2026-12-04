@@ -20,6 +20,7 @@ from harness.journal import GateOutcome, read_progress, read_run_log, record_gat
 from harness.orchestrator import Orchestrator
 from harness.sandbox import CommandResult, Sandbox
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
+from tests.fakes.fake_guidelines import with_checks
 from tests.fakes.fake_inspector import FakeInspector, inspect_result
 from tests.fakes.fake_interview import ALL_READY_JSON, NO_BLOCKING_JSON, auto_answers
 from tests.fakes.fake_reviewer import review_result
@@ -51,7 +52,7 @@ Flow.
 No phasing is needed for this project.
 """
 
-GUIDELINES_TEXT = "# Guidelines\n\nBest practices."
+GUIDELINES_TEXT = with_checks("# Guidelines\n\nBest practices.")
 CONSOLIDATION_NO_CONFLICT = (
     '{"conflict_found": false, "conflict": null, "resolution": null, "revised_concept": null}'
 )

@@ -16,7 +16,7 @@ from harness.adapters.anthropic_text import DEFAULT_MAX_TOKENS, AnthropicTextAda
 from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.budget import RATE_TABLE, BudgetGuard, ModelRate
 from harness.config import HarnessConfig, ModelRoute, load_config
-from harness.contracts import InterviewAnswers, InterviewRound, ItemDecision
+from harness.contracts import CheckCommands, InterviewAnswers, InterviewRound, ItemDecision
 from harness.core.clock import Clock, SystemClock
 from harness.core.errors import ConfigError, GateRejected, StageError
 from harness.editor import edit_text
@@ -320,6 +320,7 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     frozen_version = latest_version(folder)
     typer.echo(f"Frozen spec version: {frozen_version or '(none frozen yet)'}")
     _echo_requirements(folder)
+    _echo_checks(folder)
     typer.echo("Pipeline:")
     for stage in _STAGE_ARTIFACTS[:-1]:  # concept, guidelines, tickets — gated stages
         outcome = latest_gate_outcome(folder, stage)
@@ -359,6 +360,20 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     typer.echo(f"Decisions: {len(decisions)} entries")
     for decision in decisions:
         typer.echo(f"  - {decision.ticket or 'unscoped'}: {decision.resolution}")
+
+
+def _echo_checks(folder: ProjectFolder) -> None:
+    """The declared check commands on one line (T-700)."""
+    text = folder.read_text(folder.spec_checks_yaml, required=False)
+    if text is None:
+        typer.echo("Checks: (none declared — the Python defaults run)")
+        return
+    try:
+        checks = CheckCommands.model_validate(yaml.safe_load(text))
+    except (yaml.YAMLError, ValueError):
+        typer.echo("Checks: (spec/checks.yaml is invalid)")
+        return
+    typer.echo(f"Checks: {checks.summary()}")
 
 
 def _echo_requirements(folder: ProjectFolder) -> None:

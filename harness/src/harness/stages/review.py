@@ -18,6 +18,7 @@ from typing import Protocol
 
 from harness.contracts import (
     DEFAULT_BLOCKING_SEVERITIES,
+    CheckCommands,
     Finding,
     ReviewFindings,
     Severity,
@@ -89,45 +90,74 @@ class GateResult:
     findings: ReviewFindings | None = None
 
 
-def run_objective_checks(sandbox: SandboxLike, test_paths: list[str]) -> ObjectiveResult:
-    test_command = ["pytest", *test_paths] if test_paths else ["pytest"]
-    test_result = sandbox.run(test_command)
-    lint_result = sandbox.run(["ruff", "check", "."])
-    format_result = sandbox.run(["ruff", "format", "--check", "."])
-    types_result = sandbox.run(["pyright"])
+_PYTHON_DEFAULTS = CheckCommands(
+    test=["pytest"],
+    lint=["ruff", "check", "."],
+    format=["ruff", "format", "--check", "."],
+    types=["pyright"],
+)
 
-    output = "\n".join(
-        f"$ {' '.join(cmd)}\n{result.stdout}{result.stderr}"
-        for cmd, result in (
-            (test_command, test_result),
-            (["ruff", "check", "."], lint_result),
-            (["ruff", "format", "--check", "."], format_result),
-            (["pyright"], types_result),
-        )
+
+def run_objective_checks(
+    sandbox: SandboxLike, test_paths: list[str], checks: CheckCommands | None = None
+) -> ObjectiveResult:
+    """Run the project's automated checks in a fixed order: tests (with the
+    ticket's paths appended per `test_scope_style`), lint, format, types.
+    `checks=None` runs the Python defaults — exactly the pre-T-700 commands;
+    otherwise the declared commands, skipping empty ones (reported as passed
+    with "(not declared)", T-700)."""
+    declared = checks or _PYTHON_DEFAULTS
+    test_command = list(declared.test)
+    if declared.test_scope_style == "append_paths":
+        test_command += test_paths
+
+    plan = (
+        ("tests", test_command),
+        ("lint", list(declared.lint)),
+        ("format", list(declared.format)),
+        ("types", list(declared.types)),
     )
+    passed: dict[str, bool] = {}
+    details: dict[str, str] = {}
+    blocks: list[str] = []
+    for name, command in plan:
+        if not command:
+            passed[name] = True
+            details[name] = "(not declared)"
+            blocks.append(f"$ {name}: (not declared)")
+            continue
+        result = sandbox.run(command)
+        passed[name] = result.exit_code == 0
+        details[name] = result.stdout + result.stderr
+        blocks.append(f"$ {' '.join(command)}\n{result.stdout}{result.stderr}")
 
     return ObjectiveResult(
-        tests_passed=test_result.exit_code == 0,
-        lint_passed=lint_result.exit_code == 0,
-        format_passed=format_result.exit_code == 0,
-        types_passed=types_result.exit_code == 0,
-        output=output,
-        details={
-            "tests": test_result.stdout + test_result.stderr,
-            "lint": lint_result.stdout + lint_result.stderr,
-            "format": format_result.stdout + format_result.stderr,
-            "types": types_result.stdout + types_result.stderr,
-        },
+        tests_passed=passed["tests"],
+        lint_passed=passed["lint"],
+        format_passed=passed["format"],
+        types_passed=passed["types"],
+        output="\n".join(blocks),
+        details=details,
     )
 
 
-def run_epic_gate_checks(sandbox: SandboxLike, e2e_dir: str | None) -> ObjectiveResult:
+def run_epic_gate_checks(
+    sandbox: SandboxLike, e2e_dir: str | None, checks: CheckCommands | None = None
+) -> ObjectiveResult:
     """The epic gate's objective checks (T-670): the epic's activated
     end-to-end tests first (when it has any), then the full suite with the
     linters — both must be green. `e2e_dir` is a path relative to the project
-    root, or `None` when the epic has no acceptance tests."""
-    results = [run_objective_checks(sandbox, [e2e_dir])] if e2e_dir else []
-    results.append(run_objective_checks(sandbox, []))
+    root, or `None` when the epic has no acceptance tests. A declared
+    `e2e_test` command runs the end-to-end tests on its own (T-700); otherwise
+    `test` runs with the e2e directory appended."""
+    results: list[ObjectiveResult] = []
+    if e2e_dir:
+        if checks is not None and checks.e2e_test:
+            e2e_only = CheckCommands(test=checks.e2e_test, test_scope_style="none")
+            results.append(run_objective_checks(sandbox, [], e2e_only))
+        else:
+            results.append(run_objective_checks(sandbox, [e2e_dir], checks))
+    results.append(run_objective_checks(sandbox, [], checks))
     details: dict[str, str] = {}
     for result in results:
         for key, text in result.details.items():
@@ -169,6 +199,7 @@ async def run_review_gate(
     prior_findings: ReviewFindings | None = None,
     resolution_report: str = "",
     blocking_severities: set[Severity] | None = None,
+    checks: CheckCommands | None = None,
 ) -> GateResult:
     """`require_tests_green`/`require_llm_review` (T-400) let a project
     configure the gate down to just one signal — the harness still
@@ -182,7 +213,7 @@ async def run_review_gate(
         else set(DEFAULT_BLOCKING_SEVERITIES)
     )
     if require_tests_green:
-        objective = run_objective_checks(sandbox, test_paths)
+        objective = run_objective_checks(sandbox, test_paths, checks)
         if not objective.all_passed:
             return GateResult(
                 passed=False,
@@ -213,7 +244,7 @@ async def run_review_gate(
         {
             "ticket_text": ticket_text,
             "acceptance_criteria": _extract_acceptance_criteria(ticket_text),
-            "changed_files": "\n".join(str(p) for p in changed_paths),
+            "changed_files": "\n".join(str(p) for p in changed_paths) or "(no files changed)",
             "objective_results": objective.output,
             "concept_path": concept_path,
             "guidelines_path": guidelines_path,

@@ -22,6 +22,7 @@ from harness.journal import read_decisions, read_progress
 from harness.orchestrator import Orchestrator
 from harness.sandbox import CommandResult, Sandbox
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
+from tests.fakes.fake_guidelines import with_checks
 from tests.fakes.fake_interview import ALL_READY_JSON, NO_BLOCKING_JSON, auto_answers
 from tests.fakes.fake_reviewer import review_result
 from tests.fakes.fake_text import FakeTextAdapter
@@ -58,7 +59,7 @@ PHASED_CONCEPT = READY_CONCEPT.replace(
     "stop_after_active_phase: true\n```",
 )
 
-GUIDELINES_TEXT = "# Guidelines\n\nTest-first, typed, small modules."
+GUIDELINES_TEXT = with_checks("# Guidelines\n\nTest-first, typed, small modules.")
 CONSOLIDATION_NO_CONFLICT = (
     '{"conflict_found": false, "conflict": null, "resolution": null, "revised_concept": null}'
 )

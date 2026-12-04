@@ -916,3 +916,8 @@ No deviations.
 Structured ReadinessSelfCheck (with evidence) wired into Stage 1a: gaps re-enter the bounded interview, at most two readiness calls; keyword table and missing_readiness_items removed
 
 No deviations.
+
+## T-700 — T-700
+Guidelines-declared check commands (spec/checks.yaml, frozen) executed by the review and epic gates; root-wide change detection with exclusions; status shows the commands
+
+No deviations.

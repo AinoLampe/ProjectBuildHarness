@@ -9,6 +9,7 @@ from harness.core.clock import FrozenClock
 from harness.folder import ProjectFolder
 from harness.journal import read_decisions
 from harness.stages.guidelines import GuidelinesStage
+from tests.fakes.fake_guidelines import with_checks
 from tests.fakes.fake_text import FakeTextAdapter
 
 
@@ -32,7 +33,7 @@ def test_stage_input_is_concept_only_no_brainstorming_history_reaches_it(
     folder.write_text(folder.spec_concept_md, "# Concept v1")
     folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     folder.write_text(folder.spec_open_questions_md, "brainstorming chatter — must never be seen")
-    adapter = FakeTextAdapter(script=[gen("# Guidelines"), gen(no_conflict_json())])
+    adapter = FakeTextAdapter(script=[gen(with_checks()), gen(no_conflict_json())])
     stage = GuidelinesStage(folder=folder, clock=FrozenClock(FIXED))
 
     stage.run(folder, adapter, rendered_prompt="")
@@ -49,15 +50,17 @@ def test_stage_emits_guidelines_and_leaves_concept_untouched_on_no_conflict(
     folder.write_text(folder.spec_concept_md, "# Concept v1")
     folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     adapter = FakeTextAdapter(
-        script=[gen("# Guidelines\n\nbest practices"), gen(no_conflict_json())]
+        script=[gen(with_checks("# Guidelines\n\nbest practices")), gen(no_conflict_json())]
     )
     stage = GuidelinesStage(folder=folder, clock=FrozenClock(FIXED))
 
     result = stage.run(folder, adapter, rendered_prompt="")
 
-    assert folder.spec_guidelines_md.read_text(encoding="utf-8") == "# Guidelines\n\nbest practices"
+    assert folder.spec_guidelines_md.read_text(encoding="utf-8") == with_checks(
+        "# Guidelines\n\nbest practices"
+    )
     assert folder.spec_concept_md.read_text(encoding="utf-8") == "# Concept v1"
-    assert result.outputs_written == [folder.spec_guidelines_md]
+    assert result.outputs_written == [folder.spec_guidelines_md, folder.spec_checks_yaml]
     assert read_decisions(folder) == []
 
 
@@ -76,7 +79,7 @@ def test_the_no_conflicts_found_prose_no_longer_mismatches_the_bool(tmp_path: Pa
             "revised_concept": None,
         }
     )
-    adapter = FakeTextAdapter(script=[gen("# Guidelines"), gen(consolidation)])
+    adapter = FakeTextAdapter(script=[gen(with_checks()), gen(consolidation)])
     stage = GuidelinesStage(folder=folder, clock=FrozenClock(FIXED))
 
     stage.run(folder, adapter, rendered_prompt="")
@@ -96,7 +99,7 @@ def test_conflict_resolves_concept_first_and_logs_to_decisions(tmp_path: Path) -
             "revised_concept": "# Concept v2\n\nExplicitly relational.\n",
         }
     )
-    adapter = FakeTextAdapter(script=[gen("# Guidelines"), gen(consolidation_json)])
+    adapter = FakeTextAdapter(script=[gen(with_checks()), gen(consolidation_json)])
     stage = GuidelinesStage(folder=folder, clock=FrozenClock(FIXED))
 
     result = stage.run(folder, adapter, rendered_prompt="")
@@ -123,7 +126,7 @@ def test_conflict_without_revision_leaves_concept_unchanged_but_still_logs(
             "revised_concept": None,
         }
     )
-    adapter = FakeTextAdapter(script=[gen("# Guidelines"), gen(consolidation_json)])
+    adapter = FakeTextAdapter(script=[gen(with_checks()), gen(consolidation_json)])
     stage = GuidelinesStage(folder=folder, clock=FrozenClock(FIXED))
 
     stage.run(folder, adapter, rendered_prompt="")
@@ -137,7 +140,7 @@ def test_unparseable_consolidation_re_asks_once_then_succeeds(tmp_path: Path) ->
     folder.write_text(folder.spec_concept_md, "# Concept v1")
     folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     adapter = FakeTextAdapter(
-        script=[gen("# Guidelines"), gen("not valid json at all"), gen(no_conflict_json())]
+        script=[gen(with_checks()), gen("not valid json at all"), gen(no_conflict_json())]
     )
     stage = GuidelinesStage(folder=folder, clock=FrozenClock(FIXED))
 

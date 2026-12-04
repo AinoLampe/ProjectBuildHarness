@@ -41,7 +41,7 @@ from harness.journal import (
 )
 from harness.sandbox import Sandbox
 from harness.stages.concept import ConceptStage
-from harness.stages.guidelines import GuidelinesStage
+from harness.stages.guidelines import GuidelinesStage, sync_checks_yaml
 from harness.stages.implement import ImplementStage
 from harness.stages.requirements import RequirementsStage
 from harness.stages.review import ReviewerAdapter, ReviewerVerdictLike
@@ -476,6 +476,7 @@ class Orchestrator:
         content and re-freeze — invalidating downstream outputs — only if
         they no longer match (T-330, concept §8/§16). An unchanged spec
         reuses the existing version (idempotent)."""
+        sync_checks_yaml(self.folder)  # a hand-edited guidelines gate can change them (T-700)
         current_version = latest_version(self.folder)
         if current_version is None:
             return freeze_spec(self.folder, self.clock).version
@@ -495,11 +496,14 @@ class Orchestrator:
         requirements_hash = (
             _sha256_text(requirements_text) if requirements_text is not None else None
         )
+        checks_text = self.folder.read_text(self.folder.spec_checks_yaml, required=False)
+        checks_hash = _sha256_text(checks_text) if checks_text is not None else None
         unchanged = (
             _sha256_text(concept_text) == frozen.concept_hash
             and _sha256_text(guidelines_text) == frozen.guidelines_hash
             and project_state_hash == frozen.project_state_hash
             and requirements_hash == frozen.requirements_hash
+            and checks_hash == frozen.checks_hash
         )
         if unchanged:
             return current_version

@@ -14,6 +14,7 @@ from pathlib import Path
 from harness.adapters.coding import CodingAgentAdapter, InspectorAdapter
 from harness.contracts import (
     DEFAULT_BLOCKING_SEVERITIES,
+    CheckCommands,
     EscalationProposals,
     Finding,
     Proposal,
@@ -244,18 +245,55 @@ def plan_build_order(specs: list[TicketSpec], epics: list[EpicSpec]) -> list[tup
     )
 
 
-def snapshot_tree(root: Path) -> dict[Path, tuple[int, int]]:
+# What change detection ignores (T-700): harness/bookkeeping directories and
+# tool caches. Names in `_ROOT_ONLY_EXCLUDES` match only directly under the
+# watched root (a package called `build` deeper in the tree is real code);
+# the others are ignored at any depth.
+DEFAULT_SNAPSHOT_EXCLUDES = frozenset(
+    {
+        "spec",
+        "journal",
+        ".git",
+        ".venv",
+        "venv",
+        "node_modules",
+        "__pycache__",
+        ".ruff_cache",
+        ".pytest_cache",
+        ".mypy_cache",
+        "dist",
+        "build",
+        "harness.config.yaml",
+    }
+)
+_ROOT_ONLY_EXCLUDES = frozenset({"spec", "journal", "dist", "build", "harness.config.yaml"})
+
+
+def snapshot_tree(
+    root: Path, *, exclude: frozenset[str] = DEFAULT_SNAPSHOT_EXCLUDES
+) -> dict[Path, tuple[int, int]]:
     """path -> (mtime_ns, size) for every file under `root` (T-520) — a
     before/after diff of this is how the reviewer learns exactly which
     files an agent call touched, instead of being told "everything in
     src/ changed" on every ticket regardless of what actually happened.
     Size is included alongside mtime because some filesystems' mtime
     resolution is too coarse to distinguish two writes within the same
-    tick."""
+    tick. Directories in `exclude` are pruned, not walked."""
     if not root.is_dir():
         return {}
-    stats = ((p, p.stat()) for p in root.rglob("*") if p.is_file())
-    return {p: (stat.st_mtime_ns, stat.st_size) for p, stat in stats}
+    snapshot: dict[Path, tuple[int, int]] = {}
+    for directory, subdirs, files in os.walk(root):
+        at_root = Path(directory) == root
+        subdirs[:] = [
+            d for d in subdirs if d not in exclude or (d in _ROOT_ONLY_EXCLUDES and not at_root)
+        ]
+        for name in files:
+            if at_root and name in exclude:
+                continue
+            path = Path(directory) / name
+            stat = path.stat()
+            snapshot[path] = (stat.st_mtime_ns, stat.st_size)
+    return snapshot
 
 
 def diff_changed_paths(
@@ -358,6 +396,9 @@ class ImplementStage:
     require_llm_review: bool = True
     # write each epic's e2e acceptance tests first (T-670)
     epics_acceptance_tests: bool = True
+    # the guidelines' declared check commands, read from the frozen spec in
+    # `run()` (T-700); `None` keeps the Python defaults
+    _checks: CheckCommands | None = field(default=None, init=False, repr=False)
 
     @property
     def inputs(self) -> list[Path]:
@@ -479,7 +520,7 @@ class ImplementStage:
                     ticket_id=spec.id,
                     ticket_text=spec.text,
                     test_paths=spec.test_paths,
-                    changed_paths=changed or [self.folder.src_dir],
+                    changed_paths=changed,
                     sandbox=self.sandbox,
                     adapter=self.reviewer,
                     prompt_version=self.prompt_version,
@@ -492,6 +533,7 @@ class ImplementStage:
                     prior_findings=prior,
                     resolution_report=report_md,
                     blocking_severities=set(self.blocking_severities),
+                    checks=self._checks,
                 )
             )
 
@@ -589,7 +631,7 @@ class ImplementStage:
                         human_resolution=human_resolution,
                     )
                 )
-            watched = unit.watch_dir or self.folder.src_dir
+            watched = unit.watch_dir or self.folder.root
             before = snapshot_tree(watched)
             agent_result = adapter.run(self.folder.root, prompt, self.sandbox)
             changed = diff_changed_paths(before, snapshot_tree(watched))
@@ -746,9 +788,22 @@ class ImplementStage:
                 [],
             )
         rel = self._rel(pending)
-        lint = self.sandbox.run(["ruff", "check", rel])
-        lint_output = f"$ ruff check {rel}\n{lint.stdout}{lint.stderr}"
-        baseline = self.sandbox.run(["pytest", rel])
+        checks = self._checks
+        if checks is None:
+            lint = self.sandbox.run(["ruff", "check", rel])
+            lint_output = f"$ ruff check {rel}\n{lint.stdout}{lint.stderr}"
+            lint_exit = lint.exit_code
+            lint_details = lint.stdout + lint.stderr
+            baseline_command = ["pytest", rel]
+        else:
+            # a declared toolchain has no path-scoped lint command to run
+            lint_output = "(lint of the pending tests: not declared)"
+            lint_exit = 0
+            lint_details = ""
+            baseline_command = [*(checks.e2e_test or checks.test)]
+            if not checks.e2e_test and checks.test_scope_style == "append_paths":
+                baseline_command.append(rel)
+        baseline = self.sandbox.run(baseline_command)
         expected_red = baseline.exit_code != 0
         baseline_state = "red, as expected" if expected_red else "GREEN"
         tail = (baseline.stdout + baseline.stderr)[-1500:]
@@ -758,11 +813,14 @@ class ImplementStage:
         )
         objective = ObjectiveResult(
             tests_passed=True,
-            lint_passed=lint.exit_code == 0,
+            lint_passed=lint_exit == 0,
             format_passed=True,
             types_passed=True,
-            output=f"{lint_output}\n$ pytest {rel}  (baseline: {baseline_state})\n{tail}",
-            details={"lint": lint.stdout + lint.stderr},
+            output=(
+                f"{lint_output}\n$ {' '.join(baseline_command)}  "
+                f"(baseline: {baseline_state})\n{tail}"
+            ),
+            details={"lint": lint_details},
         )
         extra: list[Finding] = []
         if not expected_red:
@@ -873,6 +931,7 @@ class ImplementStage:
             objective = run_epic_gate_checks(
                 self.sandbox,
                 self._rel(e2e) if self.epics_acceptance_tests and e2e.is_dir() else None,
+                self._checks,
             )
         else:
             objective = ObjectiveResult(
@@ -888,7 +947,7 @@ class ImplementStage:
             unit_id=close_unit_id(epic.id),
             epic=epic,
             unit_context=f"Tickets of this epic and their final summaries:\n{digest}",
-            changed_paths=changed or [self.folder.src_dir],
+            changed_paths=changed,
             objective=objective,
             round_number=round_number,
             prior=prior,
@@ -1002,6 +1061,7 @@ class ImplementStage:
                 ),
             )
         frozen = read_frozen(folder, self.frozen_version)
+        self._checks = frozen.checks
         requirements_text = guard.read_text(folder.requirements_md) or ""
 
         ticket_paths = sorted(
@@ -1059,7 +1119,7 @@ class ImplementStage:
             if self.require_tests_green:
                 # T-520/T-670: the increment's regression net, run once —
                 # the activated epic tests are part of the full suite.
-                full_suite = run_objective_checks(self.sandbox, [])
+                full_suite = run_objective_checks(self.sandbox, [], self._checks)
                 if not full_suite.all_passed:
                     raise StageError(
                         "final full-suite regression check failed after all epics closed:\n"

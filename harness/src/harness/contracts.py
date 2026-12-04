@@ -212,6 +212,36 @@ class ReadinessSelfCheck(BaseModel):
         return [label for field, label in labels.items() if not getattr(self, field)]
 
 
+class CheckCommands(BaseModel):
+    """The project's automated check commands, declared by the guidelines
+    and frozen with the spec (T-700). Each field is one command argv; an
+    empty list means "not declared"."""
+
+    test: list[str] = Field(min_length=1)
+    lint: list[str] = []
+    format: list[str] = []
+    types: list[str] = []
+    # `append_paths`: the gate appends the ticket's declared test paths (or
+    # the epic e2e directory) to `test`; `none`: `test` is run as written.
+    test_scope_style: Literal["append_paths", "none"] = "append_paths"
+    e2e_test: list[str] | None = None
+
+    def summary(self) -> str:
+        """One line for `harness status`."""
+        parts = [
+            f"{name}={' '.join(argv)}"
+            for name, argv in (
+                ("test", self.test),
+                ("lint", self.lint),
+                ("format", self.format),
+                ("types", self.types),
+                ("e2e", self.e2e_test or []),
+            )
+            if argv
+        ]
+        return "; ".join(parts)
+
+
 class ConsolidationVerdict(BaseModel):
     """Stage 1b's concept/guidelines consolidation check (concept §7).
     `conflict_found` is a first-class boolean — no more matching the

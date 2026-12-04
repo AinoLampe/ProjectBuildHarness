@@ -202,3 +202,23 @@
 - **Conflict:** Brainstorm rounds are not counted in the shared cap
 - **Resolution:** Only the self-review loop's asked rounds are subtracted, per the ticket's wording ('the self-review loop instance')
 - **Reasoning:** Brainstorm and self-review are separate loop instances each bounded by brainstorm.max_rounds; the readiness loop joins the second
+
+## 2026-12-04 — T-700
+- **Conflict:** The ticket's flat exclude list would hide a legitimate nested package such as src/build/ from the reviewer
+- **Resolution:** snapshot_tree keeps the ticket's exclude set as a parameter, but spec, journal, dist, build and harness.config.yaml match only directly under the watched root; tool caches (.git, .venv, venv, node_modules, __pycache__, .*_cache) match at any depth
+- **Reasoning:** Hides harness bookkeeping and tool output without blinding the reviewer to real code under a directory that happens to be called build
+
+## 2026-12-04 — T-700
+- **Conflict:** A hand-edited guidelines.md at the gate could leave spec/checks.yaml stale
+- **Resolution:** The orchestrator re-derives checks.yaml from guidelines.md before every freeze check (sync_checks_yaml); a guidelines file without a checks block (pre-T-700) is left alone, an invalid block raises
+- **Reasoning:** guidelines.md is what the user approves; the frozen commands must match it
+
+## 2026-12-04 — T-700
+- **Conflict:** With declared checks there is no path-scoped lint command for an epic's pending acceptance tests
+- **Resolution:** The acceptance baseline lint step reports '(not declared)' and the baseline run uses e2e_test, else test (+ pending dir under append_paths); with no checks it stays ruff check + pytest as before
+- **Reasoning:** Never invent a lint invocation for a toolchain the guidelines did not describe
+
+## 2026-12-04 — T-700
+- **Conflict:** Existing guidelines fixtures lack the new mandatory checks block
+- **Resolution:** Shared tests/fakes/fake_guidelines.py supplies with_checks() (the Python defaults); orchestrator, e2e and guidelines-stage tests use it
+- **Reasoning:** The new contract is enforced for real guidelines output; the commands stay identical to before for those tests
