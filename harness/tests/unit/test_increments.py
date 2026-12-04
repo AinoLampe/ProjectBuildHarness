@@ -23,6 +23,7 @@ from harness.journal import (
     resolve_escalation,
 )
 from harness.stages.concept import ConceptStage
+from tests.fakes.fake_interview import auto_answers
 from tests.fakes.fake_text import FakeTextAdapter
 from tests.fakes.fake_tickets import single_epic_script
 from tests.unit.test_concept_stage import (
@@ -208,9 +209,7 @@ def _concept_stage(
     folder.write_text(folder.requirements_md, "build a thing")
     folder.write_text(folder.spec_project_state_md, "# Project state")
     adapter = FakeTextAdapter(script=[gen(t) for t in script])
-    stage = ConceptStage(
-        folder=folder, max_rounds=3, ask_user=lambda _q: "n/a", phasing_policy=policy
-    )
+    stage = ConceptStage(folder=folder, max_rounds=3, ask_user=auto_answers, phasing_policy=policy)
     return stage, adapter, folder
 
 

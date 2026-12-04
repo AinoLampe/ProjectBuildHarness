@@ -5,30 +5,21 @@ from pathlib import Path
 import pytest
 
 from harness.adapters.text import GenerationResult, TokenUsage
+from harness.contracts import InterviewRound
 from harness.core.errors import FolderError, StageError
 from harness.folder import ProjectFolder
 from harness.stages.concept import ConceptStage
+from tests.fakes.fake_interview import auto_answers, questions_json, recording_answers
 from tests.fakes.fake_text import FakeTextAdapter
 
-NO_BLOCKING_QUESTIONS = """
-## Assumptions (proceeding unless corrected)
-- [low] Single relational DB.
-
-## Decisions needed (blocking)
-
-## Suggested improvements (optional)
-- [low] Add caching.
-"""
-
-WITH_BLOCKING_QUESTIONS = """
-## Assumptions (proceeding unless corrected)
-- [low] Single relational DB.
-
-## Decisions needed (blocking)
-- [high] Auth: cookies or JWT?
-
-## Suggested improvements (optional)
-"""
+NO_BLOCKING_QUESTIONS = questions_json(
+    assumptions=(("A-1", "low", "Single relational DB."),),
+    suggestions=(("S-1", "low", "Add caching."),),
+)
+WITH_BLOCKING_QUESTIONS = questions_json(
+    assumptions=(("A-1", "low", "Single relational DB."),),
+    blocking=(("Q-1", "high", "Auth: cookies or JWT?"),),
+)
 
 READY_CONCEPT_WITH_PHASING = """# Concept
 
@@ -114,12 +105,12 @@ def test_concept_stage_round_cap_exhaustion_records_documented_assumptions(tmp_p
             gen(NO_BLOCKING_QUESTIONS),  # self-review
         ]
     )
-    asked: list[str] = []
+    asked: list[InterviewRound] = []
     stage = ConceptStage(
         phasing_policy="concept_decides",
         folder=folder,
         max_rounds=2,
-        ask_user=lambda q: (asked.append(q), "an answer")[1],
+        ask_user=recording_answers(asked),
     )
 
     result = stage.run(folder, adapter, rendered_prompt="")
@@ -141,12 +132,12 @@ def test_concept_stage_self_review_can_re_enter_the_loop(tmp_path: Path) -> None
             gen(READY_CONCEPT_WITH_PHASING + "\n## Revised\nIncorporated feedback."),  # revision
         ]
     )
-    asked: list[str] = []
+    asked: list[InterviewRound] = []
     stage = ConceptStage(
         phasing_policy="concept_decides",
         folder=folder,
         max_rounds=3,
-        ask_user=lambda q: (asked.append(q), "resolved")[1],
+        ask_user=recording_answers(asked, "resolved"),
     )
 
     stage.run(folder, adapter, rendered_prompt="")
@@ -168,7 +159,7 @@ def test_concept_not_ready_raises_stage_error(tmp_path: Path) -> None:
         ]
     )
     stage = ConceptStage(
-        phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=lambda _q: "n/a"
+        phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=auto_answers
     )
 
     with pytest.raises(StageError):
@@ -188,7 +179,7 @@ def test_concept_stage_input_is_only_requirements_and_instructions(tmp_path: Pat
         ]
     )
     stage = ConceptStage(
-        phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=lambda _q: "n/a"
+        phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=auto_answers
     )
     stage.run(folder, adapter, rendered_prompt="")
 
@@ -213,7 +204,7 @@ def test_concept_stage_with_no_phasing_needed(tmp_path: Path) -> None:
         ]
     )
     stage = ConceptStage(
-        phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=lambda _q: "n/a"
+        phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=auto_answers
     )
     stage.run(folder, adapter, rendered_prompt="")
 
@@ -226,7 +217,7 @@ def test_writing_an_undeclared_output_is_rejected_by_the_guard(tmp_path: Path) -
     folder.write_text(folder.requirements_md, "build a thing")
     folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     stage = ConceptStage(
-        phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=lambda _q: "n/a"
+        phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=auto_answers
     )
     from harness.stages.base import declared_io_for
 

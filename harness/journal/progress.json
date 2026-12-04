@@ -183,5 +183,12 @@
     "deviations": [
       "Final-pass regression net now runs whenever the final marker is pending (previously only when tickets were implemented in the run)"
     ]
+  },
+  {
+    "ticket": "T-630",
+    "summary": "Structured interview: ids, answer/accept/reject/defer decisions, suggestion tracking, draft-concept mode, --answers-file and editor-backed CLI input",
+    "deviations": [
+      "editor.py instead of click.edit (see DECISIONS)"
+    ]
   }
 ]

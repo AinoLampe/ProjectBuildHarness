@@ -14,11 +14,11 @@ Prior rounds — questions already asked and the user's answers. Incorporate
 them: do not re-ask a question that has already been answered.
 {{qa_transcript}}
 
-List any *new* blocking questions discovered, in the same format as the
-brainstorm stage:
+List any *new* blocking questions discovered. Respond with exactly one JSON object, no
+prose, no fencing, in the same schema as the brainstorm stage (each item with a unique `id`
+such as `Q-1`, a `severity` of `low`, `med` or `high`, and a `text`):
 
-## Decisions needed (blocking)
-- [severity] question text
+{"assumptions": [], "blocking": [{"id": "Q-1", "severity": "high", "text": "..."}],
+ "suggestions": []}
 
-If none, leave that section with no bullets — that means the concept is
-ready.
+If there are none, leave `blocking` empty — that means the concept is ready.

@@ -18,6 +18,7 @@ from harness.adapters.coding import AgentResult, CodingAgentAdapter, InspectorAd
 from harness.adapters.text import GenerationResult, TextStageAdapter
 from harness.budget import BudgetGuard, estimate_tokens_from_text
 from harness.config import HarnessConfig
+from harness.contracts import InterviewAnswers, InterviewRound
 from harness.core.clock import Clock
 from harness.core.errors import EscalationRequired, GateRejected, StageError
 from harness.folder import ProjectFolder
@@ -308,7 +309,7 @@ class Orchestrator:
     reviewer_adapter: ReviewerAdapter
     sandbox: Sandbox
     gate_io: GateIO
-    ask_user: Callable[[str], str]
+    ask_user: Callable[[InterviewRound], InterviewAnswers]
     budget_guard: BudgetGuard
     on_warning: Callable[[str], None] = field(default=_no_op_warning)
     # Informational notices (e.g. "starting increment inc-0002"), T-620.
@@ -742,6 +743,12 @@ class Orchestrator:
             prompt_version=self.config.prompts.version,
             template_dir=self.config.prompts.template_dir,
             phasing_policy=self.config.implementation.phasing,
+            clock=self.clock,
+            concept_draft=(
+                self.folder.resolve_project_path(self.config.project.concept_draft)
+                if self.config.project.concept_draft is not None
+                else None
+            ),
         )
         stage.run(self.folder, adapter, rendered_prompt="")
         self._record_stage_artifacts("concept", stage.outputs)

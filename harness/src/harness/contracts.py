@@ -25,8 +25,20 @@ _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*\n(.*?)```", re.DOTALL)
 
 
 class QuestionItem(BaseModel):
+    """One interview item: an assumption (`A-1`), a blocking question
+    (`Q-1`) or a suggested improvement (`S-1`); the id is assigned by the
+    model per the template and addresses the item in the user's answers."""
+
+    id: str
     text: str
     severity: str = "med"
+
+    @field_validator("id")
+    @classmethod
+    def _non_empty_id(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("an interview item needs a non-empty id")
+        return value.strip()
 
 
 class OpenQuestions(BaseModel):
@@ -35,6 +47,50 @@ class OpenQuestions(BaseModel):
     assumptions: list[QuestionItem] = []
     blocking: list[QuestionItem] = []
     suggestions: list[QuestionItem] = []
+
+    @model_validator(mode="after")
+    def _unique_ids(self) -> Self:
+        ids = [i.id for i in (*self.assumptions, *self.blocking, *self.suggestions)]
+        duplicates = sorted({i for i in ids if ids.count(i) > 1})
+        if duplicates:
+            raise ValueError(f"interview item ids must be unique, repeated: {duplicates}")
+        return self
+
+
+class InterviewRound(OpenQuestions):
+    """The items put to the user in one round (T-630)."""
+
+    round: int = 1
+
+
+class ItemDecision(BaseModel):
+    """The user's decision on one interview item, addressed by id."""
+
+    id: str
+    decision: Literal["answer", "accept", "reject", "defer"]
+    text: str = ""
+
+
+class InterviewAnswers(BaseModel):
+    """The user's reply to one `InterviewRound`."""
+
+    items: list[ItemDecision] = []
+
+
+def render_open_questions_md(questions: OpenQuestions) -> str:
+    """The human-readable `spec/open-questions.md`, rendered from the
+    validated structure: three sections, ids and severities (T-630)."""
+
+    def section(title: str, items: list[QuestionItem]) -> list[str]:
+        lines = [f"## {title}", ""]
+        lines += [f"- [{i.id}] [{i.severity}] {i.text}" for i in items]
+        return [*lines, ""]
+
+    lines = ["# Open questions", ""]
+    lines += section("Assumptions (proceeding unless corrected)", questions.assumptions)
+    lines += section("Decisions needed (blocking)", questions.blocking)
+    lines += section("Suggested improvements (optional)", questions.suggestions)
+    return "\n".join(lines)
 
 
 class Inventory(BaseModel):

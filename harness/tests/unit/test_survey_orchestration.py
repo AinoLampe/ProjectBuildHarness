@@ -21,6 +21,7 @@ from harness.stages.concept import ConceptStage
 from harness.stages.guidelines import GuidelinesStage
 from harness.stages.tickets import TicketsStage
 from tests.fakes.fake_inspector import FakeInspector, inspect_result
+from tests.fakes.fake_interview import auto_answers
 from tests.fakes.fake_text import FakeTextAdapter
 from tests.unit.test_cli import VALID_CONFIG, StubOrchestrator
 from tests.unit.test_orchestrator import CONFIG_YAML, setup_orchestrator
@@ -123,7 +124,7 @@ def test_spec_stages_raise_folder_error_without_the_survey(tmp_path: Path, stage
     adapter = FakeTextAdapter(script=[GenerationResult("x", TokenUsage(1, 1))])
     with pytest.raises(FolderError):
         if stage_name == "concept":
-            ConceptStage(folder=folder, max_rounds=1, ask_user=lambda _q: "").run(
+            ConceptStage(folder=folder, max_rounds=1, ask_user=auto_answers).run(
                 folder, adapter, ""
             )
         elif stage_name == "guidelines":

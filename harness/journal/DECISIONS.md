@@ -167,3 +167,13 @@
 - **Conflict:** Existing tests under the new default
 - **Resolution:** Existing stage/orchestrator tests set implementation.epics.acceptance_tests: false (and gain the close-gate review call); new test_epic_gate.py covers the enabled path
 - **Reasoning:** Keeps the older tests about their original subject while the enabled behaviour has dedicated tests
+
+## 2026-12-04 — T-630
+- **Conflict:** Ticket asks for click.edit for multi-line input, but click is not an installed dependency (typer 0.26 vendors it)
+- **Resolution:** Added harness/editor.py: edit_text() launching $VISUAL/$EDITOR/vi on a temp file; returns None if abandoned
+- **Reasoning:** Avoids a new dependency; same behaviour, testable via monkeypatch; an abandoned gate edit is treated as a reject
+
+## 2026-12-04 — T-630
+- **Conflict:** A rejected assumption must resurface as a blocking question, but the model may not re-raise it
+- **Resolution:** The harness itself carries a rejected assumption A-n into the next round as blocking question Q-A-n
+- **Reasoning:** Makes rejection binding and deterministic rather than dependent on model behaviour

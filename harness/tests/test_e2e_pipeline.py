@@ -22,13 +22,14 @@ from harness.journal import read_decisions, read_progress
 from harness.orchestrator import Orchestrator
 from harness.sandbox import CommandResult, Sandbox
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
+from tests.fakes.fake_interview import NO_BLOCKING_JSON, auto_answers
 from tests.fakes.fake_reviewer import review_result
 from tests.fakes.fake_text import FakeTextAdapter
 from tests.fakes.fake_tickets import single_epic_script
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 
-NO_BLOCKING = "## Decisions needed (blocking)\n"
+NO_BLOCKING = NO_BLOCKING_JSON
 
 READY_CONCEPT = """# Concept
 
@@ -167,7 +168,7 @@ def build_orchestrator(
         reviewer_adapter=AlwaysPassReviewer(),
         sandbox=FakeSandbox(root=tmp_path),
         gate_io=io,
-        ask_user=lambda _q: "n/a",
+        ask_user=auto_answers,
         budget_guard=budget,
     )
     return orchestrator, folder, text_adapter, coding_agent
@@ -216,7 +217,7 @@ def test_crash_and_resume_continues_from_first_incomplete_unit(tmp_path: Path) -
         reviewer_adapter=AlwaysPassReviewer(),
         sandbox=FakeSandbox(root=tmp_path),
         gate_io=lambda artifact: GateResponse(decision="approve"),
-        ask_user=lambda _q: "n/a",
+        ask_user=auto_answers,
         budget_guard=BudgetGuard(max_usd_per_run=1000, warn_at_usd=900),
     )
     with pytest.raises(Exception):  # noqa: B017, PT011 -- the fake's exhausted-script error
@@ -241,7 +242,7 @@ def test_crash_and_resume_continues_from_first_incomplete_unit(tmp_path: Path) -
         reviewer_adapter=AlwaysPassReviewer(),
         sandbox=FakeSandbox(root=tmp_path),
         gate_io=lambda artifact: GateResponse(decision="approve"),
-        ask_user=lambda _q: "n/a",
+        ask_user=auto_answers,
         budget_guard=BudgetGuard(max_usd_per_run=1000, warn_at_usd=900),
     )
 

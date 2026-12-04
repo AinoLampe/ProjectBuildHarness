@@ -8,7 +8,9 @@ Current project state (Stage 0 survey):
 For an existing project, build *on* it: reuse its stack and conventions unless the
 requirements say otherwise. For a greenfield folder this is a one-line note.
 
-Resolved brainstorming (assumptions + answers to blocking questions):
+Resolved brainstorming. `Q:`/`A:` pairs are the blocking questions with the user's
+answers; accepted suggestions are to be included; assumptions in force are to be
+documented in the concept:
 {{resolved_questions}}
 
 Phasing policy for this increment:

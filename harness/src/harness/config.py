@@ -34,6 +34,9 @@ class ProjectConfig(_Strict):
     root: Path
     requirements: Path
     instructions: Path | None = None
+    # A user-supplied draft concept (R1): interviewed and revised by Stage 1a
+    # instead of writing a concept from scratch (T-630).
+    concept_draft: Path | None = None
     # `auto` detects greenfield vs existing (T-610); an explicit value overrides
     # detection and records a decision when it contradicts it.
     mode: Literal["auto", "greenfield", "existing"] = "auto"

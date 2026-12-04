@@ -4,8 +4,10 @@ orchestrator (T-220) and config (T-030); `status` reads the journal (T-050);
 """
 
 import hashlib
+import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import cast
+from typing import Literal, cast
 
 import typer
 import yaml
@@ -14,8 +16,10 @@ from harness.adapters.anthropic_text import DEFAULT_MAX_TOKENS, AnthropicTextAda
 from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.budget import RATE_TABLE, BudgetGuard, ModelRate
 from harness.config import HarnessConfig, ModelRoute, load_config
+from harness.contracts import InterviewAnswers, InterviewRound, ItemDecision
 from harness.core.clock import Clock, SystemClock
-from harness.core.errors import GateRejected
+from harness.core.errors import ConfigError, GateRejected, StageError
+from harness.editor import edit_text
 from harness.folder import ProjectFolder
 from harness.freeze import latest_version
 from harness.gates import GateResponse, apply_gate
@@ -51,13 +55,16 @@ app = typer.Typer(help="AI harness for project initialisation.")
 _STAGE_ARTIFACTS = ("concept", "guidelines", "tickets", "implement")
 
 
-def _interactive_gate_io(artifact: str) -> GateResponse:
+def interactive_gate_io(artifact: str) -> GateResponse:
     typer.echo(artifact)
     decision = typer.prompt("approve / edit / reject").strip().lower()
     if decision == "approve":
         return GateResponse(decision="approve")
     if decision == "edit":
-        edited = typer.prompt("enter the replacement content")
+        # the whole artifact opens in $EDITOR, not a one-line prompt (T-630)
+        edited = edit_text(artifact)
+        if edited is None:
+            return GateResponse(decision="reject", feedback="the edit was abandoned")
         return GateResponse(decision="edit", edited_artifact=edited)
     if decision == "reject":
         feedback = typer.prompt("feedback")
@@ -65,9 +72,72 @@ def _interactive_gate_io(artifact: str) -> GateResponse:
     return GateResponse(decision="reject", feedback=f"unrecognised gate decision: {decision!r}")
 
 
-def _interactive_ask_user(question: str) -> str:
-    typer.echo(question)
-    return typer.prompt("> ")
+_ITEM_CHOICES: dict[str, Literal["accept", "reject", "defer"]] = {
+    "accept": "accept",
+    "reject": "reject",
+    "defer": "defer",
+}
+
+
+def _prompt_text(label: str) -> str:
+    """One reply; `!edit` opens the editor for multi-line text."""
+    reply = typer.prompt(label, default="", show_default=False)
+    if reply.strip() == "!edit":
+        edited = edit_text("")
+        return (edited or "").strip()
+    return reply.strip()
+
+
+def interactive_ask_user(interview: InterviewRound) -> InterviewAnswers:
+    """Walk one interview round item by item (T-630): blocking questions need
+    text (or `!defer`); assumptions and suggestions take accept / reject /
+    defer, blank meaning accept."""
+    items: list[ItemDecision] = []
+    typer.echo(f"--- interview round {interview.round} ---")
+    for item in interview.blocking:
+        typer.echo(f"[{item.id}] ({item.severity}) {item.text}")
+        reply = _prompt_text("answer (!edit for multi-line, !defer to postpone)")
+        while not reply:
+            typer.echo("a blocking question needs an answer")
+            reply = _prompt_text("answer")
+        if reply == "!defer":
+            items.append(ItemDecision(id=item.id, decision="defer"))
+        else:
+            items.append(ItemDecision(id=item.id, decision="answer", text=reply))
+    for kind, group in (
+        ("assumption", interview.assumptions),
+        ("suggestion", interview.suggestions),
+    ):
+        for item in group:
+            typer.echo(f"[{item.id}] ({item.severity}) {kind}: {item.text}")
+            reply = typer.prompt("accept / reject / defer", default="accept").strip().lower()
+            choice = _ITEM_CHOICES.get(reply)
+            if choice is None:
+                typer.echo(f"unrecognised {reply!r}; taking it as accept")
+                choice = "accept"
+            items.append(ItemDecision(id=item.id, decision=choice))
+    return InterviewAnswers(items=items)
+
+
+def answers_file_ask_user(path: Path) -> Callable[[InterviewRound], InterviewAnswers]:
+    """Scripted runs: a JSON list with one `InterviewAnswers` per round, in
+    order. An exhausted file is an error, never silence (T-630)."""
+    raw: object = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, list):
+        raise ConfigError(f"{path} must contain a JSON list of InterviewAnswers objects")
+    rounds = [InterviewAnswers.model_validate(entry) for entry in cast("list[object]", raw)]
+    remaining = iter(rounds)
+
+    def ask(interview: InterviewRound) -> InterviewAnswers:
+        try:
+            return next(remaining)
+        except StopIteration:
+            raise StageError(
+                f"the answers file {path.name} is exhausted: it has {len(rounds)} round(s) but "
+                f"interview round {interview.round} needs another"
+            ) from None
+
+    return ask
 
 
 def _echo_escalation_detail(escalation: EscalationRecord) -> None:
@@ -138,8 +208,8 @@ def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Cloc
         coding_adapter=coding_adapter,
         reviewer_adapter=coding_adapter,
         sandbox=sandbox,
-        gate_io=_interactive_gate_io,
-        ask_user=_interactive_ask_user,
+        gate_io=interactive_gate_io,
+        ask_user=interactive_ask_user,
         budget_guard=budget_guard,
         on_warning=lambda message: typer.echo(message, err=True),
         on_notice=typer.echo,
@@ -152,6 +222,11 @@ def run(
     from_stage: str | None = typer.Option(
         None, "--from", help=f"Resume from one of: {', '.join(_STAGE_ARTIFACTS)}."
     ),
+    answers_file: Path | None = typer.Option(
+        None,
+        "--answers-file",
+        help="JSON list of InterviewAnswers, one per interview round, for scripted runs.",
+    ),
 ) -> None:
     """Run the full pipeline (or resume — the orchestrator is idempotent).
     `--from <stage>` forces regeneration from that stage onward, moving its
@@ -163,6 +238,8 @@ def run(
     folder = ProjectFolder(project)
     config = load_config(folder.harness_config_yaml, on_warning=lambda m: typer.echo(m, err=True))
     orchestrator = build_orchestrator(folder, config, SystemClock())
+    if answers_file is not None:
+        orchestrator.ask_user = answers_file_ask_user(answers_file)
     if from_stage is not None:
         orchestrator.invalidate_from(from_stage)
     result = orchestrator.run()

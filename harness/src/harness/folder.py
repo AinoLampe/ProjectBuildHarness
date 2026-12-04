@@ -182,6 +182,11 @@ class ProjectFolder:
             review_md=directory / f"{stem}-review.md",
         )
 
+    def resolve_project_path(self, path: Path) -> Path:
+        """A configured path (e.g. `project.concept_draft`) resolved against
+        the project root; absolute paths are kept."""
+        return path if path.is_absolute() else self.root / path
+
     @property
     def src_dir(self) -> Path:
         return self.root / "src"

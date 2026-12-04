@@ -99,8 +99,8 @@ def test_readiness_self_check_all_true_has_no_missing_items() -> None:
 
 def test_open_questions_parses_severity_tagged_items() -> None:
     text = (
-        '{"assumptions": [{"text": "single DB", "severity": "low"}], '
-        '"blocking": [{"text": "auth choice", "severity": "high"}], '
+        '{"assumptions": [{"id": "A-1", "text": "single DB", "severity": "low"}], '
+        '"blocking": [{"id": "Q-1", "text": "auth choice", "severity": "high"}], '
         '"suggestions": []}'
     )
     result = parse_structured(text, OpenQuestions)

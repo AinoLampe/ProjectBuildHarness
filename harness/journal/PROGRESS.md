@@ -901,3 +901,8 @@ Deviations: A ticket's Epic section is mandatory in parse_ticket_file (StageErro
 Epic gate: per-epic acceptance-test unit (tests written first into spec/tickets/epics/E0N/acceptance/, ruff-checked, baseline recorded as journal/epics/E0N/acceptance-baseline.json, RA-reviewed via the T-660 dialogue), activation into tests/e2e/E0N/ at the close gate, run_epic_gate_checks (e2e then full suite), epic_review close, E0N::close dialogue with epic_gate escalation and proposals, unit expansion for resume, regression net run once in the final pass, EpicsConfig off-switch, status per-epic states, three new templates and extended ones.
 
 Deviations: Final-pass regression net now runs whenever the final marker is pending (previously only when tickets were implemented in the run)
+
+## T-630 — T-630
+Structured interview: ids, answer/accept/reject/defer decisions, suggestion tracking, draft-concept mode, --answers-file and editor-backed CLI input
+
+Deviations: editor.py instead of click.edit (see DECISIONS)
