@@ -13,10 +13,10 @@ on failure before giving up loudly.
 
 import json
 import re
-from collections.abc import Callable
-from typing import Literal
+from collections.abc import Callable, Collection
+from typing import Literal, Protocol
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ValidationError, field_validator
 
 from harness.core.errors import StageError
 
@@ -122,6 +122,134 @@ class TicketSet(BaseModel):
     """Stage 2's ticket batch (concept §9) — the overview is `tickets[0]`."""
 
     tickets: list[TicketItem]
+
+
+Severity = Literal["blocker", "major", "minor", "nit"]
+FindingStatus = Literal["open", "resolved", "declined_accepted", "declined_rejected"]
+Verdict = Literal["pass", "changes_requested"]
+DEFAULT_BLOCKING_SEVERITIES: tuple[Severity, ...] = ("blocker", "major")
+_UNRESOLVED: tuple[FindingStatus, ...] = ("open", "declined_rejected")
+
+
+class Finding(BaseModel):
+    """One reviewer observation with a stable id (T-650). Ids are `F-NNN`;
+    `F-OBJ-N` is synthetic (a failed objective check), `F-RPT-N` marks a
+    missing or invalid report."""
+
+    id: str
+    severity: Severity
+    category: str = "other"
+    location: str = ""
+    description: str
+    required_action: str = ""
+    status: FindingStatus = "open"
+    note: str = ""
+
+    @property
+    def is_unresolved(self) -> bool:
+        return self.status in _UNRESOLVED
+
+    def render(self) -> str:
+        where = f" {self.location}" if self.location else ""
+        return f"{self.id} [{self.severity}]{where} — {self.description}"
+
+
+class ReviewFindings(BaseModel):
+    """The full findings ledger of one review round: prior findings with
+    updated status plus new ones (T-650)."""
+
+    round: int = 1
+    verdict: Verdict
+    findings: list[Finding] = []
+    summary: str = ""
+
+    def validate_verdict(self, blocking: Collection[str]) -> "ReviewFindings":
+        """A `pass` that still carries an unresolved finding of a blocking
+        severity is downgraded to `changes_requested`, never silently
+        accepted."""
+        if self.verdict != "pass":
+            return self
+        offenders = [f for f in self.findings if f.is_unresolved and f.severity in blocking]
+        if not offenders:
+            return self
+        note = (
+            "verdict downgraded to changes_requested: unresolved blocking finding(s) "
+            + ", ".join(f.id for f in offenders)
+        )
+        return self.model_copy(
+            update={
+                "verdict": "changes_requested",
+                "summary": f"{self.summary}\n[{note}]".strip(),
+            }
+        )
+
+    def unresolved(self) -> list[Finding]:
+        return [f for f in self.findings if f.is_unresolved]
+
+
+class Proposal(BaseModel):
+    """One concrete way out of an exhausted review dialogue (T-650)."""
+
+    id: int
+    title: str
+    description: str
+    action: Literal[
+        "accept_argument", "waive", "split_ticket", "change_approach", "amend_criteria", "other"
+    ] = "other"
+    finding_ids: list[str] = []
+
+
+class EscalationProposals(BaseModel):
+    proposals: list[Proposal]
+
+    @field_validator("proposals")
+    @classmethod
+    def _at_least_two(cls, value: list[Proposal]) -> list[Proposal]:
+        if len(value) < 2:
+            raise ValueError("an escalation needs at least 2 proposals")
+        return value
+
+
+class ObjectiveLike(Protocol):
+    @property
+    def tests_passed(self) -> bool: ...
+    @property
+    def lint_passed(self) -> bool: ...
+    @property
+    def format_passed(self) -> bool: ...
+    @property
+    def types_passed(self) -> bool: ...
+    @property
+    def output(self) -> str: ...
+    @property
+    def details(self) -> dict[str, str]: ...
+
+
+def synthetic_objective_findings(objective: ObjectiveLike) -> list[Finding]:
+    """One `blocker` per failing objective check, id `F-OBJ-N`, with the
+    check's output tail as the description (T-650)."""
+    checks = (
+        ("tests", objective.tests_passed),
+        ("lint", objective.lint_passed),
+        ("format", objective.format_passed),
+        ("types", objective.types_passed),
+    )
+    findings: list[Finding] = []
+    for name, passed in checks:
+        if passed:
+            continue
+        tail = objective.details.get(name) or objective.output
+        findings.append(
+            Finding(
+                id=f"F-OBJ-{len(findings) + 1}",
+                severity="blocker",
+                category="tests" if name == "tests" else "guidelines",
+                location="",
+                description=f"objective check '{name}' failed:\n{tail[-1500:]}",
+                required_action=f"make the '{name}' check pass",
+            )
+        )
+    return findings
 
 
 def _extract_json_candidates(text: str) -> list[str]:

@@ -23,6 +23,7 @@ from harness.journal import read_decisions, read_progress
 from harness.orchestrator import Orchestrator
 from harness.sandbox import CommandResult, Sandbox
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun
+from tests.fakes.fake_reviewer import review_result
 from tests.fakes.fake_text import FakeTextAdapter
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
@@ -116,7 +117,7 @@ class AlwaysPassReviewer:
         objective_results: str,
         prompt: str,
     ) -> ReviewResult:
-        return ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))
+        return review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))
 
 
 def text_script(concept_text: str = READY_CONCEPT) -> list[GenerationResult | Exception]:

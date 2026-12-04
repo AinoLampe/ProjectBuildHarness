@@ -12,10 +12,17 @@ DECISIONS.md (T-200) for why this function awaits it via
 
 import asyncio
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from harness.contracts import (
+    DEFAULT_BLOCKING_SEVERITIES,
+    Finding,
+    ReviewFindings,
+    Severity,
+    synthetic_objective_findings,
+)
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.sandbox import CommandResult
 
@@ -43,6 +50,9 @@ class ReviewerVerdictLike(Protocol):
     @property
     def reasons(self) -> list[str]: ...
 
+    @property
+    def findings(self) -> ReviewFindings: ...
+
 
 class ReviewerAdapter(Protocol):
     def review(
@@ -62,6 +72,8 @@ class ObjectiveResult:
     format_passed: bool
     types_passed: bool
     output: str
+    # per-check output (keys: tests/lint/format/types), for synthetic findings
+    details: dict[str, str] = field(default_factory=dict[str, str])
 
     @property
     def all_passed(self) -> bool:
@@ -74,6 +86,7 @@ class GateResult:
     objective: ObjectiveResult
     llm_verdict: ReviewerVerdictLike | None
     reasons: list[str]
+    findings: ReviewFindings | None = None
 
 
 def run_objective_checks(sandbox: SandboxLike, test_paths: list[str]) -> ObjectiveResult:
@@ -99,6 +112,12 @@ def run_objective_checks(sandbox: SandboxLike, test_paths: list[str]) -> Objecti
         format_passed=format_result.exit_code == 0,
         types_passed=types_result.exit_code == 0,
         output=output,
+        details={
+            "tests": test_result.stdout + test_result.stderr,
+            "lint": lint_result.stdout + lint_result.stderr,
+            "format": format_result.stdout + format_result.stderr,
+            "types": types_result.stdout + types_result.stderr,
+        },
     )
 
 
@@ -125,6 +144,10 @@ async def run_review_gate(
     require_llm_review: bool = True,
     concept_path: str = "",
     guidelines_path: str = "",
+    round_number: int = 1,
+    prior_findings: ReviewFindings | None = None,
+    resolution_report: str = "",
+    blocking_severities: set[Severity] | None = None,
 ) -> GateResult:
     """`require_tests_green`/`require_llm_review` (T-400) let a project
     configure the gate down to just one signal — the harness still
@@ -132,6 +155,11 @@ async def run_review_gate(
     from within this function; the caller decides and is responsible for
     surfacing it if both end up `False` (a ticket that ships with no
     verification at all)."""
+    blocking: set[Severity] = (
+        set(blocking_severities)
+        if blocking_severities is not None
+        else set(DEFAULT_BLOCKING_SEVERITIES)
+    )
     if require_tests_green:
         objective = run_objective_checks(sandbox, test_paths)
         if not objective.all_passed:
@@ -140,6 +168,12 @@ async def run_review_gate(
                 objective=objective,
                 llm_verdict=None,
                 reasons=["automated checks (tests/lint/format/types) failed; reviewer not invoked"],
+                findings=ReviewFindings(
+                    round=round_number,
+                    verdict="changes_requested",
+                    findings=synthetic_objective_findings(objective),
+                    summary="objective checks failed; reviewer not invoked",
+                ),
             )
     else:
         objective = _SKIPPED_OBJECTIVE
@@ -162,6 +196,10 @@ async def run_review_gate(
             "objective_results": objective.output,
             "concept_path": concept_path,
             "guidelines_path": guidelines_path,
+            "round_number": str(round_number),
+            "prior_findings": render_ledger(prior_findings),
+            "resolution_report": resolution_report or "(no resolution report — first round)",
+            "blocking_severities": ", ".join(sorted(blocking)),
         },
         template_dir=template_dir,
     )
@@ -169,7 +207,38 @@ async def run_review_gate(
     verdict = await asyncio.to_thread(
         adapter.review, ticket_id, changed_paths, ticket_text, objective.output, prompt
     )
+    ledger = verdict.findings.model_copy(update={"round": round_number}).validate_verdict(blocking)
 
     return GateResult(
-        passed=verdict.passed, objective=objective, llm_verdict=verdict, reasons=verdict.reasons
+        passed=ledger.verdict == "pass",
+        objective=objective,
+        llm_verdict=verdict,
+        reasons=verdict.reasons,
+        findings=ledger,
+    )
+
+
+def render_ledger(ledger: ReviewFindings | None) -> str:
+    """The findings ledger as prompt text; empty for round 1."""
+    if ledger is None or not ledger.findings:
+        return "(none — this is round 1 or the prior round raised no findings)"
+    lines: list[str] = []
+    for finding in ledger.findings:
+        lines.append(
+            f"- {finding.id} [{finding.severity}] status={finding.status} "
+            f"({finding.category}) {finding.location or '-'}: {finding.description} "
+            f"=> {finding.required_action or '-'}"
+            + (f" (note: {finding.note})" if finding.note else "")
+        )
+    return "\n".join(lines)
+
+
+def report_finding(index: int, description: str) -> Finding:
+    """A synthetic `F-RPT-N` finding for a missing or invalid report/ledger."""
+    return Finding(
+        id=f"F-RPT-{index}",
+        severity="major",
+        category="other",
+        description=description,
+        required_action="produce the required structured output",
     )

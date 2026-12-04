@@ -16,6 +16,7 @@ from harness.journal import ProgressEntry, latest_escalation_for, record_progres
 from harness.sandbox import CommandResult, Sandbox
 from harness.stages.implement import ImplementStage
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun
+from tests.fakes.fake_reviewer import review_result
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -103,7 +104,7 @@ def test_tickets_run_in_build_order(tmp_path: Path) -> None:
         script=[ScriptedRun(result=make_agent_result()) for _ in range(3)]  # 2 tickets + final pass
     )
     reviewer = FakeReviewerAdapter(
-        verdicts=[ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))]
+        verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
     )
     stage = make_stage(folder, version)
     stage.reviewer = reviewer
@@ -122,8 +123,8 @@ def test_retry_then_success(tmp_path: Path) -> None:
     )
     reviewer = FakeReviewerAdapter(
         verdicts=[
-            ReviewResult(passed=False, reasons=["fix it"], usage=TokenUsage(0, 0)),
-            ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0)),
+            review_result(passed=False, reasons=["fix it"], usage=TokenUsage(0, 0)),
+            review_result(passed=True, reasons=[], usage=TokenUsage(0, 0)),
         ]
     )
     stage = make_stage(folder, version, retry_budget=2)
@@ -141,7 +142,7 @@ def test_retry_budget_exhaustion_escalates_and_stops(tmp_path: Path) -> None:
         script=[ScriptedRun(result=make_agent_result()) for _ in range(5)]
     )
     reviewer = FakeReviewerAdapter(
-        verdicts=[ReviewResult(passed=False, reasons=["always fails"], usage=TokenUsage(0, 0))]
+        verdicts=[review_result(passed=False, reasons=["always fails"], usage=TokenUsage(0, 0))]
     )
     stage = make_stage(folder, version, retry_budget=1)
     stage.reviewer = reviewer
@@ -167,7 +168,7 @@ def test_crash_and_resume_skips_completed_tickets(tmp_path: Path) -> None:
     # through the read-only reviewer, not adapter.run()
     coding_agent = FakeCodingAgent(script=[ScriptedRun(result=make_agent_result())])
     reviewer = FakeReviewerAdapter(
-        verdicts=[ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))]
+        verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
     )
     stage = make_stage(folder, version)
     stage.reviewer = reviewer
@@ -190,9 +191,9 @@ def test_final_acceptance_pass_surfaces_drift(tmp_path: Path) -> None:
     )
     reviewer = FakeReviewerAdapter(
         verdicts=[
-            ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0)),  # T-010's gate
-            ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0)),  # T-020's gate
-            ReviewResult(
+            review_result(passed=True, reasons=[], usage=TokenUsage(0, 0)),  # T-010's gate
+            review_result(passed=True, reasons=[], usage=TokenUsage(0, 0)),  # T-020's gate
+            review_result(
                 passed=False,
                 reasons=["missing a required endpoint"],
                 usage=TokenUsage(0, 0),
@@ -230,7 +231,7 @@ def test_reviewer_receives_the_real_changed_files_not_a_static_src_dir(tmp_path:
         ]
     )
     reviewer = FakeReviewerAdapter(
-        verdicts=[ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))]
+        verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
     )
     stage = make_stage(folder, version)
     stage.reviewer = reviewer
@@ -260,7 +261,7 @@ def test_declared_test_scope_runs_pytest_scoped_not_the_whole_suite(tmp_path: Pa
     sandbox = RecordingSandbox(folder.root)
     coding_agent = FakeCodingAgent(script=[ScriptedRun(result=make_agent_result())])
     reviewer = FakeReviewerAdapter(
-        verdicts=[ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))]
+        verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
     )
     stage = ImplementStage(
         folder=folder,
@@ -285,7 +286,7 @@ def test_final_full_suite_failure_after_all_gates_pass_raises(tmp_path: Path) ->
         script=[ScriptedRun(result=make_agent_result()), ScriptedRun(result=make_agent_result())]
     )
     reviewer = FakeReviewerAdapter(
-        verdicts=[ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))]
+        verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
     )
     stage = ImplementStage(
         folder=folder,
@@ -361,7 +362,7 @@ def test_resolving_an_escalation_injects_the_answer_and_gets_a_fresh_retry_budge
         script=[ScriptedRun(result=make_agent_result()) for _ in range(3)]
     )
     reviewer = FakeReviewerAdapter(
-        verdicts=[ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))]
+        verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
     )
     stage = make_stage(folder, version, retry_budget=1)
     stage.reviewer = reviewer

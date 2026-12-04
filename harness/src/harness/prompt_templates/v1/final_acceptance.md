@@ -10,11 +10,15 @@ built against):
 
 The tickets have all passed their individual review gates, but a ticket can
 faithfully implement a concept that has itself drifted from what the user
-actually asked for. Inspect the assembled implementation in `src/` and
+actually asked for. Inspect the assembled implementation in the project and
 judge it against the **original requirements above**, not just against the
 concept or the tickets.
 
-Respond with exactly one JSON object: {"pass": bool, "reasons": [string, ...]}.
-`pass: true` means the assembled implementation satisfies the original
-requirements with no material drift. `pass: false` means it doesn't — list
-the specific drift in `reasons`.
+Respond with exactly one JSON object, no prose, no fencing, in the findings
+schema: {"round": 1, "verdict": "pass" | "changes_requested", "summary": "...",
+"findings": [{"id": "F-001", "severity": "blocker|major|minor|nit",
+"category": "drift", "location": "path or requirement", "description": "...",
+"required_action": "...", "status": "open"}]}.
+`pass` means the assembled implementation satisfies the original requirements
+with no material drift. Otherwise return `changes_requested` with one `drift`
+finding per piece of drift.

@@ -12,7 +12,6 @@ cannot have seen the implementer's reasoning (concept §10.3 design note).
 """
 
 import json
-import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -21,7 +20,8 @@ from typing import cast
 
 from harness.adapters.coding import AgentResult
 from harness.adapters.text import TokenUsage
-from harness.core.errors import AdapterError
+from harness.contracts import Finding, ReviewFindings, parse_structured
+from harness.core.errors import AdapterError, StageError
 from harness.sandbox import Sandbox
 
 _IMPLEMENT_TOOLS = ("Read", "Edit", "Write", "Bash", "Glob", "Grep")
@@ -57,14 +57,49 @@ ProcessRunner = Callable[[list[str], Path], "subprocess.CompletedProcess[str]"]
 # "session_id": str, "total_cost_usd": float, "usage": {"input_tokens": int,
 # "output_tokens": int, ...}} (T-340; verified against the installed CLI's
 # documented schema at implementation time — re-verify if the CLI changes it).
-_VERDICT_OBJECT_RE = re.compile(r"\{.*\"pass\"\s*:.*\}", re.DOTALL)
 
 
 @dataclass(frozen=True)
 class ReviewResult:
-    passed: bool
-    reasons: list[str]
+    """A reviewer turn's outcome (T-650): the findings ledger plus usage and
+    the real cost from the CLI envelope. `passed`/`reasons` are derived, so
+    `ReviewerVerdictLike` consumers keep working."""
+
+    findings: ReviewFindings
     usage: TokenUsage
+    cost_usd: float = 0.0
+
+    @property
+    def passed(self) -> bool:
+        return self.findings.verdict == "pass"
+
+    @property
+    def reasons(self) -> list[str]:
+        return [f.render() for f in self.findings.unresolved()]
+
+
+class EnvelopeError(AdapterError):
+    """`claude -p` did not return its JSON envelope."""
+
+
+def _unparseable_review(usage: TokenUsage, cost_usd: float) -> ReviewResult:
+    return ReviewResult(
+        findings=ReviewFindings(
+            verdict="changes_requested",
+            findings=[
+                Finding(
+                    id="F-RPT-1",
+                    severity="blocker",
+                    category="other",
+                    description="reviewer output was not a valid ReviewFindings JSON object",
+                    required_action="re-run the review",
+                )
+            ],
+            summary="reviewer output could not be parsed",
+        ),
+        usage=usage,
+        cost_usd=cost_usd,
+    )
 
 
 def _make_default_process_runner(timeout_s: float) -> ProcessRunner:
@@ -88,12 +123,6 @@ def _as_float(value: object, default: float = 0.0) -> float:
     if isinstance(value, int | float | str):
         return float(value)
     return default
-
-
-def _as_str_list(value: object) -> list[str]:
-    if not isinstance(value, list):
-        return []
-    return [str(item) for item in cast("list[object]", value)]
 
 
 def _usage_from_envelope(envelope: dict[str, object]) -> TokenUsage:
@@ -189,52 +218,19 @@ class ClaudeCodeAdapter:
         objective_results: str,
         prompt: str,
     ) -> ReviewResult:
-        command = [
-            "claude",
-            "-p",
-            prompt,
-            "--permission-mode",
-            "dontAsk",
-            "--allowedTools",
-            ",".join(_REVIEW_TOOLS),
-            "--model",
-            self.review_model,
-            "--output-format",
-            "json",
-        ]
-        completed = self._invoke(command, self.project_root)
-        envelope = self._parse_json(completed.stdout)
-        result_text = str(envelope.get("result", "")) if envelope is not None else ""
-        verdict = self._extract_verdict(result_text)
-
-        if verdict is None:
-            return ReviewResult(
-                passed=False,
-                reasons=["reviewer response was not a parseable {pass, reasons} verdict"],
-                usage=TokenUsage(0, 0),
-            )
-
-        return ReviewResult(
-            passed=bool(verdict["pass"]),
-            reasons=_as_str_list(verdict.get("reasons", [])),
-            usage=_usage_from_envelope(envelope) if envelope is not None else TokenUsage(0, 0),
-        )
-
-    @classmethod
-    def _extract_verdict(cls, result_text: str) -> dict[str, object] | None:
-        """The reviewer's `{"pass": bool, "reasons": [...]}` verdict lives
-        *inside* the envelope's `result` text (the model's final message),
-        not at the envelope's top level (T-340). Accept it verbatim or
-        embedded in surrounding prose/fencing."""
-        whole = cls._parse_json(result_text)
-        if whole is not None and "pass" in whole:
-            return whole
-        match = _VERDICT_OBJECT_RE.search(result_text)
-        if match is not None:
-            embedded = cls._parse_json(match.group(0))
-            if embedded is not None and "pass" in embedded:
-                return embedded
-        return None
+        """A fresh read-only process (via `inspect`) whose final message is
+        a `ReviewFindings` ledger. No re-ask process: an unparseable ledger
+        becomes a synthetic `F-RPT-1` blocker and the next round re-invokes
+        the reviewer anyway (T-650)."""
+        try:
+            result = self.inspect(prompt)
+        except EnvelopeError:
+            return _unparseable_review(TokenUsage(0, 0), 0.0)
+        try:
+            findings = parse_structured(result.summary, ReviewFindings)
+        except StageError:
+            return _unparseable_review(result.usage, result.cost_usd)
+        return ReviewResult(findings=findings, usage=result.usage, cost_usd=result.cost_usd)
 
     def _invoke(self, command: list[str], cwd: Path) -> "subprocess.CompletedProcess[str]":
         assert self.process_runner is not None  # guaranteed by __post_init__
@@ -258,5 +254,5 @@ class ClaudeCodeAdapter:
     def _parse_json_or_raise(self, text: str) -> dict[str, object]:
         parsed = self._parse_json(text)
         if parsed is None:
-            raise AdapterError(f"claude -p returned non-JSON output: {text!r}")
+            raise EnvelopeError(f"claude -p returned non-JSON output: {text!r}")
         return parsed

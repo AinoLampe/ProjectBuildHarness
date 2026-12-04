@@ -208,10 +208,8 @@ class _RecordingCodingAdapter:
 @dataclass
 class _RecordingReviewerAdapter:
     """Wraps a `ReviewerAdapter` to run-log each `review()` call and route
-    its cost into the same `BudgetGuard` ledger (T-510). The current
-    `ReviewResult` schema carries token usage but no self-reported cost, so
-    the amount routed through the guard is 0.0 today (documented gap,
-    DECISIONS.md T-310) — the plumbing is in place for when it isn't."""
+    its real `cost_usd` (from the CLI envelope, T-650) into the same
+    `BudgetGuard` ledger (T-510)."""
 
     inner: ReviewerAdapter
     model: str

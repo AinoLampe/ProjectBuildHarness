@@ -40,7 +40,12 @@ EXPECTED_VARIABLES: dict[str, set[str]] = {
         "objective_results",
         "concept_path",
         "guidelines_path",
+        "round_number",
+        "prior_findings",
+        "resolution_report",
+        "blocking_severities",
     },
+    "review_proposals": {"ticket_text", "ledger", "last_report"},
     "final_acceptance": {"requirements", "frozen_concept"},
     "implement_retry": {"original_prompt", "reasons"},
 }

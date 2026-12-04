@@ -21,6 +21,7 @@ from harness.orchestrator import Orchestrator
 from harness.sandbox import CommandResult, Sandbox
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun
 from tests.fakes.fake_inspector import FakeInspector, inspect_result
+from tests.fakes.fake_reviewer import review_result
 from tests.fakes.fake_text import FakeTextAdapter
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
@@ -111,7 +112,7 @@ class AlwaysPassReviewer:
         prompt: str,
     ) -> ReviewResult:
         self.calls += 1
-        return ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))
+        return review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))
 
 
 def setup_orchestrator(
@@ -193,10 +194,10 @@ def test_final_acceptance_drift_surfaces_as_a_non_halting_warning(tmp_path: Path
             prompt: str,
         ) -> ReviewResult:
             if ticket == "__final_acceptance__":
-                return ReviewResult(
+                return review_result(
                     passed=False, reasons=["missing a page"], usage=TokenUsage(0, 0)
                 )
-            return ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))
+            return review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))
 
     orchestrator, _folder, _text, _coding = setup_orchestrator(tmp_path)
     orchestrator.reviewer_adapter = DriftDetectingReviewer()
@@ -818,7 +819,9 @@ def test_retry_exhaustion_halts_cleanly_instead_of_raising_a_traceback(tmp_path:
             objective_results: str,
             prompt: str,
         ) -> ReviewResult:
-            return ReviewResult(passed=False, reasons=["never good enough"], usage=TokenUsage(0, 0))
+            return review_result(
+                passed=False, reasons=["never good enough"], usage=TokenUsage(0, 0)
+            )
 
     tight_retry_config = CONFIG_YAML + "\nimplementation:\n  retry_budget: 0\n"
     orchestrator, folder, _text, _coding = setup_orchestrator(
@@ -845,3 +848,28 @@ def test_retry_exhaustion_halts_cleanly_instead_of_raising_a_traceback(tmp_path:
     escalation = latest_escalation_for(folder, "T-010")
     assert escalation is not None
     assert escalation.kind == "retry_exhausted"
+
+
+def test_reviewer_cost_from_the_envelope_reaches_the_budget_ledger_and_run_log(
+    tmp_path: Path,
+) -> None:
+    orchestrator, folder, _text, _coding = setup_orchestrator(tmp_path)
+
+    class CostlyReviewer:
+        def review(
+            self,
+            ticket: str,
+            diff_paths: list[Path],
+            criteria: str,
+            objective_results: str,
+            prompt: str,
+        ) -> ReviewResult:
+            return review_result(passed=True, cost_usd=0.5)
+
+    orchestrator.reviewer_adapter = CostlyReviewer()
+    orchestrator.inspector_adapter = None
+    orchestrator.run()
+
+    review_entries = [e for e in read_run_log(folder) if e.prompt_template == "review_gate"]
+    assert review_entries and all(e.estimated_cost_usd == 0.5 for e in review_entries)
+    assert orchestrator.budget_guard.total_spent_usd >= 0.5 * len(review_entries)
