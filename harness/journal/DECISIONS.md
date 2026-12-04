@@ -222,3 +222,8 @@
 - **Conflict:** Existing guidelines fixtures lack the new mandatory checks block
 - **Resolution:** Shared tests/fakes/fake_guidelines.py supplies with_checks() (the Python defaults); orchestrator, e2e and guidelines-stage tests use it
 - **Reasoning:** The new contract is enforced for real guidelines output; the commands stay identical to before for those tests
+
+## 2026-12-04 — T-710
+- **Conflict:** models.requirements (T-680) named a route, but cli.build_orchestrator never built an adapter for it, so Stage 0a always called the concept model while budgeting the requirements route's model
+- **Resolution:** Orchestrator gained requirements_adapter (falls back to the concept adapter); cli.build_orchestrator builds it from models.requirements when set; _wrap_text_adapter now takes the whole ModelRoute so the model and its max_tokens stay together
+- **Reasoning:** Found while threading the real max_tokens: the ceiling and rate must come from the route the adapter was really built from; folded into T-710 because it is the same wiring

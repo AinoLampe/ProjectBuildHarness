@@ -15,9 +15,9 @@ from typing import cast
 import yaml
 
 from harness.adapters.coding import AgentResult, CodingAgentAdapter, InspectorAdapter
-from harness.adapters.text import GenerationResult, TextStageAdapter
+from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, TextStageAdapter
 from harness.budget import BudgetGuard, estimate_tokens_from_text
-from harness.config import HarnessConfig
+from harness.config import HarnessConfig, ModelRoute
 from harness.contracts import InterviewAnswers, InterviewRound
 from harness.core.clock import Clock
 from harness.core.errors import EscalationRequired, GateRejected, StageError
@@ -69,13 +69,6 @@ def _sha256_bytes_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-# Worst-case output-token ceiling used for the pre-call headroom check
-# (T-370). A placeholder matching AnthropicTextAdapter's own default until
-# T-420 makes max_tokens configurable per stage and threads the real value
-# through here.
-_DEFAULT_MAX_OUTPUT_TOKENS_ESTIMATE = 4096
-
-
 def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -102,6 +95,9 @@ class _RecordingTextAdapter:
     stage: str
     folder: ProjectFolder
     clock: Clock
+    # the stage's configured output ceiling — the worst case the pre-call
+    # headroom check prices (T-370, T-710)
+    max_output_tokens: int = DEFAULT_MAX_TOKENS
     on_warning: Callable[[str], None] = field(default=_no_op_warning)
 
     def generate(
@@ -118,7 +114,7 @@ class _RecordingTextAdapter:
         self.guard.check_headroom(
             self.model,
             est_input_tokens=est_input_tokens,
-            max_output_tokens=_DEFAULT_MAX_OUTPUT_TOKENS_ESTIMATE,
+            max_output_tokens=self.max_output_tokens,
         )
 
         start = time.perf_counter()
@@ -318,6 +314,9 @@ class Orchestrator:
     # Read-only agent for the Stage 0 survey (T-610); falls back to the
     # reviewer adapter when it can `inspect()`.
     inspector_adapter: InspectorAdapter | None = None
+    # Text adapter for Stage 0a when `models.requirements` names its own
+    # route; `None` falls back to the concept adapter.
+    requirements_adapter: TextStageAdapter | None = None
 
     def run(self) -> OrchestratorResult:
         completed: list[str] = []
@@ -604,15 +603,20 @@ class Orchestrator:
         return parsed.get("stop_after_active_phase") is True
 
     def _wrap_text_adapter(
-        self, inner: TextStageAdapter, *, stage: str, model: str
+        self, inner: TextStageAdapter, *, stage: str, route: ModelRoute
     ) -> TextStageAdapter:
+        """Budget-track and run-log `inner`. The headroom check prices the
+        route's real `max_tokens` (default `DEFAULT_MAX_TOKENS`). The survey
+        and reviewer paths are agent calls with self-reported cost and stay
+        outside this check (T-510, T-710)."""
         return _RecordingTextAdapter(
             inner,
             self.budget_guard,
-            model,
+            route.model,
             stage,
             self.folder,
             self.clock,
+            max_output_tokens=route.max_tokens or DEFAULT_MAX_TOKENS,
             on_warning=self.on_warning,
         )
 
@@ -767,7 +771,7 @@ class Orchestrator:
     def _generate_requirements(self, feedback: str | None) -> None:
         route = self.config.models.requirements or self.config.models.concept
         adapter = self._wrap_text_adapter(
-            self.concept_adapter, stage="requirements", model=route.model
+            self.requirements_adapter or self.concept_adapter, stage="requirements", route=route
         )
         stage = RequirementsStage(
             folder=self.folder,
@@ -787,7 +791,7 @@ class Orchestrator:
 
     def _generate_concept(self, feedback: str | None) -> None:
         adapter = self._wrap_text_adapter(
-            self.concept_adapter, stage="concept", model=self.config.models.concept.model
+            self.concept_adapter, stage="concept", route=self.config.models.concept
         )
         stage = ConceptStage(
             folder=self.folder,
@@ -809,7 +813,7 @@ class Orchestrator:
 
     def _generate_guidelines(self, feedback: str | None) -> None:
         adapter = self._wrap_text_adapter(
-            self.guidelines_adapter, stage="guidelines", model=self.config.models.guidelines.model
+            self.guidelines_adapter, stage="guidelines", route=self.config.models.guidelines
         )
         stage = GuidelinesStage(
             folder=self.folder,
@@ -823,7 +827,7 @@ class Orchestrator:
 
     def _generate_tickets(self, feedback: str | None, frozen_version: str) -> None:
         adapter = self._wrap_text_adapter(
-            self.tickets_adapter, stage="tickets", model=self.config.models.tickets.model
+            self.tickets_adapter, stage="tickets", route=self.config.models.tickets
         )
         stage = TicketsStage(
             folder=self.folder,

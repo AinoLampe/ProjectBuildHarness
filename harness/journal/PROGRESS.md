@@ -921,3 +921,8 @@ No deviations.
 Guidelines-declared check commands (spec/checks.yaml, frozen) executed by the review and epic gates; root-wide change detection with exclusions; status shows the commands
 
 No deviations.
+
+## T-710 — T-710
+Each text stage's configured max_tokens (default DEFAULT_MAX_TOKENS, now in adapters/text.py and re-exported) feeds the pre-call headroom check; placeholder constant deleted; requirements route gets its own adapter
+
+Deviations: also fixes the T-680 models.requirements adapter wiring (see DECISIONS)

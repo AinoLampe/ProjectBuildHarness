@@ -12,8 +12,9 @@ from typing import Literal, cast
 import typer
 import yaml
 
-from harness.adapters.anthropic_text import DEFAULT_MAX_TOKENS, AnthropicTextAdapter
+from harness.adapters.anthropic_text import AnthropicTextAdapter
 from harness.adapters.claude_code import ClaudeCodeAdapter
+from harness.adapters.text import DEFAULT_MAX_TOKENS
 from harness.budget import RATE_TABLE, BudgetGuard, ModelRate
 from harness.config import HarnessConfig, ModelRoute, load_config
 from harness.contracts import CheckCommands, InterviewAnswers, InterviewRound, ItemDecision
@@ -169,6 +170,8 @@ def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Cloc
     concept_adapter = _from_route(config.models.concept)
     guidelines_adapter = _from_route(config.models.guidelines)
     tickets_adapter = _from_route(config.models.tickets)
+    requirements_route = config.models.requirements
+    requirements_adapter = _from_route(requirements_route) if requirements_route else None
     sandbox = Sandbox(
         root=folder.root,
         network=config.sandbox.network,
@@ -206,6 +209,7 @@ def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Cloc
         concept_adapter=concept_adapter,
         guidelines_adapter=guidelines_adapter,
         tickets_adapter=tickets_adapter,
+        requirements_adapter=requirements_adapter,
         coding_adapter=coding_adapter,
         reviewer_adapter=coding_adapter,
         sandbox=sandbox,
