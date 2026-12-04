@@ -164,7 +164,11 @@ class ConceptStage:
 
     @property
     def inputs(self) -> list[Path]:
-        return [self.folder.requirements_md, self.folder.instructions_md]
+        return [
+            self.folder.requirements_md,
+            self.folder.instructions_md,
+            self.folder.spec_project_state_md,
+        ]
 
     @property
     def outputs(self) -> list[Path]:
@@ -183,6 +187,7 @@ class ConceptStage:
         guard = declared_io_for(self, folder)
         requirements = guard.read_text(folder.requirements_md) or ""
         instructions = guard.read_text(folder.instructions_md, required=False) or ""
+        project_state = guard.read_text(folder.spec_project_state_md) or ""
         resolved: list[str] = []
 
         def generate_brainstorm_questions(transcript: str) -> str:
@@ -192,9 +197,14 @@ class ConceptStage:
                     "requirements": requirements,
                     "instructions": instructions,
                     "qa_transcript": transcript or "(none yet — this is the first round)",
+                    "project_state": project_state,
                 },
             )
-            files = {"requirements.md": requirements, "instructions.md": instructions}
+            files = {
+                "requirements.md": requirements,
+                "instructions.md": instructions,
+                "project-state.md": project_state,
+            }
             return adapter.generate(
                 prompt, files, template_name="brainstorm", template_version=self.prompt_version
             ).text
@@ -209,7 +219,11 @@ class ConceptStage:
 
         concept_prompt = self._render(
             "concept_write",
-            {"requirements": requirements, "resolved_questions": "\n\n".join(resolved) or "none"},
+            {
+                "requirements": requirements,
+                "resolved_questions": "\n\n".join(resolved) or "none",
+                "project_state": project_state,
+            },
         )
         if self.regeneration_feedback is not None:
             concept_prompt += (
@@ -218,7 +232,7 @@ class ConceptStage:
             )
         concept_text = adapter.generate(
             concept_prompt,
-            {"requirements.md": requirements},
+            {"requirements.md": requirements, "project-state.md": project_state},
             template_name="concept_write",
             template_version=self.prompt_version,
         ).text
@@ -229,11 +243,12 @@ class ConceptStage:
                 {
                     "concept": concept_text,
                     "qa_transcript": transcript or "(none yet — this is the first round)",
+                    "project_state": project_state,
                 },
             )
             return adapter.generate(
                 review_prompt,
-                {"concept.md": concept_text},
+                {"concept.md": concept_text, "project-state.md": project_state},
                 template_name="concept_self_review",
                 template_version=self.prompt_version,
             ).text

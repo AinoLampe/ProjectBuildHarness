@@ -14,6 +14,7 @@ on failure before giving up loudly.
 import json
 import re
 from collections.abc import Callable
+from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
@@ -33,6 +34,39 @@ class OpenQuestions(BaseModel):
     assumptions: list[QuestionItem] = []
     blocking: list[QuestionItem] = []
     suggestions: list[QuestionItem] = []
+
+
+class Inventory(BaseModel):
+    """Deterministic inventory of the project tree (T-610)."""
+
+    directories: dict[str, int] = {}  # top-level directory -> file count (recursive)
+    root_files: list[str] = []
+    languages: dict[str, float] = {}  # language -> share of source files (0..1)
+    manifests: list[str] = []
+    test_dirs: list[str] = []
+    total_files: int = 0
+    total_lines: int = 0
+    prior_increments: list[str] = []
+
+
+class SurveySummary(BaseModel):
+    """The model-written part of the project survey (empty for greenfield)."""
+
+    architecture: str = ""
+    main_components: str = ""
+    conventions: str = ""
+    entry_points: str = ""
+    test_build_commands: str = ""
+    risks: str = ""
+
+
+class ProjectSurvey(BaseModel):
+    """Stage 0's artifact: `spec/project-state.md` + `.json` (T-610)."""
+
+    mode: Literal["greenfield", "existing"]
+    inventory: Inventory = Inventory()
+    summary: SurveySummary = SurveySummary()
+    suggested_checks: list[str] = []
 
 
 class ReadinessSelfCheck(BaseModel):

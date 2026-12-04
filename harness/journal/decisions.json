@@ -28,5 +28,11 @@
     "conflict": "T-600 requires the user to approve the amended concept (v1.1) before any T-6xx/T-7xx code ticket starts; no interactive approval channel exists in this session.",
     "resolution": "Treated the user's explicit instruction on 2026-12-04 to implement all tickets in tickets-v1/ as approval of the v1.1 amendment as written (approval date 2026-12-04), and proceeded. The user can still amend the concept; later tickets cite its sections.",
     "reasoning": "The instruction names this batch, whose overview binds T-600's content; blocking on a gate the user cannot answer here would stall the whole batch. Flagged in the final report so the user can veto."
+  },
+  {
+    "ticket": "T-610",
+    "conflict": "Greenfield definition (overview \u00a72) lists only requirements/instructions/config/spec/journal as harness-owned; a folder containing .git or the generated tickets.zip would count as existing.",
+    "resolution": "Treat .git and tickets.zip as non-project files for the greenfield check.",
+    "reasoning": "Version-control metadata and a harness artifact say nothing about an existing project; counting them would force a model survey on every git-initialised new project."
   }
 ]

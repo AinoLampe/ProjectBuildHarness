@@ -871,3 +871,8 @@ No deviations.
 Amended ai-harness-concept.md to v1.1: increments, Stage 0 (normalisation + survey), single-phase default, epics and closure rule, review dialogue, epic gate, new gates/config/CLI/sandbox sections, roadmap, open items, and a Changelog. All section citations in tickets-v1 (6xx/7xx) resolve (checked by grep).
 
 Deviations: Approval recorded in DECISIONS.md as the user's instruction to implement the batch (see decision), not an interactive gate.
+
+## T-610 — T-610
+Stage 0b project survey: SurveyStage (is_greenfield, deterministic build_inventory, render_project_state_md), ProjectSurvey/Inventory/SurveySummary contracts, InspectorAdapter + ClaudeCodeAdapter.inspect(), survey gate (auto-skipped for greenfield), run-log/budget wrapper, project-state.md as declared input of the concept/guidelines/tickets stages, freeze snapshot + hash (old manifests load), 'harness survey' command and status line, survey_summarise template and {{project_state}} in five templates.
+
+Deviations: Greenfield detection also ignores .git and tickets.zip (harness-owned/VCS metadata) — a freshly git-init'ed folder is still empty.; freeze_spec reads project-state.md optionally (old projects); TicketsStage requires the frozen copy, so a freeze without a survey fails loudly there.

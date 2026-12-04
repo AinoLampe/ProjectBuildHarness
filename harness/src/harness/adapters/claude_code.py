@@ -156,6 +156,31 @@ class ClaudeCodeAdapter:
             cost_usd=_as_float(envelope.get("total_cost_usd")),
         )
 
+    def inspect(self, prompt: str) -> AgentResult:
+        """A fresh, read-only `claude -p` over the project root (T-610) —
+        the shared primitive behind the survey (and, T-650, the reviewer)."""
+        command = [
+            "claude",
+            "-p",
+            prompt,
+            "--permission-mode",
+            "dontAsk",
+            "--allowedTools",
+            ",".join(_REVIEW_TOOLS),
+            "--model",
+            self.review_model,
+            "--output-format",
+            "json",
+        ]
+        completed = self._invoke(command, self.project_root)
+        envelope = self._parse_json_or_raise(completed.stdout)
+        return AgentResult(
+            success=not _envelope_is_error(envelope),
+            summary=str(envelope.get("result", completed.stdout)),
+            usage=_usage_from_envelope(envelope),
+            cost_usd=_as_float(envelope.get("total_cost_usd")),
+        )
+
     def review(
         self,
         ticket: str,

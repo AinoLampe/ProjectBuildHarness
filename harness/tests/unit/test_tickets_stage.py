@@ -81,6 +81,7 @@ def setup_frozen_project(
     folder.write_text(folder.spec_concept_md, "# Concept")
     folder.write_text(folder.spec_guidelines_md, "# Guidelines")
     folder.write_text(folder.spec_phasing_yaml, phasing_yaml)
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     frozen = freeze_spec(folder, FrozenClock(FIXED))
     return folder, frozen.version
 
@@ -169,6 +170,7 @@ def test_stale_frozen_version_is_rejected(tmp_path: Path) -> None:
     # a later freeze supersedes the version this stage was constructed with
     folder, old_version = setup_frozen_project(tmp_path)
     folder.write_text(folder.spec_concept_md, "# Concept v2")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     freeze_spec(folder, FrozenClock(FIXED.replace(minute=5)))
 
     adapter = FakeTextAdapter(script=[GenerationResult(text=RESPONSE, usage=TokenUsage(1, 1))])

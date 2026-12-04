@@ -30,6 +30,7 @@ def test_stage_input_is_concept_only_no_brainstorming_history_reaches_it(
 ) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.spec_concept_md, "# Concept v1")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     folder.write_text(folder.spec_open_questions_md, "brainstorming chatter — must never be seen")
     adapter = FakeTextAdapter(script=[gen("# Guidelines"), gen(no_conflict_json())])
     stage = GuidelinesStage(folder=folder, clock=FrozenClock(FIXED))
@@ -38,7 +39,7 @@ def test_stage_input_is_concept_only_no_brainstorming_history_reaches_it(
 
     for _prompt, files in adapter.calls:
         assert "open-questions.md" not in files
-        assert set(files.keys()) <= {"concept.md", "guidelines.md"}
+        assert set(files.keys()) <= {"concept.md", "guidelines.md", "project-state.md"}
 
 
 def test_stage_emits_guidelines_and_leaves_concept_untouched_on_no_conflict(
@@ -46,6 +47,7 @@ def test_stage_emits_guidelines_and_leaves_concept_untouched_on_no_conflict(
 ) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.spec_concept_md, "# Concept v1")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     adapter = FakeTextAdapter(
         script=[gen("# Guidelines\n\nbest practices"), gen(no_conflict_json())]
     )
@@ -65,6 +67,7 @@ def test_the_no_conflicts_found_prose_no_longer_mismatches_the_bool(tmp_path: Pa
     # now a first-class boolean the model must set explicitly.
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.spec_concept_md, "# Concept v1")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     consolidation = json.dumps(
         {
             "conflict_found": False,
@@ -84,6 +87,7 @@ def test_the_no_conflicts_found_prose_no_longer_mismatches_the_bool(tmp_path: Pa
 def test_conflict_resolves_concept_first_and_logs_to_decisions(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.spec_concept_md, "# Concept v1\n\nNoSQL implied? No, relational.")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     consolidation_json = json.dumps(
         {
             "conflict_found": True,
@@ -110,6 +114,7 @@ def test_conflict_without_revision_leaves_concept_unchanged_but_still_logs(
 ) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.spec_concept_md, "# Concept v1")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     consolidation_json = json.dumps(
         {
             "conflict_found": True,
@@ -130,6 +135,7 @@ def test_conflict_without_revision_leaves_concept_unchanged_but_still_logs(
 def test_unparseable_consolidation_re_asks_once_then_succeeds(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.spec_concept_md, "# Concept v1")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     adapter = FakeTextAdapter(
         script=[gen("# Guidelines"), gen("not valid json at all"), gen(no_conflict_json())]
     )

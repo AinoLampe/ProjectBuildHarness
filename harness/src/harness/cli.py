@@ -34,6 +34,7 @@ from harness.journal import (
 from harness.orchestrator import Orchestrator
 from harness.sandbox import Sandbox
 from harness.stages.implement import parse_ticket_file
+from harness.stages.survey import read_survey_mode
 
 app = typer.Typer(help="AI harness for project initialisation.")
 
@@ -98,8 +99,20 @@ def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Cloc
         warn_at_usd=config.budget.warn_at_usd,
         rate_table=_merged_rate_table(config),
     )
+    survey_route = config.models.survey
+    inspector_adapter = (
+        ClaudeCodeAdapter(
+            project_root=folder.root,
+            implement_model=config.models.implement.model,
+            review_model=survey_route.model,
+            command_timeout_s=config.implementation.agent_timeout_s,
+        )
+        if survey_route is not None
+        else coding_adapter
+    )
     return Orchestrator(
         folder=folder,
+        inspector_adapter=inspector_adapter,
         config=config,
         clock=clock,
         concept_adapter=concept_adapter,
@@ -189,6 +202,7 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
             )
         typer.echo()
 
+    typer.echo(f"Project survey: {read_survey_mode(folder) or '(not run yet)'}")
     frozen_version = latest_version(folder)
     typer.echo(f"Frozen spec version: {frozen_version or '(none frozen yet)'}")
     typer.echo("Pipeline:")
@@ -216,6 +230,20 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     typer.echo(f"Decisions: {len(decisions)} entries")
     for decision in decisions:
         typer.echo(f"  - {decision.ticket or 'unscoped'}: {decision.resolution}")
+
+
+@app.command(name="survey")
+def survey_command(
+    project: Path = typer.Option(..., "--project", help="Project folder root."),
+) -> None:
+    """Run Stage 0 (the project survey) standalone (T-610). The previous
+    `project-state.*` is moved aside into `spec/.invalidated/`, never
+    deleted."""
+    folder = ProjectFolder(project)
+    config = load_config(folder.harness_config_yaml)
+    orchestrator = build_orchestrator(folder, config, SystemClock())
+    orchestrator.rerun_survey()
+    typer.echo(folder.read_text(folder.spec_project_state_md) or "")
 
 
 @app.command(name="log")

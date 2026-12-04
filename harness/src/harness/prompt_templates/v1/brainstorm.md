@@ -7,6 +7,11 @@ is reached (documented assumptions are recorded instead of looping).
 Requirements:
 {{requirements}}
 
+Current project state (Stage 0 survey):
+{{project_state}}
+For an existing project, build *on* it: reuse its stack and conventions unless the
+requirements say otherwise. For a greenfield folder this is a one-line note.
+
 Instructions (optional, may be empty):
 {{instructions}}
 

@@ -14,12 +14,12 @@ from typing import cast
 
 import yaml
 
-from harness.adapters.coding import AgentResult, CodingAgentAdapter
+from harness.adapters.coding import AgentResult, CodingAgentAdapter, InspectorAdapter
 from harness.adapters.text import GenerationResult, TextStageAdapter
 from harness.budget import BudgetGuard, estimate_tokens_from_text
 from harness.config import HarnessConfig
 from harness.core.clock import Clock
-from harness.core.errors import EscalationRequired, GateRejected
+from harness.core.errors import EscalationRequired, GateRejected, StageError
 from harness.folder import ProjectFolder
 from harness.freeze import freeze_spec, latest_version, read_frozen
 from harness.gates import GateIO, GatePolicy, apply_gate
@@ -37,6 +37,7 @@ from harness.stages.concept import ConceptStage
 from harness.stages.guidelines import GuidelinesStage
 from harness.stages.implement import ImplementStage
 from harness.stages.review import ReviewerAdapter, ReviewerVerdictLike
+from harness.stages.survey import SurveyStage, read_survey_mode
 from harness.stages.tickets import TicketsStage
 
 
@@ -247,6 +248,49 @@ class _RecordingReviewerAdapter:
 
 
 @dataclass
+class _RecordingInspector:
+    """Wraps an `InspectorAdapter` to run-log each `inspect()` call under
+    stage `survey` and route its self-reported cost into the budget ledger
+    (T-610)."""
+
+    inner: InspectorAdapter
+    model: str
+    folder: ProjectFolder
+    clock: Clock
+    guard: BudgetGuard
+
+    def inspect(self, prompt: str) -> AgentResult:
+        start = time.perf_counter()
+        result = self.inner.inspect(prompt)
+        elapsed = time.perf_counter() - start
+        append_run_log(
+            self.folder,
+            RunLogEntry(
+                timestamp=self.clock.now(),
+                stage="survey",
+                provider_or_agent="claude-code",
+                model=self.model,
+                prompt_template="survey_summarise",
+                prompt_version="-",
+                input_tokens=result.usage.input_tokens,
+                output_tokens=result.usage.output_tokens,
+                estimated_cost_usd=result.cost_usd,
+                wall_time_s=elapsed,
+            ),
+        )
+        self.guard.record_direct_cost("survey", result.cost_usd)
+        return result
+
+
+class _LazyInspector:
+    def __init__(self, factory: Callable[[], InspectorAdapter]) -> None:
+        self._factory = factory
+
+    def inspect(self, prompt: str) -> AgentResult:
+        return self._factory().inspect(prompt)
+
+
+@dataclass
 class Orchestrator:
     folder: ProjectFolder
     config: HarnessConfig
@@ -261,9 +305,15 @@ class Orchestrator:
     ask_user: Callable[[str], str]
     budget_guard: BudgetGuard
     on_warning: Callable[[str], None] = field(default=_no_op_warning)
+    # Read-only agent for the Stage 0 survey (T-610); falls back to the
+    # reviewer adapter when it can `inspect()`.
+    inspector_adapter: InspectorAdapter | None = None
 
     def run(self) -> OrchestratorResult:
         completed: list[str] = []
+
+        self._ensure_survey()
+        completed.append("survey")
 
         self._ensure_stage_gated(
             "concept",
@@ -331,9 +381,16 @@ class Orchestrator:
         frozen = read_frozen(self.folder, current_version)
         concept_text = self.folder.read_text(self.folder.spec_concept_md) or ""
         guidelines_text = self.folder.read_text(self.folder.spec_guidelines_md) or ""
+        project_state_text = self.folder.read_text(
+            self.folder.spec_project_state_md, required=False
+        )
+        project_state_hash = (
+            _sha256_text(project_state_text) if project_state_text is not None else None
+        )
         unchanged = (
             _sha256_text(concept_text) == frozen.concept_hash
             and _sha256_text(guidelines_text) == frozen.guidelines_hash
+            and project_state_hash == frozen.project_state_hash
         )
         if unchanged:
             return current_version
@@ -496,7 +553,7 @@ class Orchestrator:
         self,
         stage: str,
         path: Path,
-        policy: GatePolicy,
+        policy: GatePolicy | Callable[[], GatePolicy],
         generate: Callable[[str | None], None],
     ) -> None:
         """Ensure `stage`'s artifact exists, generating it if not (T-320). If
@@ -509,11 +566,69 @@ class Orchestrator:
             generate(None)
         if self._stage_is_approved(stage, path):
             return
+        # a callable policy is resolved *after* generation (the survey's
+        # gate depends on what the survey found)
+        resolve = policy if callable(policy) else (lambda: policy)
         try:
-            self._apply_gate_to_file(stage, path, policy)
+            self._apply_gate_to_file(stage, path, resolve())
         except GateRejected as exc:
             generate(str(exc))
-            self._apply_gate_to_file(stage, path, policy)
+            self._apply_gate_to_file(stage, path, resolve())
+
+    def _survey_policy(self) -> GatePolicy:
+        """The survey gate is skipped for a greenfield folder (T-610)."""
+        if read_survey_mode(self.folder) == "greenfield":
+            return "auto_approve"
+        return self.config.gates.survey
+
+    def _ensure_survey(self) -> None:
+        self._ensure_stage_gated(
+            "survey",
+            self.folder.spec_project_state_md,
+            self._survey_policy,
+            self._generate_survey,
+        )
+
+    def rerun_survey(self) -> None:
+        """`harness survey`: move the previous survey aside (never delete)
+        and run Stage 0 again."""
+        version = f"manual-{self.clock.now().strftime('%Y%m%dT%H%M%SZ')}"
+        self._move_aside(version, self.folder.spec_project_state_md, "project-state.md")
+        self._move_aside(version, self.folder.spec_project_state_json, "project-state.json")
+        self._ensure_survey()
+
+    def _resolve_inspector(self) -> InspectorAdapter:
+        if self.inspector_adapter is not None:
+            return self.inspector_adapter
+        if isinstance(self.reviewer_adapter, InspectorAdapter):
+            return self.reviewer_adapter
+        raise StageError(
+            "the project survey needs a read-only agent: configure `inspector_adapter` "
+            "(an existing project cannot be surveyed without one)"
+        )
+
+    def _generate_survey(self, feedback: str | None) -> None:
+        model = (self.config.models.survey or self.config.models.review).model
+        stage = SurveyStage(
+            folder=self.folder,
+            clock=self.clock,
+            mode=self.config.project.mode,
+            prompt_version=self.config.prompts.version,
+            template_dir=self.config.prompts.template_dir,
+        )
+        # the inspector is only resolved (and so only required) when the
+        # survey actually has to call a model
+        inspector = _LazyInspector(
+            lambda: _RecordingInspector(
+                self._resolve_inspector(),
+                model,
+                self.folder,
+                self.clock,
+                self.budget_guard,
+            )
+        )
+        stage.run(self.folder, inspector, rendered_prompt="")
+        self._record_stage_artifacts("survey", stage.outputs)
 
     def _generate_concept(self, feedback: str | None) -> None:
         adapter = self._wrap_text_adapter(

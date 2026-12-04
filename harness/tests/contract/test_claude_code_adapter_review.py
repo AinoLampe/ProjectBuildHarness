@@ -133,3 +133,21 @@ def test_unparseable_verdict_inside_a_valid_envelope_is_a_failed_review() -> Non
     result = adapter.review("T-080", [], "criteria", "tests green", "prompt")
     assert result.passed is False
     assert result.reasons != []
+
+
+def test_inspect_is_read_only_fresh_and_uses_the_review_model() -> None:
+    adapter, recorded = make_adapter_recording_commands(_envelope("summary text"))
+
+    result = adapter.inspect("survey this")
+
+    command = recorded[0]
+    assert "--resume" not in command
+    assert "--continue" not in command
+    tools = command[command.index("--allowedTools") + 1]
+    assert set(tools.split(",")) == {"Read", "Glob", "Grep"}
+    assert command[command.index("--model") + 1] == "claude-opus-4-8"
+    assert command[command.index("-p") + 1] == "survey this"
+    assert result.success is True
+    assert result.summary == "summary text"
+    assert result.cost_usd == 0.01
+    assert result.usage.input_tokens == 5

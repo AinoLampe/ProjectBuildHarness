@@ -104,3 +104,27 @@ def test_refreezing_after_upstream_change_yields_a_new_version_and_invalidates_d
 def test_latest_version_is_none_when_nothing_has_been_frozen(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     assert latest_version(folder) is None
+
+
+def test_freeze_snapshots_project_state_and_read_frozen_verifies_it(tmp_path: Path) -> None:
+    folder = ProjectFolder(tmp_path)
+    seed_spec(folder)
+    folder.write_text(folder.spec_project_state_md, "# Project state v1")
+    frozen = freeze_spec(folder, FrozenClock(datetime(2026, 1, 1, tzinfo=UTC)))
+
+    assert frozen.project_state_hash == hashlib.sha256(b"# Project state v1").hexdigest()
+    content = read_frozen(folder, frozen.version)
+    assert content.project_state_text == "# Project state v1"
+
+    (folder.spec_lock_dir / frozen.version / "project-state.md").write_text("tampered")
+    with pytest.raises(FolderError):
+        read_frozen(folder, frozen.version)
+
+
+def test_manifest_without_a_project_state_hash_still_loads(tmp_path: Path) -> None:
+    folder = ProjectFolder(tmp_path)
+    seed_spec(folder)
+    frozen = freeze_spec(folder, FrozenClock(datetime(2026, 1, 1, tzinfo=UTC)))
+    assert frozen.project_state_hash is None
+    content = read_frozen(folder, frozen.version)
+    assert content.project_state_text == ""

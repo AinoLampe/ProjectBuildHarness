@@ -140,5 +140,13 @@
     "deviations": [
       "Approval recorded in DECISIONS.md as the user's instruction to implement the batch (see decision), not an interactive gate."
     ]
+  },
+  {
+    "ticket": "T-610",
+    "summary": "Stage 0b project survey: SurveyStage (is_greenfield, deterministic build_inventory, render_project_state_md), ProjectSurvey/Inventory/SurveySummary contracts, InspectorAdapter + ClaudeCodeAdapter.inspect(), survey gate (auto-skipped for greenfield), run-log/budget wrapper, project-state.md as declared input of the concept/guidelines/tickets stages, freeze snapshot + hash (old manifests load), 'harness survey' command and status line, survey_summarise template and {{project_state}} in five templates.",
+    "deviations": [
+      "Greenfield detection also ignores .git and tickets.zip (harness-owned/VCS metadata) \u2014 a freshly git-init'ed folder is still empty.",
+      "freeze_spec reads project-state.md optionally (old projects); TicketsStage requires the frozen copy, so a freeze without a survey fails loudly there."
+    ]
   }
 ]

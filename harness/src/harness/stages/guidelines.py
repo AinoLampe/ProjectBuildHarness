@@ -38,7 +38,7 @@ class GuidelinesStage:
 
     @property
     def inputs(self) -> list[Path]:
-        return [self.folder.spec_concept_md]
+        return [self.folder.spec_concept_md, self.folder.spec_project_state_md]
 
     @property
     def outputs(self) -> list[Path]:
@@ -57,8 +57,11 @@ class GuidelinesStage:
     ) -> StageResult:
         guard = declared_io_for(self, folder)
         concept_text = guard.read_text(folder.spec_concept_md) or ""
+        project_state = guard.read_text(folder.spec_project_state_md) or ""
 
-        guidelines_prompt = self._render("guidelines", {"concept": concept_text})
+        guidelines_prompt = self._render(
+            "guidelines", {"concept": concept_text, "project_state": project_state}
+        )
         if self.regeneration_feedback is not None:
             guidelines_prompt += (
                 "\n\n## Human feedback from a rejected prior attempt — address it:\n"
@@ -66,7 +69,7 @@ class GuidelinesStage:
             )
         guidelines_text = adapter.generate(
             guidelines_prompt,
-            {"concept.md": concept_text},
+            {"concept.md": concept_text, "project-state.md": project_state},
             template_name="guidelines",
             template_version=self.prompt_version,
         ).text

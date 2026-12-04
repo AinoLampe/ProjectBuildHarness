@@ -5,6 +5,11 @@ stack, data/control flows, and an explicit phasing decision).
 
 {{concept}}
 
+Current project state (Stage 0 survey):
+{{project_state}}
+For an existing project, build *on* it: reuse its stack and conventions unless the
+requirements say otherwise. For a greenfield folder this is a one-line note.
+
 Prior rounds — questions already asked and the user's answers. Incorporate
 them: do not re-ask a question that has already been answered.
 {{qa_transcript}}

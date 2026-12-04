@@ -7,6 +7,11 @@ Frozen concept:
 Frozen guidelines:
 {{guidelines}}
 
+Current project state (Stage 0 survey):
+{{project_state}}
+For an existing project, build *on* it: reuse its stack and conventions unless the
+requirements say otherwise. For a greenfield folder this is a one-line note.
+
 Active phase scope:
 {{phasing}}
 

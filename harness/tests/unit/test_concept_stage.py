@@ -68,6 +68,7 @@ def gen(text: str) -> GenerationResult:
 def test_concept_stage_emits_exactly_its_declared_outputs(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.requirements_md, "build a thing")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     adapter = FakeTextAdapter(
         script=[
             gen(NO_BLOCKING_QUESTIONS),  # brainstorm
@@ -94,12 +95,14 @@ def test_concept_stage_emits_exactly_its_declared_outputs(tmp_path: Path) -> Non
         "concept.md",
         "open-questions.md",
         "phasing.yaml",
+        "project-state.md",  # written by the test as the declared input
     ]
 
 
 def test_concept_stage_round_cap_exhaustion_records_documented_assumptions(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.requirements_md, "build a thing")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     adapter = FakeTextAdapter(
         script=[
             gen(WITH_BLOCKING_QUESTIONS),  # brainstorm round 1
@@ -124,6 +127,7 @@ def test_concept_stage_round_cap_exhaustion_records_documented_assumptions(tmp_p
 def test_concept_stage_self_review_can_re_enter_the_loop(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.requirements_md, "build a thing")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     adapter = FakeTextAdapter(
         script=[
             gen(NO_BLOCKING_QUESTIONS),  # brainstorm
@@ -148,6 +152,7 @@ def test_concept_stage_self_review_can_re_enter_the_loop(tmp_path: Path) -> None
 def test_concept_not_ready_raises_stage_error(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.requirements_md, "build a thing")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     adapter = FakeTextAdapter(
         script=[
             gen(NO_BLOCKING_QUESTIONS),  # brainstorm
@@ -164,6 +169,7 @@ def test_concept_not_ready_raises_stage_error(tmp_path: Path) -> None:
 def test_concept_stage_input_is_only_requirements_and_instructions(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.requirements_md, "build a thing")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     folder.write_text(folder.spec_guidelines_md, "must not be read by stage 1a")
     adapter = FakeTextAdapter(
         script=[
@@ -182,6 +188,7 @@ def test_concept_stage_input_is_only_requirements_and_instructions(tmp_path: Pat
 def test_concept_stage_with_no_phasing_needed(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.requirements_md, "build a thing")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     no_phasing_concept = READY_CONCEPT_WITH_PHASING.replace(
         "```yaml\nphases:\n  - id: phase-1\n    name: MVP\n    scope: core\n    active: true\n"
         "stop_after_active_phase: true\n```",
@@ -204,6 +211,7 @@ def test_concept_stage_with_no_phasing_needed(tmp_path: Path) -> None:
 def test_writing_an_undeclared_output_is_rejected_by_the_guard(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.requirements_md, "build a thing")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     stage = ConceptStage(folder=folder, max_rounds=3, ask_user=lambda _q: "n/a")
     from harness.stages.base import declared_io_for
 

@@ -20,6 +20,7 @@ from harness.journal import GateOutcome, read_progress, read_run_log, record_gat
 from harness.orchestrator import Orchestrator
 from harness.sandbox import CommandResult, Sandbox
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun
+from tests.fakes.fake_inspector import FakeInspector, inspect_result
 from tests.fakes.fake_text import FakeTextAdapter
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
@@ -547,7 +548,12 @@ def test_run_log_records_stage_artifact_hashes_after_each_text_stage(tmp_path: P
     orchestrator.run()
 
     artifact_entries = [e for e in read_run_log(folder) if e.event == "stage_artifacts"]
-    assert {e.stage for e in artifact_entries} == {"concept", "guidelines", "tickets"}
+    assert {e.stage for e in artifact_entries} == {
+        "survey",
+        "concept",
+        "guidelines",
+        "tickets",
+    }
     concept_entry = next(e for e in artifact_entries if e.stage == "concept")
     assert "spec/concept.md" in concept_entry.artifact_hashes
 
@@ -717,6 +723,9 @@ def test_project_prompt_template_dir_and_version_reach_every_text_stage(tmp_path
     orchestrator, _folder, text_adapter, _coding = setup_orchestrator(
         tmp_path, config_text=config_with_override
     )
+
+    orchestrator.inspector_adapter = FakeInspector([inspect_result()])  # custom_prompts/ in the
+    # project folder makes it an existing project, so the survey runs
 
     orchestrator.run()
 

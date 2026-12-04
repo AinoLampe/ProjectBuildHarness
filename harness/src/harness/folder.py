@@ -43,6 +43,14 @@ class ProjectFolder:
         return self.spec_dir / "guidelines.md"
 
     @property
+    def spec_project_state_md(self) -> Path:
+        return self.spec_dir / "project-state.md"
+
+    @property
+    def spec_project_state_json(self) -> Path:
+        return self.spec_dir / "project-state.json"
+
+    @property
     def spec_open_questions_md(self) -> Path:
         return self.spec_dir / "open-questions.md"
 

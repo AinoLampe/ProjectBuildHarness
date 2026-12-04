@@ -182,6 +182,7 @@ class TicketsStage:
         return [
             version_dir / "concept.md",
             version_dir / "guidelines.md",
+            version_dir / "project-state.md",
             self.folder.spec_phasing_yaml,
         ]
 
@@ -205,6 +206,10 @@ class TicketsStage:
             )
         frozen = read_frozen(folder, self.frozen_version)
         phasing_text = guard.read_text(self.folder.spec_phasing_yaml) or ""
+        project_state = (
+            guard.read_text(self.folder.spec_lock_dir / self.frozen_version / "project-state.md")
+            or ""
+        )
         active_phase = _active_phase_from_yaml(phasing_text)
 
         prompt = render_prompt(
@@ -214,6 +219,7 @@ class TicketsStage:
                 "concept": frozen.concept_text,
                 "guidelines": frozen.guidelines_text,
                 "phasing": phasing_text,
+                "project_state": project_state,
             },
             template_dir=self.template_dir,
         )
@@ -228,6 +234,7 @@ class TicketsStage:
                 "concept.md": frozen.concept_text,
                 "guidelines.md": frozen.guidelines_text,
                 "phasing.yaml": phasing_text,
+                "project-state.md": project_state,
             },
             template_name="tickets",
             template_version=self.prompt_version,

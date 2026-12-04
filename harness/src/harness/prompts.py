@@ -25,6 +25,7 @@ NAMED_TEMPLATES = (
     "final_acceptance",
     "implement_retry",
     "concept_revise",
+    "survey_summarise",
 )
 
 _PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")

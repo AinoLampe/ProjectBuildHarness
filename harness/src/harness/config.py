@@ -32,6 +32,9 @@ class ProjectConfig(_Strict):
     root: Path
     requirements: Path
     instructions: Path | None = None
+    # `auto` detects greenfield vs existing (T-610); an explicit value overrides
+    # detection and records a decision when it contradicts it.
+    mode: Literal["auto", "greenfield", "existing"] = "auto"
 
 
 class ModelRoute(_Strict):
@@ -49,6 +52,8 @@ class ModelsConfig(_Strict):
     tickets: ModelRoute
     implement: ModelRoute
     review: ModelRoute
+    # Agent route for the Stage 0 project survey; `None` = use the review route.
+    survey: ModelRoute | None = None
 
     @model_validator(mode="after")
     def _check_v0_provider_agent_constraints(self) -> "ModelsConfig":
@@ -69,6 +74,13 @@ class ModelsConfig(_Strict):
                 )
             if route.provider is not None:
                 raise ValueError(f"models.{stage_name} must not set 'provider' (agent stage)")
+        if self.survey is not None:
+            if self.survey.agent != "claude-code":
+                raise ValueError(
+                    f"models.survey.agent must be 'claude-code' in v0, got {self.survey.agent!r}"
+                )
+            if self.survey.provider is not None:
+                raise ValueError("models.survey must not set 'provider' (agent stage)")
         return self
 
 
@@ -76,6 +88,7 @@ class GatesConfig(_Strict):
     concept: GatePolicy = "interactive"
     guidelines: GatePolicy = "interactive"
     tickets: GatePolicy = "interactive"
+    survey: GatePolicy = "interactive"
     phase_boundary: Literal["stop"] = "stop"
 
 

@@ -12,13 +12,14 @@ from harness.prompts import DEFAULT_TEMPLATE_DIR, DEFAULT_TEMPLATE_VERSION, extr
 # `render_prompt`/`self._render` today. Update this alongside any stage
 # change that adds/removes a variable.
 EXPECTED_VARIABLES: dict[str, set[str]] = {
-    "brainstorm": {"requirements", "instructions", "qa_transcript"},
-    "concept_write": {"requirements", "resolved_questions"},
-    "concept_self_review": {"concept", "qa_transcript"},
+    "brainstorm": {"requirements", "instructions", "qa_transcript", "project_state"},
+    "concept_write": {"requirements", "resolved_questions", "project_state"},
+    "concept_self_review": {"concept", "qa_transcript", "project_state"},
+    "survey_summarise": {"inventory", "requirements"},
     "concept_revise": {"concept", "resolutions"},
-    "guidelines": {"concept"},
+    "guidelines": {"concept", "project_state"},
     "guidelines_consolidation": {"concept", "guidelines"},
-    "tickets": {"concept", "guidelines", "phasing"},
+    "tickets": {"concept", "guidelines", "phasing", "project_state"},
     "implement_bootstrap": {
         "ticket_id",
         "ticket_text",
