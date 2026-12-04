@@ -236,7 +236,7 @@ class SurveyStage:
     @property
     def inputs(self) -> list[Path]:
         # the project tree is read through `build_inventory`, not the guard
-        return [self.folder.requirements_md]
+        return [self.folder.requirements_md, self.folder.spec_requirements_normalised_md]
 
     @property
     def outputs(self) -> list[Path]:
@@ -278,7 +278,12 @@ class SurveyStage:
         if effective_greenfield:
             survey = ProjectSurvey(mode="greenfield", inventory=inventory)
         else:
-            requirements = guard.read_text(folder.requirements_md) or ""
+            # the normalised form (T-680) when Stage 0a produced one
+            requirements = (
+                guard.read_text(folder.spec_requirements_normalised_md, required=False)
+                or guard.read_text(folder.requirements_md)
+                or ""
+            )
             prompt = render_prompt(
                 "survey_summarise",
                 self.prompt_version,

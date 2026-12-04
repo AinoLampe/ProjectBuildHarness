@@ -11,8 +11,10 @@ def epic_json(
     slug: str = "core",
     depends_on: list[str] | None = None,
     scenarios: list[str] | None = None,
+    requirement_ids: list[str] | None = None,
 ) -> dict[str, object]:
     return {
+        "requirement_ids": ["R-001"] if requirement_ids is None else requirement_ids,
         "id": epic_id,
         "slug": slug,
         "goal": f"Deliver {slug}.",

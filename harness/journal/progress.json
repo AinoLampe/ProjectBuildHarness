@@ -190,5 +190,10 @@
     "deviations": [
       "editor.py instead of click.edit (see DECISIONS)"
     ]
+  },
+  {
+    "ticket": "T-680",
+    "summary": "Stage 0a requirements normalisation: coverage logic, gated artifacts, freeze, consumers, epic coverage, per-requirement final acceptance, --from requirements, status",
+    "deviations": []
   }
 ]

@@ -52,6 +52,14 @@ class ProjectFolder:
         return self.spec_dir / "guidelines.md"
 
     @property
+    def spec_requirements_normalised_md(self) -> Path:
+        return self.spec_dir / "requirements-normalised.md"
+
+    @property
+    def spec_requirements_normalised_json(self) -> Path:
+        return self.spec_dir / "requirements-normalised.json"
+
+    @property
     def spec_project_state_md(self) -> Path:
         return self.spec_dir / "project-state.md"
 

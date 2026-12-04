@@ -4,8 +4,13 @@ chat: every round produces the same three-section document below, and the
 loop terminates either when no blocking items remain or when the round cap
 is reached (documented assumptions are recorded instead of looping).
 
-Requirements:
+Requirements (normalised, with stable ids; the user checked this form):
 {{requirements}}
+
+Ambiguities the requirements themselves flagged:
+{{flagged_ambiguities}}
+Include these among the round-1 blocking questions unless the requirements already answer
+them.
 
 Current project state (Stage 0 survey):
 {{project_state}}

@@ -93,6 +93,66 @@ def render_open_questions_md(questions: OpenQuestions) -> str:
     return "\n".join(lines)
 
 
+_REQUIREMENT_ID_RE = re.compile(r"^R-\d{3}$")
+_AMBIGUITY_ID_RE = re.compile(r"^AMB-\d+$")
+
+
+class RequirementItem(BaseModel):
+    """One verifiable statement derived from the user's requirements, with
+    the verbatim source it was derived from (T-680)."""
+
+    id: str
+    kind: Literal["functional", "non_functional", "constraint", "interface", "data", "quality"]
+    text: str = Field(min_length=1)
+    source: str = Field(min_length=1)
+    priority: Literal["must", "should", "could"] = "must"
+    acceptance_hint: str = ""
+
+    @field_validator("id")
+    @classmethod
+    def _valid_id(cls, value: str) -> str:
+        if _REQUIREMENT_ID_RE.match(value) is None:
+            raise ValueError(f"requirement id must look like R-001, got {value!r}")
+        return value
+
+
+class FlaggedAmbiguity(BaseModel):
+    """Something the input itself left open — flagged, never resolved here."""
+
+    id: str
+    requirement_ids: list[str] = []
+    question: str = Field(min_length=1)
+
+    @field_validator("id")
+    @classmethod
+    def _valid_id(cls, value: str) -> str:
+        if _AMBIGUITY_ID_RE.match(value) is None:
+            raise ValueError(f"ambiguity id must look like AMB-1, got {value!r}")
+        return value
+
+
+class NormalisedRequirements(BaseModel):
+    """Stage 0a's artifact: the user's requirements restructured, never
+    reinterpreted (T-680, concept v1.1 section 6.0.1)."""
+
+    language: str = "en"
+    title: str = ""
+    summary: str = ""
+    goals: list[str] = []
+    requirements: list[RequirementItem] = Field(min_length=1)
+    out_of_scope: list[str] = []
+    glossary: dict[str, str] = {}
+    ambiguities: list[FlaggedAmbiguity] = []
+    unclassified: list[str] = []
+
+    @model_validator(mode="after")
+    def _unique_requirement_ids(self) -> Self:
+        ids = [item.id for item in self.requirements]
+        if len(set(ids)) != len(ids):
+            raise ValueError("requirement ids must be unique")
+        return self
+
+
 class Inventory(BaseModel):
     """Deterministic inventory of the project tree (T-610)."""
 
@@ -198,6 +258,8 @@ class Epic(BaseModel):
     acceptance_scenarios: list[str] = Field(min_length=1)
     depends_on_epics: list[str] = []
     definition_of_done: str
+    # the normalised requirements (T-680) this epic delivers
+    requirement_ids: list[str] = []
 
     @field_validator("id")
     @classmethod

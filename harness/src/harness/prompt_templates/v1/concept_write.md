@@ -1,7 +1,11 @@
 You are writing `spec/concept.md`, the architectural source of truth.
 
-Requirements:
+Requirements (normalised, with stable ids):
 {{requirements}}
+
+Original requirements, verbatim — the authority; consult it for nuance the normalised form may
+have flattened:
+{{original_requirements}}
 
 Current project state (Stage 0 survey):
 {{project_state}}

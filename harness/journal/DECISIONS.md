@@ -177,3 +177,18 @@
 - **Conflict:** A rejected assumption must resurface as a blocking question, but the model may not re-raise it
 - **Resolution:** The harness itself carries a rejected assumption A-n into the next round as blocking question Q-A-n
 - **Reasoning:** Makes rejection binding and deterministic rather than dependent on model behaviour
+
+## 2026-12-04 — T-680
+- **Conflict:** The normalised JSON could drift from a hand-edited normalised markdown at the gate
+- **Resolution:** Downstream consumers (epic coverage, final-acceptance checklist, flagged ambiguities, status) read requirement ids, priorities and ambiguities back from the markdown via parse_requirement_lines/parse_ambiguity_lines; the JSON is an unfrozen machine-readable export
+- **Reasoning:** The markdown is what the user approves, freezes and edits; one authority avoids a stale second copy
+
+## 2026-12-04 — T-680
+- **Conflict:** A source quote of several original sentences, or a coverage rule that is too loose, would mis-classify atoms
+- **Resolution:** check_coverage matches by normalised substring in either direction or >=60% token overlap against the shorter side with at least two shared tokens; atoms the model lists as unclassified count as shown, not dropped
+- **Reasoning:** Deterministic, test-first, and tolerant of verbatim multi-sentence quotes while still flagging real gaps
+
+## 2026-12-04 — T-680
+- **Conflict:** Existing orchestrator/e2e test configs would hit the new default interactive requirements gate and a model call
+- **Resolution:** Those test configs set requirements.mode: passthrough and gates.requirements: auto_approve; fake epics default to requirement_ids [R-001]
+- **Reasoning:** Keeps their intent unchanged; the model path and gate are covered in test_requirements.py

@@ -43,6 +43,7 @@ from harness.sandbox import Sandbox
 from harness.stages.concept import ConceptStage
 from harness.stages.guidelines import GuidelinesStage
 from harness.stages.implement import ImplementStage
+from harness.stages.requirements import RequirementsStage
 from harness.stages.review import ReviewerAdapter, ReviewerVerdictLike
 from harness.stages.survey import SurveyStage, read_survey_mode
 from harness.stages.tickets import TicketsStage
@@ -331,6 +332,14 @@ class Orchestrator:
                 warnings=[str(exc)],
             )
 
+        self._ensure_stage_gated(
+            "requirements",
+            self.folder.spec_requirements_normalised_md,
+            self.config.gates.requirements,
+            self._generate_requirements,
+        )
+        completed.append("requirements")
+
         self._ensure_survey()
         completed.append("survey")
 
@@ -480,10 +489,17 @@ class Orchestrator:
         project_state_hash = (
             _sha256_text(project_state_text) if project_state_text is not None else None
         )
+        requirements_text = self.folder.read_text(
+            self.folder.spec_requirements_normalised_md, required=False
+        )
+        requirements_hash = (
+            _sha256_text(requirements_text) if requirements_text is not None else None
+        )
         unchanged = (
             _sha256_text(concept_text) == frozen.concept_hash
             and _sha256_text(guidelines_text) == frozen.guidelines_hash
             and project_state_hash == frozen.project_state_hash
+            and requirements_hash == frozen.requirements_hash
         )
         if unchanged:
             return current_version
@@ -538,7 +554,20 @@ class Orchestrator:
         own downstream invalidation) happens automatically once the concept/
         guidelines content actually changes."""
         version = f"manual-{self.clock.now().strftime('%Y%m%dT%H%M%SZ')}"
-        if stage == "concept":
+        if stage == "requirements":
+            self._move_aside(
+                version,
+                self.folder.spec_requirements_normalised_md,
+                "requirements-normalised.md",
+            )
+            self._move_aside(
+                version,
+                self.folder.spec_requirements_normalised_json,
+                "requirements-normalised.json",
+            )
+            self._move_aside(version, self.folder.spec_project_state_md, "project-state.md")
+            self._move_aside(version, self.folder.spec_project_state_json, "project-state.json")
+        if stage in ("requirements", "concept"):
             self._move_aside(version, self.folder.spec_concept_md, "concept.md")
             self._move_aside(version, self.folder.spec_open_questions_md, "open-questions.md")
             self._move_aside(version, self.folder.spec_phasing_yaml, "phasing.yaml")
@@ -730,6 +759,27 @@ class Orchestrator:
         )
         stage.run(self.folder, inspector, rendered_prompt="")
         self._record_stage_artifacts("survey", stage.outputs)
+
+    def _generate_requirements(self, feedback: str | None) -> None:
+        route = self.config.models.requirements or self.config.models.concept
+        adapter = self._wrap_text_adapter(
+            self.concept_adapter, stage="requirements", model=route.model
+        )
+        stage = RequirementsStage(
+            folder=self.folder,
+            clock=self.clock,
+            mode=self.config.requirements.mode,
+            prompt_version=self.config.prompts.version,
+            template_dir=self.config.prompts.template_dir,
+            regeneration_feedback=feedback,
+            concept_draft=(
+                self.folder.resolve_project_path(self.config.project.concept_draft)
+                if self.config.project.concept_draft is not None
+                else None
+            ),
+        )
+        stage.run(self.folder, adapter, rendered_prompt="")
+        self._record_stage_artifacts("requirements", stage.outputs)
 
     def _generate_concept(self, feedback: str | None) -> None:
         adapter = self._wrap_text_adapter(

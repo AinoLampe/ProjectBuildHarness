@@ -906,3 +906,8 @@ Deviations: Final-pass regression net now runs whenever the final marker is pend
 Structured interview: ids, answer/accept/reject/defer decisions, suggestion tracking, draft-concept mode, --answers-file and editor-backed CLI input
 
 Deviations: editor.py instead of click.edit (see DECISIONS)
+
+## T-680 — T-680
+Stage 0a requirements normalisation: coverage logic, gated artifacts, freeze, consumers, epic coverage, per-requirement final acceptance, --from requirements, status
+
+No deviations.

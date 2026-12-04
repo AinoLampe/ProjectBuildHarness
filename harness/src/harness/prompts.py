@@ -31,6 +31,7 @@ NAMED_TEMPLATES = (
     "epic_acceptance_test_write",
     "epic_review",
     "epic_close",
+    "requirements_normalise",
 )
 
 _PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")

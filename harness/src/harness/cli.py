@@ -48,11 +48,12 @@ from harness.stages.implement import (
     parse_epic_file,
     parse_ticket_file,
 )
+from harness.stages.requirements import parse_ambiguity_lines, parse_requirement_lines
 from harness.stages.survey import read_survey_mode
 
 app = typer.Typer(help="AI harness for project initialisation.")
 
-_STAGE_ARTIFACTS = ("concept", "guidelines", "tickets", "implement")
+_STAGE_ARTIFACTS = ("requirements", "concept", "guidelines", "tickets", "implement")
 
 
 def interactive_gate_io(artifact: str) -> GateResponse:
@@ -318,6 +319,7 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     typer.echo(f"Project survey: {read_survey_mode(folder) or '(not run yet)'}")
     frozen_version = latest_version(folder)
     typer.echo(f"Frozen spec version: {frozen_version or '(none frozen yet)'}")
+    _echo_requirements(folder)
     typer.echo("Pipeline:")
     for stage in _STAGE_ARTIFACTS[:-1]:  # concept, guidelines, tickets — gated stages
         outcome = latest_gate_outcome(folder, stage)
@@ -357,6 +359,27 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     typer.echo(f"Decisions: {len(decisions)} entries")
     for decision in decisions:
         typer.echo(f"  - {decision.ticket or 'unscoped'}: {decision.resolution}")
+
+
+def _echo_requirements(folder: ProjectFolder) -> None:
+    """The normalised requirements (T-680): count by priority and the
+    flagged ambiguities; the gate state is in the pipeline list."""
+    text = folder.read_text(folder.spec_requirements_normalised_md, required=False)
+    if text is None:
+        typer.echo("Requirements: (not normalised yet)")
+        return
+    lines = parse_requirement_lines(text)
+    by_priority = {
+        p: sum(1 for ln in lines if ln.priority == p) for p in ("must", "should", "could")
+    }
+    summary = ", ".join(f"{count} {name}" for name, count in by_priority.items() if count)
+    ambiguities = parse_ambiguity_lines(text)
+    typer.echo(
+        f"Requirements: {len(lines)} ({summary or 'none'}); "
+        f"{len(ambiguities)} flagged ambiguity(ies)"
+    )
+    for ambiguity in ambiguities:
+        typer.echo(f"  - {ambiguity}")
 
 
 def _echo_epics(folder: ProjectFolder, done_ids: set[str], *, acceptance_enabled: bool) -> None:

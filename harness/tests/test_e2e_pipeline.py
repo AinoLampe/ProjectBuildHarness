@@ -77,6 +77,7 @@ models:
   review:     { agent: claude-code,  model: claude-opus-4-8 }
 
 gates:
+  requirements: auto_approve
   concept: auto_approve
   guidelines: auto_approve
   tickets: auto_approve
@@ -85,6 +86,9 @@ gates:
 budget:
   max_usd_per_run: 1000
   warn_at_usd: 900
+
+requirements:
+  mode: passthrough
 
 implementation:
   epics:

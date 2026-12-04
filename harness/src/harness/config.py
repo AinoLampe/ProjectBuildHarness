@@ -59,6 +59,9 @@ class ModelsConfig(_Strict):
     review: ModelRoute
     # Agent route for the Stage 0 project survey; `None` = use the review route.
     survey: ModelRoute | None = None
+    # Text route for Stage 0a requirements normalisation (T-680); `None` =
+    # use the concept route.
+    requirements: ModelRoute | None = None
 
     @model_validator(mode="after")
     def _check_v0_provider_agent_constraints(self) -> "ModelsConfig":
@@ -86,15 +89,32 @@ class ModelsConfig(_Strict):
                 )
             if self.survey.provider is not None:
                 raise ValueError("models.survey must not set 'provider' (agent stage)")
+        if self.requirements is not None:
+            if self.requirements.provider != "anthropic":
+                raise ValueError(
+                    "models.requirements.provider must be 'anthropic' in v0, "
+                    f"got {self.requirements.provider!r}"
+                )
+            if self.requirements.agent is not None:
+                raise ValueError("models.requirements must not set 'agent' (text stage)")
         return self
 
 
 class GatesConfig(_Strict):
+    # a rewrite can shift meaning, so the normalised requirements are shown
+    # to the user by default (T-680)
+    requirements: GatePolicy = "interactive"
     concept: GatePolicy = "interactive"
     guidelines: GatePolicy = "interactive"
     tickets: GatePolicy = "interactive"
     survey: GatePolicy = "interactive"
     phase_boundary: Literal["stop"] = "stop"
+
+
+class RequirementsConfig(_Strict):
+    # `model`: one structuring call; `passthrough`: no model call, one
+    # requirement per sentence/bullet of the original (T-680).
+    mode: Literal["model", "passthrough"] = "model"
 
 
 class BrainstormConfig(_Strict):
@@ -197,6 +217,7 @@ class HarnessConfig(_Strict):
     project: ProjectConfig
     models: ModelsConfig
     gates: GatesConfig = GatesConfig()
+    requirements: RequirementsConfig = RequirementsConfig()
     brainstorm: BrainstormConfig = BrainstormConfig()
     implementation: ImplementationConfig = ImplementationConfig()
     sandbox: SandboxConfig = SandboxConfig()
@@ -209,8 +230,11 @@ class HarnessConfig(_Strict):
         # BudgetGuard today (T-370); Stage 3's agent/reviewer spend is
         # self-reported, not rate-table-estimated (DECISIONS.md T-220/T-510).
         known_models = set(RATE_TABLE) | set(self.budget.model_rates)
-        for stage_name in _TEXT_STAGES:
-            model = getattr(self.models, stage_name).model
+        routes = {name: getattr(self.models, name) for name in _TEXT_STAGES}
+        if self.models.requirements is not None:
+            routes["requirements"] = self.models.requirements
+        for stage_name, route in routes.items():
+            model = route.model
             if model not in known_models:
                 raise ValueError(
                     f"models.{stage_name}.model {model!r} has no budget rate — add it to "

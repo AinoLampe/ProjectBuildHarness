@@ -6,7 +6,7 @@ as a map.
 Inventory (deterministic, harness-generated):
 {{inventory}}
 
-Requirements for the upcoming increment (context only — do not plan the work):
+Requirements for the upcoming increment, normalised with stable ids (context only — do not plan the work):
 {{requirements}}
 
 Summarise what is actually there. Respond with exactly one JSON object, no

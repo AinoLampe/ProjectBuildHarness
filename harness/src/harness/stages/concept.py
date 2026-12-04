@@ -31,6 +31,7 @@ from harness.folder import ProjectFolder
 from harness.journal import DecisionRecord, record_decision
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.stages.base import StageResult, declared_io_for
+from harness.stages.requirements import parse_ambiguity_lines
 
 READINESS_CHECKLIST: dict[str, tuple[str, ...]] = {
     "component breakdown and responsibilities": ("component",),
@@ -310,6 +311,7 @@ class ConceptStage:
     def inputs(self) -> list[Path]:
         declared = [
             self.folder.requirements_md,
+            self.folder.spec_requirements_normalised_md,
             self.folder.instructions_md,
             self.folder.spec_project_state_md,
         ]
@@ -350,7 +352,14 @@ class ConceptStage:
         self, folder: ProjectFolder, adapter: TextStageAdapter, rendered_prompt: str
     ) -> StageResult:
         guard = declared_io_for(self, folder)
-        requirements = guard.read_text(folder.requirements_md) or ""
+        original_requirements = guard.read_text(folder.requirements_md) or ""
+        # the normalised form (T-680) feeds the prompts; a project without one
+        # (a pre-T-680 spec) falls back to the original text
+        requirements = (
+            guard.read_text(folder.spec_requirements_normalised_md, required=False)
+            or original_requirements
+        )
+        flagged = parse_ambiguity_lines(requirements)
         instructions = guard.read_text(folder.instructions_md, required=False) or ""
         project_state = guard.read_text(folder.spec_project_state_md) or ""
         draft_text = guard.read_text(self.concept_draft) if self.concept_draft else None
@@ -374,6 +383,8 @@ class ConceptStage:
                 "brainstorm",
                 {
                     "requirements": requirements,
+                    "flagged_ambiguities": "\n".join(f"- {line}" for line in flagged)
+                    or "(none flagged)",
                     "instructions": instructions,
                     "qa_transcript": transcript or "(none yet — this is the first round)",
                     "project_state": project_state,
@@ -381,7 +392,8 @@ class ConceptStage:
                 },
             )
             files = {
-                "requirements.md": requirements,
+                "requirements-normalised.md": requirements,
+                "requirements.md": original_requirements,
                 "instructions.md": instructions,
                 "project-state.md": project_state,
             }
@@ -419,6 +431,7 @@ class ConceptStage:
                 "concept_write",
                 {
                     "requirements": requirements,
+                    "original_requirements": original_requirements,
                     "resolved_questions": "\n\n".join(resolved) or "none",
                     "project_state": project_state,
                     "phasing_instruction": self._phasing_instruction(),
@@ -431,7 +444,11 @@ class ConceptStage:
                 )
             concept_text = adapter.generate(
                 concept_prompt,
-                {"requirements.md": requirements, "project-state.md": project_state},
+                {
+                    "requirements-normalised.md": requirements,
+                    "requirements.md": original_requirements,
+                    "project-state.md": project_state,
+                },
                 template_name="concept_write",
                 template_version=self.prompt_version,
             ).text

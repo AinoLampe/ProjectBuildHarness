@@ -23,6 +23,7 @@ from harness.freeze import is_stale, read_frozen
 from harness.journal import DecisionRecord, record_decision
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.stages.base import StageResult, declared_io_for
+from harness.stages.requirements import parse_requirement_lines
 
 
 def _epic_order(plan: EpicPlan) -> list[str]:
@@ -36,6 +37,18 @@ def _epic_order(plan: EpicPlan) -> list[str]:
 def validate_epic_plan(plan: EpicPlan) -> list[str]:
     """The epic ids in build order (pure; raises on a bad epic graph)."""
     return _epic_order(plan)
+
+
+def uncovered_must_requirements(plan: EpicPlan, requirements_md: str) -> list[str]:
+    """Ids of `must` requirements (read from the frozen normalised file)
+    that no epic lists in `requirement_ids` (T-680). Empty when the spec was
+    frozen without normalised requirements."""
+    covered = {rid for epic in plan.epics for rid in epic.requirement_ids}
+    return [
+        line.id
+        for line in parse_requirement_lines(requirements_md)
+        if line.priority == "must" and line.id not in covered
+    ]
 
 
 def validate_epic_tickets(epic: Epic, tickets: list[TicketItem], taken_ids: set[str]) -> None:
@@ -168,6 +181,11 @@ def render_epic_md(epic: Epic, ticket_ids: list[str] | None = None) -> str:
     filled in once the epic's tickets are known."""
     scenarios = "\n".join(f"- {sc}" for sc in epic.acceptance_scenarios)
     tickets = "\n".join(f"- {tid}" for tid in ticket_ids or [])
+    requirements = (
+        f"### Requirements\n{chr(10).join(f'- {rid}' for rid in epic.requirement_ids)}\n\n"
+        if epic.requirement_ids
+        else ""
+    )
     return (
         f"# {epic.id} — {epic.slug}\n\n"
         f"### Epic\n{epic.id}\n\n"
@@ -176,6 +194,7 @@ def render_epic_md(epic: Epic, ticket_ids: list[str] | None = None) -> str:
         f"### Depends on epics\n- depends on epics: {_ids_text(epic.depends_on_epics)}\n\n"
         f"### Acceptance scenarios\n{scenarios}\n\n"
         f"### Definition of done\n{epic.definition_of_done}\n\n"
+        f"{requirements}"
         f"### Tickets\n{tickets}\n"
     )
 
@@ -290,19 +309,43 @@ class TicketsStage:
             "project-state.md": project_state,
         }
 
+        plan_variables = {
+            "concept": frozen.concept_text,
+            "guidelines": frozen.guidelines_text,
+            "phasing": phasing_text,
+            "project_state": project_state,
+            "requirements": frozen.requirements_text or "(no normalised requirements)",
+        }
+        if frozen.requirements_text:
+            base_files["requirements-normalised.md"] = frozen.requirements_text
         plan = self._generate(
             adapter,
             "epic_plan",
-            {
-                "concept": frozen.concept_text,
-                "guidelines": frozen.guidelines_text,
-                "phasing": phasing_text,
-                "project_state": project_state,
-            },
+            plan_variables,
             base_files,
             EpicPlan,
             self.regeneration_feedback,
         )
+        uncovered = uncovered_must_requirements(plan, frozen.requirements_text)
+        if uncovered:
+            # one bounded re-ask, then fail loudly naming the ids (T-680)
+            plan = self._generate(
+                adapter,
+                "epic_plan",
+                plan_variables,
+                base_files,
+                EpicPlan,
+                (self.regeneration_feedback + "\n\n" if self.regeneration_feedback else "")
+                + "Your epic plan leaves these `must` requirements uncovered: "
+                + ", ".join(uncovered)
+                + ". Every `must` requirement id must appear in the `requirement_ids` of at "
+                "least one epic.",
+            )
+            still = uncovered_must_requirements(plan, frozen.requirements_text)
+            if still:
+                raise StageError(
+                    "the epic plan leaves `must` requirement(s) uncovered: " + ", ".join(still)
+                )
         epic_order = validate_epic_plan(plan)
         epics = {e.id: e for e in plan.epics}
         overview_for_prompts = render_overview_md(plan, epic_order)

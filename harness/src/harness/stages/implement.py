@@ -46,6 +46,7 @@ from harness.journal import (
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.sandbox import Sandbox
 from harness.stages.base import StageResult, declared_io_for
+from harness.stages.requirements import parse_requirement_lines
 from harness.stages.review import (
     GateResult,
     ObjectiveResult,
@@ -367,6 +368,7 @@ class ImplementStage:
         return [
             version_dir / "concept.md",
             version_dir / "guidelines.md",
+            version_dir / "requirements-normalised.md",
             self.folder.requirements_md,
             *ticket_paths,
             *sorted(self.folder.spec_tickets_epics_dir.glob("E*.md")),
@@ -441,7 +443,11 @@ class ImplementStage:
         )
 
     def _render_final_acceptance(
-        self, requirements_text: str, frozen_concept: str, epics: list[EpicSpec]
+        self,
+        requirements_text: str,
+        frozen_concept: str,
+        epics: list[EpicSpec],
+        checklist: str = "",
     ) -> str:
         epics_text = (
             "\n".join(f"- {e.id}: {e.goal} ({len(e.scenarios)} scenario(s))" for e in epics)
@@ -452,6 +458,7 @@ class ImplementStage:
             self.prompt_version,
             {
                 "requirements": requirements_text,
+                "requirement_checklist": checklist or "(no normalised requirements)",
                 "frozen_concept": frozen_concept,
                 "epics": epics_text,
             },
@@ -1058,8 +1065,12 @@ class ImplementStage:
                         "final full-suite regression check failed after all epics closed:\n"
                         f"{full_suite.output}"
                     )
+            checklist = "\n".join(
+                f"- {line.id} ({line.priority}): {line.text}"
+                for line in parse_requirement_lines(frozen.requirements_text)
+            )
             final_prompt = self._render_final_acceptance(
-                requirements_text, frozen.concept_text, epic_specs
+                requirements_text, frozen.concept_text, epic_specs, checklist
             )
             # read-only: validating the assembled implementation is a judgment
             # call, not an edit — uses the reviewer path (T-410), never the

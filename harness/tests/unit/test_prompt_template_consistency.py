@@ -14,6 +14,7 @@ from harness.prompts import DEFAULT_TEMPLATE_DIR, DEFAULT_TEMPLATE_VERSION, extr
 EXPECTED_VARIABLES: dict[str, set[str]] = {
     "brainstorm": {
         "requirements",
+        "flagged_ambiguities",
         "instructions",
         "qa_transcript",
         "project_state",
@@ -21,6 +22,7 @@ EXPECTED_VARIABLES: dict[str, set[str]] = {
     },
     "concept_write": {
         "requirements",
+        "original_requirements",
         "resolved_questions",
         "project_state",
         "phasing_instruction",
@@ -30,7 +32,8 @@ EXPECTED_VARIABLES: dict[str, set[str]] = {
     "concept_revise": {"concept", "resolutions", "draft_note"},
     "guidelines": {"concept", "project_state"},
     "guidelines_consolidation": {"concept", "guidelines"},
-    "epic_plan": {"concept", "guidelines", "phasing", "project_state"},
+    "epic_plan": {"concept", "guidelines", "phasing", "project_state", "requirements"},
+    "requirements_normalise": {"requirements", "instructions", "draft_concept"},
     "epic_tickets": {
         "concept",
         "guidelines",
@@ -63,7 +66,7 @@ EXPECTED_VARIABLES: dict[str, set[str]] = {
         "blocking_severities",
     },
     "review_proposals": {"ticket_text", "ledger", "last_report"},
-    "final_acceptance": {"requirements", "frozen_concept", "epics"},
+    "final_acceptance": {"requirements", "requirement_checklist", "frozen_concept", "epics"},
     "implement_round": {
         "ticket_id",
         "ticket_text",

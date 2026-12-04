@@ -65,6 +65,10 @@ class FakeCodingAgent:
         self._index = 0
         self.calls: list[tuple[Path, str]] = []
 
+    def queue(self, *items: ScriptedRun | Exception) -> None:
+        """Add scripted runs after the pending ones."""
+        self._script.extend(items)
+
     def run(self, workdir: Path, prompt: str, sandbox: Sandbox) -> AgentResult:
         self.calls.append((workdir, prompt))
         if self._index >= len(self._script):
