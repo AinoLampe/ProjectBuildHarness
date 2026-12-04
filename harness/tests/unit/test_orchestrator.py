@@ -79,6 +79,10 @@ gates:
 budget:
   max_usd_per_run: 1000
   warn_at_usd: 900
+
+implementation:
+  epics:
+    acceptance_tests: false
 """
 
 
@@ -159,7 +163,7 @@ def test_full_sequence_runs_end_to_end_with_fakes(tmp_path: Path) -> None:
     assert folder.spec_concept_md.exists()
     assert folder.spec_guidelines_md.exists()
     assert (folder.spec_tickets_dir / "000-overview.md").exists()
-    assert len(read_progress(folder)) == 2  # one ticket + the final acceptance pass marker
+    assert len(read_progress(folder)) == 3  # ticket + epic close gate + final acceptance marker
     assert result.warnings == []
 
 
@@ -316,7 +320,7 @@ def test_phase_boundary_stop_halts_after_implementing_the_active_phase(tmp_path:
     orchestrator, _folder, _text, coding_agent = setup_orchestrator(
         tmp_path,
         concept_text=phased_concept,
-        config_text=CONFIG_YAML + "\nimplementation:\n  phasing: concept_decides\n",
+        config_text=CONFIG_YAML + "  phasing: concept_decides\n",
     )
 
     result = orchestrator.run()
@@ -497,8 +501,8 @@ def test_run_log_records_stage_3_agent_and_reviewer_calls(tmp_path: Path) -> Non
     agents = [e for e in read_run_log(folder) if e.provider_or_agent == "claude-code"]
     assert {e.prompt_template for e in agents} == {"implement_bootstrap", "review_gate"}
     # one implement call for the ticket + one for the final acceptance pass,
-    # plus one review_gate call for the ticket's gate
-    assert len(agents) == 3
+    # plus the ticket's review_gate call and the epic's close review
+    assert len(agents) == 4
 
 
 def test_run_log_records_stage_artifact_hashes_after_each_text_stage(tmp_path: Path) -> None:
@@ -675,8 +679,7 @@ def test_require_tests_green_and_require_llm_review_flags_reach_the_review_gate(
     tmp_path: Path,
 ) -> None:
     config_relaxed = (
-        CONFIG_YAML + "\nimplementation:\n  review:\n    require_tests_green: false\n"
-        "    require_llm_review: false\n"
+        CONFIG_YAML + "  review:\n    require_tests_green: false\n    require_llm_review: false\n"
     )
     orchestrator, folder, _text, _coding = setup_orchestrator(tmp_path, config_text=config_relaxed)
     reviewer = AlwaysPassReviewer()
@@ -752,7 +755,7 @@ def test_retry_exhaustion_halts_cleanly_instead_of_raising_a_traceback(tmp_path:
                 passed=False, reasons=["never good enough"], usage=TokenUsage(0, 0)
             )
 
-    tight_retry_config = CONFIG_YAML + "\nimplementation:\n  max_review_rounds: 1\n"
+    tight_retry_config = CONFIG_YAML + "  max_review_rounds: 1\n"
     orchestrator, folder, _text, _coding = setup_orchestrator(
         tmp_path, config_text=tight_retry_config
     )

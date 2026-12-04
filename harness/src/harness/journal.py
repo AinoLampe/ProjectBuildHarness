@@ -4,6 +4,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
@@ -382,6 +383,30 @@ def choose_proposal(folder: ProjectFolder, ticket: str | None, number: int, now:
     answer = f"Chosen proposal {chosen.id}: {chosen.title} — {chosen.description}"
     resolve_escalation(folder, ticket, answer, now)
     return answer
+
+
+class AcceptanceBaseline(BaseModel):
+    """The first run of an epic's pending acceptance tests (T-670): they are
+    written before the code, so a healthy baseline is red."""
+
+    epic: str
+    expected_red: bool
+    output_tail: str = ""
+
+
+def acceptance_baseline_path(folder: ProjectFolder, epic_id: str) -> Path:
+    return folder.journal_epics_dir / epic_id / "acceptance-baseline.json"
+
+
+def write_acceptance_baseline(folder: ProjectFolder, baseline: AcceptanceBaseline) -> None:
+    folder.write_json_atomic(
+        acceptance_baseline_path(folder, baseline.epic), baseline.model_dump(mode="json")
+    )
+
+
+def read_acceptance_baseline(folder: ProjectFolder, epic_id: str) -> AcceptanceBaseline | None:
+    raw = folder.read_json(acceptance_baseline_path(folder, epic_id), required=False)
+    return AcceptanceBaseline.model_validate(raw) if raw else None
 
 
 class RoundRecord(BaseModel):

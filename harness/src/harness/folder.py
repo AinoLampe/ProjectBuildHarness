@@ -79,6 +79,15 @@ class ProjectFolder:
         """`spec/tickets/epics/E0N-<slug>.md` (T-640)."""
         return self.spec_tickets_epics_dir / f"{epic_id}-{slug}.md"
 
+    def spec_epic_acceptance_dir(self, epic_id: str) -> Path:
+        """Pending end-to-end acceptance tests of an epic (T-670): outside
+        the target's test tree, so no check ever collects them."""
+        return self.spec_tickets_epics_dir / epic_id / "acceptance"
+
+    def tests_e2e_dir(self, epic_id: str) -> Path:
+        """Where an epic's acceptance tests live once activated."""
+        return self.root / "tests" / "e2e" / epic_id
+
     @property
     def spec_tickets_deferred_dir(self) -> Path:
         """Base directory for tickets written for a not-yet-active phase

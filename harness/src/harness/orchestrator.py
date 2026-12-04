@@ -814,6 +814,7 @@ class Orchestrator:
             template_dir=self.config.prompts.template_dir,
             require_tests_green=self.config.implementation.review.require_tests_green,
             require_llm_review=self.config.implementation.review.require_llm_review,
+            epics_acceptance_tests=self.config.implementation.epics.acceptance_tests,
         )
         result = stage.run(self.folder, coding_adapter, rendered_prompt="")
         return result.blocking_questions

@@ -6,6 +6,8 @@ memory.
 Source of truth:
 - Frozen concept: {{frozen_concept_path}}
 - Frozen guidelines: {{frozen_guidelines_path}}
+- Your epic: {{epic_file_path}}
+- The epic's end-to-end acceptance tests: {{pending_acceptance_dir}} (do not modify them)
 
 Ticket text:
 {{ticket_text}}

@@ -106,9 +106,16 @@ class ReviewPolicy(_Strict):
     require_llm_review: bool = True
 
 
+class EpicsConfig(_Strict):
+    # Write the epic's end-to-end acceptance tests first, into a pending
+    # location, and activate them at the epic gate (T-670, concept §10.7).
+    acceptance_tests: bool = True
+
+
 class ImplementationConfig(_Strict):
     order: Literal["dependency_graph"] = "dependency_graph"
     review: ReviewPolicy = ReviewPolicy()
+    epics: EpicsConfig = EpicsConfig()
     # Deprecated alias (T-660): `max_review_rounds = retry_budget + 1`.
     retry_budget: int | None = None
     # Implementer/reviewer rounds per unit before escalation (concept §10.3).

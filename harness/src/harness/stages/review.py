@@ -121,6 +121,27 @@ def run_objective_checks(sandbox: SandboxLike, test_paths: list[str]) -> Objecti
     )
 
 
+def run_epic_gate_checks(sandbox: SandboxLike, e2e_dir: str | None) -> ObjectiveResult:
+    """The epic gate's objective checks (T-670): the epic's activated
+    end-to-end tests first (when it has any), then the full suite with the
+    linters — both must be green. `e2e_dir` is a path relative to the project
+    root, or `None` when the epic has no acceptance tests."""
+    results = [run_objective_checks(sandbox, [e2e_dir])] if e2e_dir else []
+    results.append(run_objective_checks(sandbox, []))
+    details: dict[str, str] = {}
+    for result in results:
+        for key, text in result.details.items():
+            details[key] = details.get(key, "") + text
+    return ObjectiveResult(
+        tests_passed=all(r.tests_passed for r in results),
+        lint_passed=all(r.lint_passed for r in results),
+        format_passed=all(r.format_passed for r in results),
+        types_passed=all(r.types_passed for r in results),
+        output="\n".join(r.output for r in results),
+        details=details,
+    )
+
+
 _SKIPPED_OBJECTIVE = ObjectiveResult(
     tests_passed=True,
     lint_passed=True,
@@ -204,17 +225,141 @@ async def run_review_gate(
         template_dir=template_dir,
     )
 
-    verdict = await asyncio.to_thread(
-        adapter.review, ticket_id, changed_paths, ticket_text, objective.output, prompt
+    return await _call_reviewer(
+        adapter,
+        unit_id=ticket_id,
+        criteria=ticket_text,
+        changed_paths=changed_paths,
+        objective=objective,
+        prompt=prompt,
+        round_number=round_number,
+        blocking=blocking,
     )
-    ledger = verdict.findings.model_copy(update={"round": round_number}).validate_verdict(blocking)
 
+
+async def _call_reviewer(
+    adapter: ReviewerAdapter,
+    *,
+    unit_id: str,
+    criteria: str,
+    changed_paths: list[Path],
+    objective: ObjectiveResult,
+    prompt: str,
+    round_number: int,
+    blocking: set[Severity],
+    extra_findings: list[Finding] | None = None,
+) -> GateResult:
+    verdict = await asyncio.to_thread(
+        adapter.review, unit_id, changed_paths, criteria, objective.output, prompt
+    )
+    ledger = verdict.findings.model_copy(update={"round": round_number})
+    if extra_findings:
+        known = {f.id for f in ledger.findings}
+        ledger = ledger.model_copy(
+            update={
+                "findings": [*ledger.findings, *(f for f in extra_findings if f.id not in known)]
+            }
+        )
+    ledger = ledger.validate_verdict(blocking)
     return GateResult(
         passed=ledger.verdict == "pass",
         objective=objective,
         llm_verdict=verdict,
         reasons=verdict.reasons,
         findings=ledger,
+    )
+
+
+async def run_epic_review(
+    *,
+    mode: str,
+    unit_id: str,
+    epic_text: str,
+    unit_context: str,
+    changed_paths: list[Path],
+    objective: ObjectiveResult,
+    adapter: ReviewerAdapter,
+    prompt_version: str = DEFAULT_TEMPLATE_VERSION,
+    template_dir: Path | None = None,
+    require_llm_review: bool = True,
+    concept_path: str = "",
+    guidelines_path: str = "",
+    round_number: int = 1,
+    prior_findings: ReviewFindings | None = None,
+    resolution_report: str = "",
+    blocking_severities: set[Severity] | None = None,
+    extra_findings: list[Finding] | None = None,
+) -> GateResult:
+    """One review of an epic unit (T-670), `mode` being `acceptance-test`
+    (the pending e2e tests) or `close` (the finished epic). Red objective
+    checks yield synthetic `F-OBJ` findings and no reviewer turn;
+    `extra_findings` (e.g. a green acceptance baseline) are always part of
+    the resulting ledger and of what the reviewer is shown."""
+    blocking: set[Severity] = (
+        set(blocking_severities)
+        if blocking_severities is not None
+        else set(DEFAULT_BLOCKING_SEVERITIES)
+    )
+    extras = list(extra_findings or [])
+    if not objective.all_passed:
+        return GateResult(
+            passed=False,
+            objective=objective,
+            llm_verdict=None,
+            reasons=["epic objective checks failed; reviewer not invoked"],
+            findings=ReviewFindings(
+                round=round_number,
+                verdict="changes_requested",
+                findings=[*synthetic_objective_findings(objective), *extras],
+                summary="objective checks failed; reviewer not invoked",
+            ),
+        )
+    if not require_llm_review:
+        verdict = "changes_requested" if extras else "pass"
+        return GateResult(
+            passed=not extras,
+            objective=objective,
+            llm_verdict=None,
+            reasons=["LLM review skipped: implementation.review.require_llm_review=false"],
+            findings=ReviewFindings(round=round_number, verdict=verdict, findings=extras),
+        )
+    shown_prior = (
+        prior_findings.model_copy(update={"findings": [*prior_findings.findings, *extras]})
+        if prior_findings is not None
+        else (
+            ReviewFindings(round=round_number, verdict="changes_requested", findings=extras)
+            if extras
+            else None
+        )
+    )
+    prompt = render_prompt(
+        "epic_review",
+        prompt_version,
+        {
+            "mode": mode,
+            "epic_text": epic_text,
+            "unit_context": unit_context,
+            "changed_files": "\n".join(str(p) for p in changed_paths) or "(none reported)",
+            "objective_results": objective.output,
+            "concept_path": concept_path,
+            "guidelines_path": guidelines_path,
+            "round_number": str(round_number),
+            "prior_findings": render_ledger(shown_prior),
+            "resolution_report": resolution_report or "(no resolution report — first round)",
+            "blocking_severities": ", ".join(sorted(blocking)),
+        },
+        template_dir=template_dir,
+    )
+    return await _call_reviewer(
+        adapter,
+        unit_id=unit_id,
+        criteria=epic_text,
+        changed_paths=changed_paths,
+        objective=objective,
+        prompt=prompt,
+        round_number=round_number,
+        blocking=blocking,
+        extra_findings=extras,
     )
 
 

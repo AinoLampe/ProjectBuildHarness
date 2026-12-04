@@ -193,7 +193,7 @@ def test_status_lists_epics_with_done_and_pending_ticket_counts(tmp_path: Path) 
     result = runner.invoke(app, ["status", "--project", str(tmp_path)])
 
     assert result.exit_code == 0
-    assert "E01: 1 done / 2 pending" in result.stdout
+    assert "E01: 1 done / 2 pending | acceptance tests: pending | gate: pending" in result.stdout
 
 
 def test_status_shows_open_escalations_before_progress(tmp_path: Path) -> None:

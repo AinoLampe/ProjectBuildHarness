@@ -133,7 +133,11 @@ def test_changed_requirements_archive_the_old_spec_and_start_inc_0002(tmp_path: 
     assert "Python" in inspector.prompts[0]
     assert read_increment(folder) is not None and active_increment(folder) == "inc-0002"
     # progress restarted and the decision is tagged with the new increment
-    assert {e.ticket for e in read_progress(folder)} == {"T-010", "__final_acceptance__"}
+    assert {e.ticket for e in read_progress(folder)} == {
+        "T-010",
+        "E01::close",
+        "__final_acceptance__",
+    }
     moved = [d for d in read_decisions(folder) if "increment inc-0002 started" in d.resolution]
     assert len(moved) == 1 and moved[0].increment == "inc-0002"
     assert not list(folder.spec_history_dir.glob("*/src"))  # nothing but spec/journal moved

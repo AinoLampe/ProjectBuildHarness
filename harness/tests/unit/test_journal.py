@@ -341,3 +341,23 @@ def test_calls_by_template_groups_by_template_and_version() -> None:
 
 def test_calls_by_template_on_an_empty_run_log_is_empty() -> None:
     assert calls_by_template([]) == {}
+
+
+def test_acceptance_baseline_round_trips_and_is_absent_before_it_is_written(
+    tmp_path: Path,
+) -> None:
+    from harness.journal import (
+        AcceptanceBaseline,
+        read_acceptance_baseline,
+        write_acceptance_baseline,
+    )
+
+    folder = ProjectFolder(tmp_path)
+    assert read_acceptance_baseline(folder, "E01") is None
+    write_acceptance_baseline(
+        folder, AcceptanceBaseline(epic="E01", expected_red=True, output_tail="1 failed")
+    )
+    assert read_acceptance_baseline(folder, "E01") == AcceptanceBaseline(
+        epic="E01", expected_red=True, output_tail="1 failed"
+    )
+    assert (folder.journal_epics_dir / "E01" / "acceptance-baseline.json").is_file()

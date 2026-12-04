@@ -38,7 +38,12 @@ from harness.journal import (
 )
 from harness.orchestrator import Orchestrator
 from harness.sandbox import Sandbox
-from harness.stages.implement import parse_epic_file, parse_ticket_file
+from harness.stages.implement import (
+    acceptance_unit_id,
+    close_unit_id,
+    parse_epic_file,
+    parse_ticket_file,
+)
 from harness.stages.survey import read_survey_mode
 
 app = typer.Typer(help="AI harness for project initialisation.")
@@ -241,7 +246,11 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
         outcome = latest_gate_outcome(folder, stage)
         typer.echo(f"  - {stage}: {outcome.decision if outcome is not None else 'pending'}")
     typer.echo(f"  - implement: {'done' if progress else 'pending'} ({len(progress)} ticket(s))")
-    _echo_epics(folder, {entry.ticket for entry in progress})
+    _echo_epics(
+        folder,
+        {entry.ticket for entry in progress},
+        acceptance_enabled=config.implementation.epics.acceptance_tests,
+    )
     typer.echo()
 
     if not run_log:
@@ -273,8 +282,9 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
         typer.echo(f"  - {decision.ticket or 'unscoped'}: {decision.resolution}")
 
 
-def _echo_epics(folder: ProjectFolder, done_ids: set[str]) -> None:
-    """One line per epic with its ticket counts done/pending (T-640)."""
+def _echo_epics(folder: ProjectFolder, done_ids: set[str], *, acceptance_enabled: bool) -> None:
+    """One line per epic (T-640, T-670): its acceptance-test unit state
+    (pending / written / activated), tickets done/pending and gate state."""
     if not folder.spec_tickets_epics_dir.is_dir():
         return
     epics = [
@@ -283,24 +293,48 @@ def _echo_epics(folder: ProjectFolder, done_ids: set[str]) -> None:
     ]
     if not epics:
         return
+    escalated = {e.ticket for e in open_escalations(folder)}
     typer.echo("Epics:")
     for epic in epics:
         done = sum(1 for tid in epic.ticket_ids if tid in done_ids)
         pending = len(epic.ticket_ids) - done
-        typer.echo(f"  - {epic.id}: {done} done / {pending} pending")
+        if not acceptance_enabled:
+            acceptance = "disabled"
+        elif acceptance_unit_id(epic.id) not in done_ids:
+            acceptance = "pending"
+        elif folder.tests_e2e_dir(epic.id).is_dir():
+            acceptance = "activated"
+        else:
+            acceptance = "written"
+        if close_unit_id(epic.id) in done_ids:
+            gate = "passed"
+        elif close_unit_id(epic.id) in escalated:
+            gate = "escalated"
+        else:
+            gate = "pending"
+        typer.echo(
+            f"  - {epic.id}: {done} done / {pending} pending"
+            f" | acceptance tests: {acceptance} | gate: {gate}"
+        )
 
 
 def _units_in_review(folder: ProjectFolder) -> list[tuple[str, list[RoundRecord]]]:
     """Units with recorded rounds that have no progress entry yet."""
     done = {entry.ticket for entry in read_progress(folder)}
     units: list[tuple[str, list[RoundRecord]]] = []
-    root = folder.journal_tickets_dir
-    if root.is_dir():
-        for directory in sorted(p for p in root.iterdir() if p.is_dir()):
-            if directory.name not in done:
-                rounds = read_rounds(folder, directory.name)
-                if rounds:
-                    units.append((directory.name, rounds))
+    candidates: list[str] = []
+    if folder.journal_tickets_dir.is_dir():
+        candidates += sorted(p.name for p in folder.journal_tickets_dir.iterdir() if p.is_dir())
+    if folder.journal_epics_dir.is_dir():
+        for epic_dir in sorted(p for p in folder.journal_epics_dir.iterdir() if p.is_dir()):
+            candidates += [
+                f"{epic_dir.name}::{p.name}" for p in sorted(epic_dir.iterdir()) if p.is_dir()
+            ]
+    for unit_id in candidates:
+        if unit_id not in done:
+            rounds = read_rounds(folder, unit_id)
+            if rounds:
+                units.append((unit_id, rounds))
     return units
 
 

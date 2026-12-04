@@ -896,3 +896,8 @@ Deviations: Pre-existing test_sandbox docker test fails (no docker daemon), unre
 Stage 2 is now two-level: one epic_plan call then one epic_tickets call per epic, both validated contracts (EpicPlan, TicketSet with mandatory epic/tests). The harness renders overview (with epic order and tickets per epic), epics/E0N-slug.md and ticket files with Epic/Tests/Connections sections. Closure rule, epic DAG and ticket DAG validated; Stage 3 reads epic files and orders epics then tickets via topological_order_grouped; status lists epics with done/pending counts; tickets.md template retired.
 
 Deviations: A ticket's Epic section is mandatory in parse_ticket_file (StageError otherwise); dependent test fixtures updated accordingly
+
+## T-670 — T-670
+Epic gate: per-epic acceptance-test unit (tests written first into spec/tickets/epics/E0N/acceptance/, ruff-checked, baseline recorded as journal/epics/E0N/acceptance-baseline.json, RA-reviewed via the T-660 dialogue), activation into tests/e2e/E0N/ at the close gate, run_epic_gate_checks (e2e then full suite), epic_review close, E0N::close dialogue with epic_gate escalation and proposals, unit expansion for resume, regression net run once in the final pass, EpicsConfig off-switch, status per-epic states, three new templates and extended ones.
+
+Deviations: Final-pass regression net now runs whenever the final marker is pending (previously only when tickets were implemented in the run)

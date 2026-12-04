@@ -8,6 +8,10 @@ Frozen concept (the architectural source of truth this implementation was
 built against):
 {{frozen_concept}}
 
+Epics delivered (id, goal, number of acceptance scenarios), each closed by its own
+epic gate with end-to-end tests:
+{{epics}}
+
 The tickets have all passed their individual review gates, but a ticket can
 faithfully implement a concept that has itself drifted from what the user
 actually asked for. Inspect the assembled implementation in the project and

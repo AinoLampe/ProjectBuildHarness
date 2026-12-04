@@ -84,6 +84,10 @@ gates:
 budget:
   max_usd_per_run: 1000
   warn_at_usd: 900
+
+implementation:
+  epics:
+    acceptance_tests: false
 """
 
 
@@ -184,8 +188,11 @@ def test_full_pipeline_runs_green_end_to_end_with_no_phasing(tmp_path: Path) -> 
     assert latest_version(folder) is not None
 
     progress = read_progress(folder)
-    assert {e.ticket for e in progress} == {"T-010", "__final_acceptance__"}
-    assert read_decisions(folder) == []  # no concept/guidelines conflict in this run
+    assert {e.ticket for e in progress} == {"T-010", "E01::close", "__final_acceptance__"}
+    # no concept/guidelines conflict in this run — only the configured-off record (T-670)
+    assert [d.conflict for d in read_decisions(folder)] == [
+        "implementation.epics.acceptance_tests is false"
+    ]
 
 
 def test_crash_and_resume_continues_from_first_incomplete_unit(tmp_path: Path) -> None:
@@ -242,7 +249,11 @@ def test_crash_and_resume_continues_from_first_incomplete_unit(tmp_path: Path) -
 
     assert result.halted is False
     assert latest_version(folder) == version_before_resume  # not re-frozen
-    assert {e.ticket for e in read_progress(folder)} == {"T-010", "__final_acceptance__"}
+    assert {e.ticket for e in read_progress(folder)} == {
+        "T-010",
+        "E01::close",
+        "__final_acceptance__",
+    }
 
 
 def test_budget_exceeded_halts_the_pipeline_mid_run(tmp_path: Path) -> None:
@@ -307,7 +318,7 @@ def test_phase_stop_halts_after_implementing_the_active_phase(tmp_path: Path) ->
     orchestrator, _folder, _text, coding_agent = build_orchestrator(
         tmp_path,
         concept_text=PHASED_CONCEPT,
-        config_text=CONFIG_YAML + "\nimplementation:\n  phasing: concept_decides\n",
+        config_text=CONFIG_YAML + "  phasing: concept_decides\n",
     )
 
     result = orchestrator.run()

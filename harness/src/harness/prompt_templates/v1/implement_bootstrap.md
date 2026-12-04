@@ -8,7 +8,11 @@ session — the files and the findings ledger are the memory):
 1. The frozen concept (architectural source of truth): {{frozen_concept_path}}
 2. The frozen guidelines (engineering source of truth): {{frozen_guidelines_path}}
 3. The overview ticket (dependency graph, build order, conventions): {{overview_path}}
-4. This ticket's own text, below.
+4. Your epic, which this ticket is part of: {{epic_file_path}}
+5. This ticket's own text, below.
+
+The epic's end-to-end acceptance tests live in: {{pending_acceptance_dir}}
+Do not modify them; your ticket should move them toward green.
 
 If the concept and guidelines conflict, resolve it with a reasonable
 decision — the concept always wins ("what" outranks "how") — and report it in

@@ -28,6 +28,9 @@ NAMED_TEMPLATES = (
     "concept_revise",
     "survey_summarise",
     "review_proposals",
+    "epic_acceptance_test_write",
+    "epic_review",
+    "epic_close",
 )
 
 _PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")

@@ -94,6 +94,7 @@ def make_stage(
 ) -> tuple[ImplementStage, ProjectFolder]:
     folder, version = setup_project(tmp_path)
     stage = ImplementStage(
+        epics_acceptance_tests=False,
         folder=folder,
         frozen_version=version,
         clock=FrozenClock(FIXED),
@@ -157,7 +158,7 @@ def test_fix_and_argue_dialogue_passes_in_two_rounds_and_persists_every_round(
     assert progress["T-010"].deviations == ["used a helper"]
     assert progress["T-010"].summary == "second try"
     # the report's decisions are written by the harness (single writer)
-    decisions = read_decisions(folder)
+    decisions = [d for d in read_decisions(folder) if d.ticket is not None]
     assert [(d.ticket, d.resolution) for d in decisions] == [("T-010", "followed concept")]
     # round 2: the IA prompt lists the open findings; the RA prompt carries the report
     second_ia_prompt = agent.calls[1][1]
@@ -326,6 +327,7 @@ def make_stage_from(
 ) -> tuple[ImplementStage, ProjectFolder]:
     return (
         ImplementStage(
+            epics_acceptance_tests=False,
             folder=folder,
             frozen_version=like.frozen_version,
             clock=FrozenClock(FIXED),

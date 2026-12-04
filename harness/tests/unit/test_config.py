@@ -242,3 +242,15 @@ def test_survey_route_must_be_an_agent_route(tmp_path: Path) -> None:
     )
     with pytest.raises(ConfigError, match="survey"):
         load_config(write(tmp_path, text))
+
+
+def test_epic_acceptance_tests_default_on_and_can_be_switched_off(tmp_path: Path) -> None:
+    assert load_config(write(tmp_path, MINIMAL_YAML)).implementation.epics.acceptance_tests
+    off = _with_implementation(tmp_path, "  epics:\n    acceptance_tests: false\n")
+    assert not load_config(off).implementation.epics.acceptance_tests
+
+
+def test_unknown_epics_key_is_rejected(tmp_path: Path) -> None:
+    path = _with_implementation(tmp_path, "  epics:\n    acceptance_test: false\n")
+    with pytest.raises(ConfigError):
+        load_config(path)

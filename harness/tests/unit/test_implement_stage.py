@@ -84,7 +84,6 @@ def setup_project(tmp_path: Path) -> tuple[ProjectFolder, str]:
     folder.write_text(folder.spec_concept_md, "# Concept")
     folder.write_text(folder.spec_guidelines_md, "# Guidelines")
     frozen = freeze_spec(folder, FrozenClock(FIXED))
-    write_epic(folder)
     folder.write_text(
         folder.spec_tickets_dir / "010-scaffolding.md",
         "# T-010\n\n### Epic\nE01\n\n## Connections\n- depends on:\n- blocks: 020\n",
@@ -101,6 +100,7 @@ def make_stage(
     folder: ProjectFolder, version: str, *, max_review_rounds: int = 3
 ) -> ImplementStage:
     return ImplementStage(
+        epics_acceptance_tests=False,
         folder=folder,
         frozen_version=version,
         clock=FrozenClock(FIXED),
@@ -188,7 +188,7 @@ def test_crash_and_resume_skips_completed_tickets(tmp_path: Path) -> None:
     stage.run(folder, coding_agent, rendered_prompt="")
 
     assert len(coding_agent.calls) == 1  # only T-020's implementation
-    assert reviewer.calls == ["T-020", "__final_acceptance__"]
+    assert reviewer.calls == ["T-020", "E01::close", "__final_acceptance__"]
 
 
 def test_final_acceptance_pass_surfaces_drift(tmp_path: Path) -> None:
@@ -205,6 +205,7 @@ def test_final_acceptance_pass_surfaces_drift(tmp_path: Path) -> None:
         verdicts=[
             review_result(passed=True, reasons=[], usage=TokenUsage(0, 0)),  # T-010's gate
             review_result(passed=True, reasons=[], usage=TokenUsage(0, 0)),  # T-020's gate
+            review_result(passed=True, reasons=[], usage=TokenUsage(0, 0)),  # E01's close review
             review_result(
                 passed=False,
                 reasons=["missing a required endpoint"],
@@ -278,6 +279,7 @@ def test_declared_test_scope_runs_pytest_scoped_not_the_whole_suite(tmp_path: Pa
         verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
     )
     stage = ImplementStage(
+        epics_acceptance_tests=False,
         folder=folder,
         frozen_version=frozen.version,
         clock=FrozenClock(FIXED),
@@ -303,6 +305,7 @@ def test_final_full_suite_failure_after_all_gates_pass_raises(tmp_path: Path) ->
         verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
     )
     stage = ImplementStage(
+        epics_acceptance_tests=False,
         folder=folder,
         frozen_version=version,
         clock=FrozenClock(FIXED),
@@ -312,16 +315,16 @@ def test_final_full_suite_failure_after_all_gates_pass_raises(tmp_path: Path) ->
     # simulate the full-suite pytest run failing even though every ticket's
     # own (scoped-or-full, per its declared Tests section) gate passed.
     # Neither T-010 nor T-020 declares a ### Tests section, so both their
-    # own gates already fall back to a bare "pytest" (full-suite) call —
-    # only the *third* bare-pytest call (the T-520 final regression check)
-    # should be made to fail.
+    # own gates already fall back to a bare "pytest" (full-suite) call, and
+    # the epic gate runs one more — only the *fourth* bare-pytest call (the
+    # final regression net) should be made to fail.
     bare_pytest_calls = {"n": 0}
     original_run = sandbox.run
 
     def flaky_run(command: list[str], *, timeout_s: float | None = None) -> CommandResult:
         if command == ["pytest"]:
             bare_pytest_calls["n"] += 1
-            if bare_pytest_calls["n"] > 2:
+            if bare_pytest_calls["n"] > 3:
                 return CommandResult(exit_code=1, stdout="", stderr="regression!")
         return original_run(command, timeout_s=timeout_s)
 

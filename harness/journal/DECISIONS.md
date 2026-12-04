@@ -152,3 +152,18 @@
 - **Conflict:** Overview written when
 - **Resolution:** 000-overview.md, epic files and tickets are written only after every call and validation succeeded; prompts get the overview rendered in memory
 - **Reasoning:** A failed or rejected Stage 2 never leaves a half-written spec/tickets/ behind
+
+## 2026-12-04 — T-670
+- **Conflict:** Where a red epic gate's first check lives relative to the dialogue
+- **Resolution:** The gate runs its checks once as a pre-check (not a round); only a failing pre-check starts the E0N::close dialogue, seeded with the pre-check ledger and failing output; on resume with round files the pre-check is skipped
+- **Reasoning:** A passing epic costs no implementer turn, and the round cap counts only genuine fix attempts
+
+## 2026-12-04 — T-670
+- **Conflict:** Green acceptance baseline
+- **Resolution:** Recorded as synthetic major finding F-OBJ-B1, regenerated every round and always part of the ledger, so a reviewer 'pass' is downgraded
+- **Reasoning:** The test must be red before the epic's code exists; the finding is objective, not the reviewer's call
+
+## 2026-12-04 — T-670
+- **Conflict:** Existing tests under the new default
+- **Resolution:** Existing stage/orchestrator tests set implementation.epics.acceptance_tests: false (and gain the close-gate review call); new test_epic_gate.py covers the enabled path
+- **Reasoning:** Keeps the older tests about their original subject while the enabled behaviour has dedicated tests
