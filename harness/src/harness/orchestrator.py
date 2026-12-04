@@ -26,11 +26,17 @@ from harness.gates import GateIO, GatePolicy, apply_gate
 from harness.journal import (
     DecisionRecord,
     GateOutcome,
+    IncrementRecord,
     RunLogEntry,
+    active_increment,
     append_run_log,
     latest_gate_outcome,
+    next_increment_id,
+    open_escalations,
+    read_increment,
     record_decision,
     record_gate_outcome,
+    write_increment,
 )
 from harness.sandbox import Sandbox
 from harness.stages.concept import ConceptStage
@@ -305,12 +311,24 @@ class Orchestrator:
     ask_user: Callable[[str], str]
     budget_guard: BudgetGuard
     on_warning: Callable[[str], None] = field(default=_no_op_warning)
+    # Informational notices (e.g. "starting increment inc-0002"), T-620.
+    on_notice: Callable[[str], None] = field(default=_no_op_warning)
     # Read-only agent for the Stage 0 survey (T-610); falls back to the
     # reviewer adapter when it can `inspect()`.
     inspector_adapter: InspectorAdapter | None = None
 
     def run(self) -> OrchestratorResult:
         completed: list[str] = []
+
+        try:
+            self._ensure_increment()
+        except EscalationRequired as exc:
+            return OrchestratorResult(
+                completed_stages=completed,
+                halted=True,
+                halt_reason="escalation",
+                warnings=[str(exc)],
+            )
 
         self._ensure_survey()
         completed.append("survey")
@@ -367,6 +385,80 @@ class Orchestrator:
         return OrchestratorResult(
             completed_stages=completed, halted=False, halt_reason=None, warnings=warnings
         )
+
+    def _ensure_increment(self) -> IncrementRecord:
+        """Every run belongs to exactly one increment, identified by the
+        content hash of `requirements.md` (T-620): none yet -> `inc-0001`;
+        same hash -> continue; changed hash -> archive the previous spec and
+        start the next increment (refused while an escalation is open)."""
+        requirements_hash = _sha256_text(self.folder.read_text(self.folder.requirements_md) or "")
+        current = read_increment(self.folder)
+        if current is None:
+            record = IncrementRecord(
+                id=next_increment_id(self.folder),
+                requirements_sha256=requirements_hash,
+                started_at=self.clock.now(),
+            )
+            write_increment(self.folder, record)
+            self.on_notice(f"starting increment {record.id}")
+            return record
+        if current.requirements_sha256 == requirements_hash:
+            return current
+        return self._start_new_increment(current, requirements_hash)
+
+    def _start_new_increment(self, old: IncrementRecord, new_hash: str) -> IncrementRecord:
+        pending = open_escalations(self.folder)
+        if pending:
+            listing = "; ".join(f"[{e.kind}] {e.ticket or 'run'}" for e in pending)
+            raise EscalationRequired(
+                "requirements.md changed, but open escalation(s) must be resolved before a new "
+                f"increment can start: {listing} (use `harness resolve`)"
+            )
+        archive = self.folder.spec_history_increment_dir(old.id)
+        spec, journal = self.folder.spec_dir, self.folder.journal_dir
+        for path in (
+            spec / "concept.md",
+            spec / "guidelines.md",
+            spec / "open-questions.md",
+            spec / "phasing.yaml",
+            spec / "project-state.md",
+            spec / "project-state.json",
+            spec / "requirements-normalised.md",
+            spec / "requirements-normalised.json",
+            spec / "checks.yaml",
+            self.folder.spec_tickets_dir,
+            self.folder.root / "tickets.zip",
+            self.folder.spec_lock_dir,
+            journal / "PROGRESS.md",
+            journal / "progress.json",
+            journal / "tickets",
+            journal / "epics",
+        ):
+            self._move_into(archive, path, path.relative_to(self.folder.root).as_posix())
+        archived = old.model_copy(update={"status": "archived"})
+        self.folder.write_json_atomic(archive / "increment.json", archived.model_dump(mode="json"))
+        new = IncrementRecord(
+            id=next_increment_id(self.folder),
+            requirements_sha256=new_hash,
+            started_at=self.clock.now(),
+        )
+        write_increment(self.folder, new)
+        record_decision(
+            self.folder,
+            DecisionRecord(
+                timestamp=self.clock.now(),
+                ticket=None,
+                conflict="requirements.md changed since the previous increment",
+                resolution=f"requirements changed: increment {new.id} started, {old.id} archived",
+                reasoning=(
+                    "a changed requirements document is a new increment (concept §1); the "
+                    f"previous spec is archived under spec/.history/{old.id}/ and the project "
+                    "folder (src/, tests/) is the next survey's input"
+                ),
+            ),
+        )
+        self.on_notice(f"starting increment {new.id}")
+        return new
 
     def _ensure_frozen(self) -> str:
         """Freeze the spec if nothing is frozen yet; if a frozen version
@@ -427,11 +519,15 @@ class Orchestrator:
         )
 
     def _move_aside(self, version: str, path: Path, name: str) -> None:
+        self._move_into(self.folder.spec_invalidated_dir / version, path, name)
+
+    def _move_into(self, directory: Path, path: Path, name: str) -> None:
+        """Move `path` to `directory/name` — never delete (concept §16)."""
         if not path.exists():
             return
-        invalidated_dir = self.folder.spec_invalidated_dir / version
-        invalidated_dir.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(path), str(invalidated_dir / name))
+        destination = directory / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(path), str(destination))
 
     def invalidate_from(self, stage: str) -> None:
         """Force a full regeneration from `stage` onward, for `harness run
@@ -460,6 +556,8 @@ class Orchestrator:
             self._move_aside(version, self.folder.journal_progress_json, "progress.json")
 
     def _should_stop_at_phase_boundary(self) -> bool:
+        if self.config.implementation.phasing == "single":
+            return False  # no phase boundary exists in single-phase mode (T-620)
         if self.config.gates.phase_boundary != "stop":
             return False
         phasing_text = self.folder.read_text(self.folder.spec_phasing_yaml, required=False)
@@ -518,6 +616,8 @@ class Orchestrator:
         outcome = latest_gate_outcome(self.folder, stage)
         if outcome is None or outcome.decision == "reject":
             return False
+        if outcome.increment is not None and outcome.increment != active_increment(self.folder):
+            return False  # approved for an earlier increment (T-620)
         return outcome.artifact_hash == _sha256_text_file(path)
 
     def _record_gate_outcome(
@@ -641,6 +741,7 @@ class Orchestrator:
             regeneration_feedback=feedback,
             prompt_version=self.config.prompts.version,
             template_dir=self.config.prompts.template_dir,
+            phasing_policy=self.config.implementation.phasing,
         )
         stage.run(self.folder, adapter, rendered_prompt="")
         self._record_stage_artifacts("concept", stage.outputs)

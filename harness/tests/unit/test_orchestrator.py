@@ -341,7 +341,9 @@ def test_phase_boundary_stop_halts_after_implementing_the_active_phase(tmp_path:
         "stop_after_active_phase: true\n```",
     )
     orchestrator, _folder, _text, coding_agent = setup_orchestrator(
-        tmp_path, concept_text=phased_concept
+        tmp_path,
+        concept_text=phased_concept,
+        config_text=CONFIG_YAML + "\nimplementation:\n  phasing: concept_decides\n",
     )
 
     result = orchestrator.run()

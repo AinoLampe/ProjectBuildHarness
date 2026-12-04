@@ -108,6 +108,10 @@ class ImplementationConfig(_Strict):
     order: Literal["dependency_graph"] = "dependency_graph"
     review: ReviewPolicy = ReviewPolicy()
     retry_budget: int = 2
+    # `single` (default): everything in the requirements is in scope now and
+    # the concept may not defer scope. `concept_decides` keeps the v0
+    # phasing behaviour, dormant by default (T-620, concept §6.3).
+    phasing: Literal["single", "concept_decides"] = "single"
     on_exhaust: Literal["escalate_to_user"] = "escalate_to_user"
     # Bounds a single `claude -p` implementer/reviewer invocation (T-380) so
     # a wedged agent process cannot block an unattended run forever.

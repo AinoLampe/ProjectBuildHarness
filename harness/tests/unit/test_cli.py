@@ -371,6 +371,9 @@ def test_gate_with_unknown_stage_exits_nonzero(tmp_path: Path) -> None:
 def _seed_phased_project(tmp_path: Path) -> ProjectFolder:
     folder = seed_project(tmp_path)
     folder.write_text(
+        folder.harness_config_yaml, VALID_CONFIG + "\nimplementation:\n  phasing: concept_decides\n"
+    )
+    folder.write_text(
         folder.spec_phasing_yaml,
         "phases:\n"
         "  - id: phase-1\n    name: MVP\n    active: true\n"
@@ -455,3 +458,27 @@ def test_phase_with_no_phasing_declared_exits_nonzero(tmp_path: Path) -> None:
     seed_project(tmp_path)
     result = runner.invoke(app, ["phase", "--project", str(tmp_path), "--next"])
     assert result.exit_code == 1
+
+
+def test_phase_is_disabled_in_single_phase_mode(tmp_path: Path) -> None:
+    seed_project(tmp_path)  # default implementation.phasing: single
+    result = runner.invoke(app, ["phase", "--project", str(tmp_path), "--next"])
+    assert result.exit_code == 1
+    assert "phasing is disabled" in result.output
+
+
+def test_status_shows_the_active_and_archived_increments(tmp_path: Path) -> None:
+    folder = seed_project(tmp_path)
+    from harness.journal import IncrementRecord, write_increment
+
+    write_increment(
+        folder,
+        IncrementRecord(id="inc-0002", requirements_sha256="a" * 64, started_at=FIXED),
+    )
+    folder.spec_history_increment_dir("inc-0001").mkdir(parents=True)
+
+    result = runner.invoke(app, ["status", "--project", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "Increment: inc-0002 (requirements sha256 aaaaaaaaaaaa)" in result.output
+    assert "Archived increments: inc-0001" in result.output

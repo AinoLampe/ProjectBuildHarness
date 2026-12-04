@@ -325,7 +325,9 @@ def test_phase_stop_halts_after_implementing_the_active_phase(tmp_path: Path) ->
     # concept §6.3/§11: implement the active phase, *then* stop at the
     # boundary — implementation must not be skipped entirely.
     orchestrator, _folder, _text, coding_agent = build_orchestrator(
-        tmp_path, concept_text=PHASED_CONCEPT
+        tmp_path,
+        concept_text=PHASED_CONCEPT,
+        config_text=CONFIG_YAML + "\nimplementation:\n  phasing: concept_decides\n",
     )
 
     result = orchestrator.run()

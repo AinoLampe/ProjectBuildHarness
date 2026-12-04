@@ -4,9 +4,11 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel
 
+from harness.core.ids import format_increment_id
 from harness.folder import ProjectFolder
 
 
@@ -32,6 +34,7 @@ class RunLogEntry(BaseModel):
     wall_time_s: float
     artifact_hashes: dict[str, str] = {}
     event: str | None = None
+    increment: str | None = None
 
 
 class DecisionRecord(BaseModel):
@@ -43,6 +46,7 @@ class DecisionRecord(BaseModel):
     conflict: str
     resolution: str
     reasoning: str
+    increment: str | None = None
 
 
 class ProgressEntry(BaseModel):
@@ -58,6 +62,7 @@ class ProgressEntry(BaseModel):
     summary: str
     deviations: list[str] = []
     frozen_version: str | None = None
+    increment: str | None = None
 
 
 class ResumeState(BaseModel):
@@ -78,9 +83,54 @@ class GateOutcome(BaseModel):
     decision: str
     artifact_hash: str
     feedback: str | None = None
+    increment: str | None = None
+
+
+class IncrementRecord(BaseModel):
+    """The active increment (T-620): one immediate requirements document
+    applied to the project folder, identified by `inc-NNNN` plus the content
+    hash of `requirements.md`."""
+
+    id: str
+    requirements_sha256: str
+    started_at: datetime
+    status: Literal["active", "archived"] = "active"
+
+
+def read_increment(folder: ProjectFolder) -> IncrementRecord | None:
+    raw = folder.read_json(folder.spec_increment_json, required=False)
+    return IncrementRecord.model_validate(raw) if raw else None
+
+
+def write_increment(folder: ProjectFolder, record: IncrementRecord) -> None:
+    folder.write_json_atomic(folder.spec_increment_json, record.model_dump(mode="json"))
+
+
+def active_increment(folder: ProjectFolder) -> str | None:
+    """The id of the active increment, or `None` before one was created."""
+    record = read_increment(folder)
+    return record.id if record is not None and record.status == "active" else None
+
+
+def next_increment_id(folder: ProjectFolder) -> str:
+    """`inc-NNNN` with NNNN = 1 + the number of archived increments."""
+    history = folder.spec_history_dir
+    archived = sum(1 for p in history.iterdir() if p.is_dir()) if history.is_dir() else 0
+    return format_increment_id(archived + 1)
+
+
+def _stamped[T: (RunLogEntry, DecisionRecord, ProgressEntry, GateOutcome, EscalationRecord)](
+    folder: ProjectFolder, record: T
+) -> T:
+    """Tag `record` with the active increment unless the caller already
+    supplied one (T-620)."""
+    if record.increment is not None:
+        return record
+    return record.model_copy(update={"increment": active_increment(folder)})
 
 
 def append_run_log(folder: ProjectFolder, entry: RunLogEntry) -> None:
+    entry = _stamped(folder, entry)
     folder.append_text(folder.journal_run_log, entry.model_dump_json() + "\n")
 
 
@@ -143,6 +193,7 @@ def calls_by_template(entries: list[RunLogEntry]) -> dict[tuple[str, str], Templ
 
 
 def record_decision(folder: ProjectFolder, decision: DecisionRecord) -> None:
+    decision = _stamped(folder, decision)
     decisions = read_decisions(folder)
     decisions.append(decision)
     folder.write_json_atomic(
@@ -169,6 +220,7 @@ def read_decisions(folder: ProjectFolder) -> list[DecisionRecord]:
 
 
 def record_progress(folder: ProjectFolder, entry: ProgressEntry) -> None:
+    entry = _stamped(folder, entry)
     entries = read_progress(folder)
     entries.append(entry)
     folder.write_json_atomic(
@@ -194,6 +246,7 @@ def read_progress(folder: ProjectFolder) -> list[ProgressEntry]:
 
 
 def record_gate_outcome(folder: ProjectFolder, outcome: GateOutcome) -> None:
+    outcome = _stamped(folder, outcome)
     outcomes = read_gate_outcomes(folder)
     outcomes.append(outcome)
     folder.write_json_atomic(
@@ -239,9 +292,11 @@ class EscalationRecord(BaseModel):
     ticket: str | None
     context: str
     resolution: str | None = None
+    increment: str | None = None
 
 
 def record_escalation(folder: ProjectFolder, record: EscalationRecord) -> None:
+    record = _stamped(folder, record)
     records = read_escalations(folder)
     records.append(record)
     folder.write_json_atomic(
@@ -294,6 +349,15 @@ def resolve_escalation(
             resolution=answer,
         ),
     )
+
+
+def open_escalations(folder: ProjectFolder) -> list[EscalationRecord]:
+    """Escalations still awaiting a human: the latest record per ticket (or
+    the run-level one) when it carries no resolution."""
+    latest: dict[str | None, EscalationRecord] = {}
+    for record in read_escalations(folder):
+        latest[record.ticket] = record
+    return [r for r in latest.values() if r.resolution is None]
 
 
 def resume_state(

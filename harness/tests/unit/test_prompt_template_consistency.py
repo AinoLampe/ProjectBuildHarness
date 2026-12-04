@@ -13,7 +13,12 @@ from harness.prompts import DEFAULT_TEMPLATE_DIR, DEFAULT_TEMPLATE_VERSION, extr
 # change that adds/removes a variable.
 EXPECTED_VARIABLES: dict[str, set[str]] = {
     "brainstorm": {"requirements", "instructions", "qa_transcript", "project_state"},
-    "concept_write": {"requirements", "resolved_questions", "project_state"},
+    "concept_write": {
+        "requirements",
+        "resolved_questions",
+        "project_state",
+        "phasing_instruction",
+    },
     "concept_self_review": {"concept", "qa_transcript", "project_state"},
     "survey_summarise": {"inventory", "requirements"},
     "concept_revise": {"concept", "resolutions"},

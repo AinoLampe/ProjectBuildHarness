@@ -22,8 +22,9 @@ from harness.gates import GateResponse, apply_gate
 from harness.journal import (
     GateOutcome,
     latest_gate_outcome,
+    open_escalations,
     read_decisions,
-    read_escalations,
+    read_increment,
     read_progress,
     read_run_log,
     record_gate_outcome,
@@ -125,6 +126,7 @@ def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Cloc
         ask_user=_interactive_ask_user,
         budget_guard=budget_guard,
         on_warning=lambda message: typer.echo(message, err=True),
+        on_notice=typer.echo,
     )
 
 
@@ -188,20 +190,34 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     they're what's blocking the next `harness run` (T-530)."""
     folder = ProjectFolder(project)
     config = load_config(folder.harness_config_yaml)
-    escalations = read_escalations(folder)
-    open_escalations = [e for e in escalations if e.resolution is None]
+    pending_escalations = open_escalations(folder)
     progress = read_progress(folder)
     decisions = read_decisions(folder)
     run_log = read_run_log(folder)
 
-    if open_escalations:
-        typer.echo(f"Open escalations: {len(open_escalations)} (resolve these before re-running)")
-        for escalation in open_escalations:
+    if pending_escalations:
+        typer.echo(
+            f"Open escalations: {len(pending_escalations)} (resolve these before re-running)"
+        )
+        for escalation in pending_escalations:
             typer.echo(
                 f"  - [{escalation.kind}] {escalation.ticket or 'run'}: {escalation.context}"
             )
         typer.echo()
 
+    increment = read_increment(folder)
+    if increment is None:
+        typer.echo("Increment: (none started yet)")
+    else:
+        typer.echo(
+            f"Increment: {increment.id} (requirements sha256 {increment.requirements_sha256[:12]})"
+        )
+    archived = (
+        sorted(p.name for p in folder.spec_history_dir.iterdir() if p.is_dir())
+        if folder.spec_history_dir.is_dir()
+        else []
+    )
+    typer.echo(f"Archived increments: {', '.join(archived) or '(none)'}")
     typer.echo(f"Project survey: {read_survey_mode(folder) or '(not run yet)'}")
     frozen_version = latest_version(folder)
     typer.echo(f"Frozen spec version: {frozen_version or '(none frozen yet)'}")
@@ -374,6 +390,9 @@ def phase_command(
         raise typer.Exit(code=1)
 
     folder = ProjectFolder(project)
+    if load_config(folder.harness_config_yaml).implementation.phasing == "single":
+        typer.echo("phasing is disabled (implementation.phasing: single)", err=True)
+        raise typer.Exit(code=1)
     phasing_text = folder.read_text(folder.spec_phasing_yaml, required=False)
     if not phasing_text:
         typer.echo("no phasing declared for this project (spec/phasing.yaml is empty)", err=True)
@@ -401,10 +420,10 @@ def phase_command(
             )
             raise typer.Exit(code=1)
 
-    open_escalations = [e for e in read_escalations(folder) if e.resolution is None]
-    if open_escalations:
+    blocking_escalations = open_escalations(folder)
+    if blocking_escalations:
         typer.echo("resolve open escalations before activating the next phase:", err=True)
-        for escalation in open_escalations:
+        for escalation in blocking_escalations:
             typer.echo(f"  - [{escalation.kind}] {escalation.ticket or 'run'}", err=True)
         raise typer.Exit(code=1)
 

@@ -76,6 +76,17 @@ class ProjectFolder:
         return self.spec_dir / ".lock"
 
     @property
+    def spec_increment_json(self) -> Path:
+        return self.spec_dir / "increment.json"
+
+    @property
+    def spec_history_dir(self) -> Path:
+        return self.spec_dir / ".history"
+
+    def spec_history_increment_dir(self, increment_id: str) -> Path:
+        return self.spec_history_dir / increment_id
+
+    @property
     def spec_invalidated_dir(self) -> Path:
         return self.spec_dir / ".invalidated"
 

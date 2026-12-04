@@ -37,6 +37,31 @@ _YAML_FENCE_RE = re.compile(r"```ya?ml\s*\n(.*?)```", re.DOTALL)
 _NO_PHASING_PHRASES = ("no phasing", "none needed", "phasing is not")
 
 
+_SINGLE_PHASING_INSTRUCTION = (
+    "Everything in the requirements is in scope for this increment. Declare **no** phasing: "
+    "the `## Phasing` section states that none is needed. Do not defer any requirement to a "
+    "later phase or version."
+)
+_CONCEPT_DECIDES_PHASING_INSTRUCTION = (
+    "Evaluate whether the requirements imply phasing (for example because they defer scope to "
+    "a later development stage, or because a smaller first version is the sensible deliverable). "
+    "If so, declare the phases and their scope in a fenced `phasing.yaml` block in the "
+    "`## Phasing` section; otherwise state that no phasing is needed."
+)
+_FOLD_PHASES_INSTRUCTION = (
+    "The concept declares phases, but this increment is single-phase: everything in the "
+    "requirements is built now. Fold every phase into one scope, remove the phasing block, and "
+    "state in `## Phasing` that no phasing is needed. Do not drop any requirement."
+)
+
+
+def _declares_phases(phasing_yaml: str) -> bool:
+    loaded: object = yaml.safe_load(phasing_yaml) or {}
+    if not isinstance(loaded, dict):
+        return False
+    return bool(cast("dict[str, object]", loaded).get("phases"))
+
+
 def parse_blocking_questions(open_questions_md: str) -> list[str]:
     """Bullet items under '## Decisions needed (blocking)' until the next
     '##' heading (or end of text)."""
@@ -161,6 +186,7 @@ class ConceptStage:
     prompt_version: str = DEFAULT_TEMPLATE_VERSION
     template_dir: Path | None = None
     regeneration_feedback: str | None = None
+    phasing_policy: str = "single"
 
     @property
     def inputs(self) -> list[Path]:
@@ -177,6 +203,11 @@ class ConceptStage:
             self.folder.spec_open_questions_md,
             self.folder.spec_phasing_yaml,
         ]
+
+    def _phasing_instruction(self) -> str:
+        if self.phasing_policy == "single":
+            return _SINGLE_PHASING_INSTRUCTION
+        return _CONCEPT_DECIDES_PHASING_INSTRUCTION
 
     def _render(self, name: str, variables: dict[str, str]) -> str:
         return render_prompt(name, self.prompt_version, variables, template_dir=self.template_dir)
@@ -223,6 +254,7 @@ class ConceptStage:
                 "requirements": requirements,
                 "resolved_questions": "\n\n".join(resolved) or "none",
                 "project_state": project_state,
+                "phasing_instruction": self._phasing_instruction(),
             },
         )
         if self.regeneration_feedback is not None:
@@ -279,6 +311,23 @@ class ConceptStage:
             raise StageError(f"concept is not ready: missing {missing}")
 
         phasing_yaml = extract_phasing_yaml(concept_text)
+        if self.phasing_policy == "single" and _declares_phases(phasing_yaml):
+            # one bounded re-ask folding the phases away (T-620)
+            concept_text = adapter.generate(
+                self._render(
+                    "concept_revise",
+                    {"concept": concept_text, "resolutions": _FOLD_PHASES_INSTRUCTION},
+                ),
+                {"concept.md": concept_text},
+                template_name="concept_revise",
+                template_version=self.prompt_version,
+            ).text
+            phasing_yaml = extract_phasing_yaml(concept_text)
+            if _declares_phases(phasing_yaml):
+                raise StageError(
+                    "the concept still declares phases although implementation.phasing is "
+                    "'single' — everything in the requirements is in scope now (concept §6.3)"
+                )
 
         guard.write_text(folder.spec_concept_md, concept_text)
         guard.write_text(folder.spec_phasing_yaml, phasing_yaml)

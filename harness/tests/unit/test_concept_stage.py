@@ -77,7 +77,10 @@ def test_concept_stage_emits_exactly_its_declared_outputs(tmp_path: Path) -> Non
         ]
     )
     stage = ConceptStage(
-        folder=folder, max_rounds=3, ask_user=lambda _q: pytest.fail("should not be asked")
+        phasing_policy="concept_decides",
+        folder=folder,
+        max_rounds=3,
+        ask_user=lambda _q: pytest.fail("should not be asked"),
     )
 
     result = stage.run(folder, adapter, rendered_prompt="")
@@ -113,6 +116,7 @@ def test_concept_stage_round_cap_exhaustion_records_documented_assumptions(tmp_p
     )
     asked: list[str] = []
     stage = ConceptStage(
+        phasing_policy="concept_decides",
         folder=folder,
         max_rounds=2,
         ask_user=lambda q: (asked.append(q), "an answer")[1],
@@ -139,7 +143,10 @@ def test_concept_stage_self_review_can_re_enter_the_loop(tmp_path: Path) -> None
     )
     asked: list[str] = []
     stage = ConceptStage(
-        folder=folder, max_rounds=3, ask_user=lambda q: (asked.append(q), "resolved")[1]
+        phasing_policy="concept_decides",
+        folder=folder,
+        max_rounds=3,
+        ask_user=lambda q: (asked.append(q), "resolved")[1],
     )
 
     stage.run(folder, adapter, rendered_prompt="")
@@ -160,7 +167,9 @@ def test_concept_not_ready_raises_stage_error(tmp_path: Path) -> None:
             gen(NO_BLOCKING_QUESTIONS),  # self-review
         ]
     )
-    stage = ConceptStage(folder=folder, max_rounds=3, ask_user=lambda _q: "n/a")
+    stage = ConceptStage(
+        phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=lambda _q: "n/a"
+    )
 
     with pytest.raises(StageError):
         stage.run(folder, adapter, rendered_prompt="")
@@ -178,7 +187,9 @@ def test_concept_stage_input_is_only_requirements_and_instructions(tmp_path: Pat
             gen(NO_BLOCKING_QUESTIONS),
         ]
     )
-    stage = ConceptStage(folder=folder, max_rounds=3, ask_user=lambda _q: "n/a")
+    stage = ConceptStage(
+        phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=lambda _q: "n/a"
+    )
     stage.run(folder, adapter, rendered_prompt="")
 
     for _prompt, files in adapter.calls:
@@ -201,7 +212,9 @@ def test_concept_stage_with_no_phasing_needed(tmp_path: Path) -> None:
             gen(NO_BLOCKING_QUESTIONS),
         ]
     )
-    stage = ConceptStage(folder=folder, max_rounds=3, ask_user=lambda _q: "n/a")
+    stage = ConceptStage(
+        phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=lambda _q: "n/a"
+    )
     stage.run(folder, adapter, rendered_prompt="")
 
     phasing = folder.spec_phasing_yaml.read_text(encoding="utf-8")
@@ -212,7 +225,9 @@ def test_writing_an_undeclared_output_is_rejected_by_the_guard(tmp_path: Path) -
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.requirements_md, "build a thing")
     folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
-    stage = ConceptStage(folder=folder, max_rounds=3, ask_user=lambda _q: "n/a")
+    stage = ConceptStage(
+        phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=lambda _q: "n/a"
+    )
     from harness.stages.base import declared_io_for
 
     guard = declared_io_for(stage, folder)

@@ -148,5 +148,12 @@
       "Greenfield detection also ignores .git and tickets.zip (harness-owned/VCS metadata) \u2014 a freshly git-init'ed folder is still empty.",
       "freeze_spec reads project-state.md optionally (old projects); TicketsStage requires the frozen copy, so a freeze without a survey fails loudly there."
     ]
+  },
+  {
+    "ticket": "T-620",
+    "summary": "Increment model: IncrementRecord + spec/increment.json, id inc-NNNN, sha256(requirements.md); Orchestrator._ensure_increment/_start_new_increment (archive list moved into spec/.history/<id>/ never deleted, refusal with open escalations, exit 5 path, decision journaled); every record (run.log, decisions, progress, gates, escalations) stamped with the active increment, old journals still load; gate approvals from an earlier increment no longer count; implementation.phasing single|concept_decides (single default) with {{phasing_instruction}} and one bounded fold re-ask then StageError; harness phase refuses in single mode; status shows increment + archived list.",
+    "deviations": [
+      "Added journal.open_escalations() (latest record per ticket) and switched 'harness status' / phase to it: the old 'resolution is None' filter kept listing resolved escalations as open because resolving appends a new record."
+    ]
   }
 ]
