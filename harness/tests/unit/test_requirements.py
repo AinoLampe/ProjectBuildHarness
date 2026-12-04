@@ -539,7 +539,7 @@ def two_requirement_orchestrator(tmp_path: Path, plans: list[list[str]]):  # noq
     config = CONFIG_YAML  # passthrough: R-001 and R-002, both `must`
     orchestrator, folder, text, _coding = setup_orchestrator(tmp_path, config_text=config)
     folder.write_text(folder.requirements_md, TWO_BULLETS)
-    text.keep_pending(5)  # drop the default Stage 2 script (after the consolidation call)
+    text.keep_pending(6)  # drop the default Stage 2 script (after the consolidation call)
     for ids in plans:
         text.queue(plan_result(epic_json(requirement_ids=ids)))
     text.queue(tickets_result(ticket_json("010", "thing")))

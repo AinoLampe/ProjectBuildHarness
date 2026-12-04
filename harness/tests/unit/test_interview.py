@@ -31,6 +31,7 @@ from harness.journal import read_decisions
 from harness.orchestrator import OrchestratorResult
 from harness.stages.concept import ConceptStage
 from tests.fakes.fake_interview import (
+    ALL_READY_JSON,
     NO_BLOCKING_JSON,
     questions_json,
     scripted_answers,
@@ -78,6 +79,7 @@ def test_interview_items_are_tracked_and_the_writer_sees_questions_with_answers(
             gen(NO_BLOCKING_JSON),  # brainstorm round 3: everything answered
             gen(READY_CONCEPT_WITH_PHASING),  # concept write
             gen(NO_BLOCKING_JSON),  # self-review
+            gen(ALL_READY_JSON),  # readiness
         ]
     )
     asked: list[InterviewRound] = []
@@ -115,7 +117,12 @@ def test_interview_items_are_tracked_and_the_writer_sees_questions_with_answers(
 def test_open_questions_md_is_rendered_from_the_validated_structure(tmp_path: Path) -> None:
     folder = seeded_folder(tmp_path)
     adapter = FakeTextAdapter(
-        script=[gen(ROUND_TWO), gen(READY_CONCEPT_WITH_PHASING), gen(NO_BLOCKING_JSON)]
+        script=[
+            gen(ROUND_TWO),
+            gen(READY_CONCEPT_WITH_PHASING),
+            gen(NO_BLOCKING_JSON),
+            gen(ALL_READY_JSON),
+        ]
     )
 
     make_stage(folder, scripted_answers()).run(folder, adapter, "")
@@ -162,6 +169,7 @@ def test_draft_concept_is_interviewed_and_revised_not_rewritten(tmp_path: Path) 
             gen(NO_BLOCKING_JSON),  # brainstorm round 2
             gen(revised),  # concept_revise: folds the answers into the draft
             gen(NO_BLOCKING_JSON),  # self-review
+            gen(ALL_READY_JSON),  # readiness
         ]
     )
     ask = scripted_answers(
@@ -181,6 +189,7 @@ def test_draft_concept_is_interviewed_and_revised_not_rewritten(tmp_path: Path) 
         "brainstorm",
         "concept_revise",
         "concept_self_review",
+        "concept_readiness",
     ]  # no concept_write
     assert "# My draft concept" in adapter.calls[0][0]  # the draft is in the brainstorm prompt
     revise_prompt = adapter.calls[2][0]
@@ -195,11 +204,17 @@ def test_draft_without_any_resolution_goes_straight_to_self_review(tmp_path: Pat
     folder = seeded_folder(tmp_path)
     draft = folder.root / "draft.md"
     folder.write_text(draft, READY_CONCEPT_WITH_PHASING)
-    adapter = FakeTextAdapter(script=[gen(NO_BLOCKING_JSON), gen(NO_BLOCKING_JSON)])
+    adapter = FakeTextAdapter(
+        script=[gen(NO_BLOCKING_JSON), gen(NO_BLOCKING_JSON), gen(ALL_READY_JSON)]
+    )
 
     make_stage(folder, scripted_answers(), concept_draft=draft).run(folder, adapter, "")
 
-    assert [t for t, _ in adapter.templates] == ["brainstorm", "concept_self_review"]
+    assert [t for t, _ in adapter.templates] == [
+        "brainstorm",
+        "concept_self_review",
+        "concept_readiness",
+    ]
     assert folder.spec_concept_md.read_text(encoding="utf-8") == READY_CONCEPT_WITH_PHASING
 
 

@@ -21,7 +21,7 @@ from harness.orchestrator import Orchestrator
 from harness.sandbox import CommandResult, Sandbox
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
 from tests.fakes.fake_inspector import FakeInspector, inspect_result
-from tests.fakes.fake_interview import NO_BLOCKING_JSON, auto_answers
+from tests.fakes.fake_interview import ALL_READY_JSON, NO_BLOCKING_JSON, auto_answers
 from tests.fakes.fake_reviewer import review_result
 from tests.fakes.fake_text import FakeTextAdapter
 from tests.fakes.fake_tickets import single_epic_script
@@ -124,6 +124,7 @@ def setup_orchestrator(
             GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),  # brainstorm
             GenerationResult(text=concept_text, usage=TokenUsage(10, 10)),  # concept write
             GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),  # self-review
+            GenerationResult(text=ALL_READY_JSON, usage=TokenUsage(10, 10)),  # readiness
             GenerationResult(text=GUIDELINES_TEXT, usage=TokenUsage(10, 10)),  # guidelines
             GenerationResult(
                 text=CONSOLIDATION_NO_CONFLICT, usage=TokenUsage(10, 10)
@@ -284,6 +285,7 @@ def test_interactive_gate_rejection_halts_the_pipeline(tmp_path: Path) -> None:
         GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),
         GenerationResult(text=READY_CONCEPT, usage=TokenUsage(10, 10)),
         GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),
+        GenerationResult(text=ALL_READY_JSON, usage=TokenUsage(10, 10)),
     ]
     orchestrator, folder, _text, _coding = setup_orchestrator(
         tmp_path, config_text=interactive_config
@@ -342,6 +344,7 @@ def test_rejection_regenerates_once_with_feedback_then_a_second_rejection_halts(
         GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),
         GenerationResult(text=READY_CONCEPT, usage=TokenUsage(10, 10)),
         GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),
+        GenerationResult(text=ALL_READY_JSON, usage=TokenUsage(10, 10)),
     ]
     orchestrator, _folder, _text, _coding = setup_orchestrator(
         tmp_path, config_text=interactive_config
@@ -359,9 +362,9 @@ def test_rejection_regenerates_once_with_feedback_then_a_second_rejection_halts(
         orchestrator.run()
 
     # regenerated once: both scripted concept rounds were consumed
-    assert len(concept_adapter.calls) == 6
+    assert len(concept_adapter.calls) == 8
     # the second attempt's prompt carried the first rejection's feedback
-    second_attempt_prompts = [prompt for prompt, _files in concept_adapter.calls[3:]]
+    second_attempt_prompts = [prompt for prompt, _files in concept_adapter.calls[4:]]
     assert any("attempt feedback: reject" in p for p in second_attempt_prompts)
 
 
@@ -483,11 +486,12 @@ def test_run_log_has_one_entry_per_text_adapter_call_with_template_identity(
     call_entries = [
         e for e in read_run_log(folder) if e.event is None and e.provider_or_agent == "anthropic"
     ]
-    assert len(call_entries) == len(text_adapter.calls) == 7
+    assert len(call_entries) == len(text_adapter.calls) == 8
     assert [e.prompt_template for e in call_entries] == [
         "brainstorm",
         "concept_write",
         "concept_self_review",
+        "concept_readiness",
         "guidelines",
         "guidelines_consolidation",
         "epic_plan",

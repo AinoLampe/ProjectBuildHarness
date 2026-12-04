@@ -23,7 +23,7 @@ from harness.journal import (
     resolve_escalation,
 )
 from harness.stages.concept import ConceptStage
-from tests.fakes.fake_interview import auto_answers
+from tests.fakes.fake_interview import ALL_READY_JSON, auto_answers
 from tests.fakes.fake_text import FakeTextAdapter
 from tests.fakes.fake_tickets import single_epic_script
 from tests.unit.test_concept_stage import (
@@ -98,6 +98,7 @@ def test_changed_requirements_archive_the_old_spec_and_start_inc_0002(tmp_path: 
             gen(NO_BLOCKING),
             gen(READY_CONCEPT),
             gen(NO_BLOCKING),
+            gen(ALL_READY_JSON),
             gen(GUIDELINES_TEXT),
             gen(CONSOLIDATION_NO_CONFLICT),
             *single_epic_script(),
@@ -215,7 +216,9 @@ def _concept_stage(
 
 def test_single_policy_instruction_is_rendered_into_the_concept_prompt(tmp_path: Path) -> None:
     stage, adapter, folder = _concept_stage(
-        tmp_path, "single", [NO_BLOCKING_QUESTIONS, READY_CONCEPT, NO_BLOCKING_QUESTIONS]
+        tmp_path,
+        "single",
+        [NO_BLOCKING_QUESTIONS, READY_CONCEPT, NO_BLOCKING_QUESTIONS, ALL_READY_JSON],
     )
     stage.run(folder, adapter, "")
     write_prompt = adapter.calls[1][0]
@@ -231,12 +234,18 @@ def test_single_policy_re_asks_exactly_once_when_the_concept_declares_phases(
     stage, adapter, folder = _concept_stage(
         tmp_path,
         "single",
-        [NO_BLOCKING_QUESTIONS, READY_CONCEPT_WITH_PHASING, NO_BLOCKING_QUESTIONS, READY_CONCEPT],
+        [
+            NO_BLOCKING_QUESTIONS,
+            READY_CONCEPT_WITH_PHASING,
+            NO_BLOCKING_QUESTIONS,
+            ALL_READY_JSON,
+            READY_CONCEPT,
+        ],
     )
     stage.run(folder, adapter, "")
     assert adapter.templates[-1][0] == "concept_revise"
     assert "single-phase" in adapter.calls[-1][0]
-    assert len(adapter.calls) == 4
+    assert len(adapter.calls) == 5
     assert "phases: []" in (folder.read_text(folder.spec_phasing_yaml) or "")
 
 
@@ -250,6 +259,7 @@ def test_single_policy_raises_when_the_concept_is_still_phased_after_the_re_ask(
             NO_BLOCKING_QUESTIONS,
             READY_CONCEPT_WITH_PHASING,
             NO_BLOCKING_QUESTIONS,
+            ALL_READY_JSON,
             READY_CONCEPT_WITH_PHASING,
         ],
     )
@@ -261,7 +271,7 @@ def test_concept_decides_keeps_the_v0_phasing_behaviour(tmp_path: Path) -> None:
     stage, adapter, folder = _concept_stage(
         tmp_path,
         "concept_decides",
-        [NO_BLOCKING_QUESTIONS, READY_CONCEPT_WITH_PHASING, NO_BLOCKING_QUESTIONS],
+        [NO_BLOCKING_QUESTIONS, READY_CONCEPT_WITH_PHASING, NO_BLOCKING_QUESTIONS, ALL_READY_JSON],
     )
     stage.run(folder, adapter, "")
     assert "phase-1" in (folder.read_text(folder.spec_phasing_yaml) or "")

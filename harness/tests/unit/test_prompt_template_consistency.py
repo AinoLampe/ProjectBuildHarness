@@ -28,6 +28,7 @@ EXPECTED_VARIABLES: dict[str, set[str]] = {
         "phasing_instruction",
     },
     "concept_self_review": {"concept", "qa_transcript", "project_state"},
+    "concept_readiness": {"concept", "phasing_instruction"},
     "survey_summarise": {"inventory", "requirements"},
     "concept_revise": {"concept", "resolutions", "draft_note"},
     "guidelines": {"concept", "project_state"},

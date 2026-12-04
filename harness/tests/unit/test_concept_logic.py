@@ -13,7 +13,6 @@ from harness.contracts import (
 from harness.core.errors import StageError
 from harness.stages.concept import (
     extract_phasing_yaml,
-    missing_readiness_items,
     run_bounded_resolution_loop,
 )
 from tests.fakes.fake_interview import (
@@ -65,17 +64,6 @@ phases:
 stop_after_active_phase: true
 ```
 """
-
-
-def test_missing_readiness_items_empty_for_a_complete_concept() -> None:
-    assert missing_readiness_items(READY_CONCEPT) == []
-
-
-def test_missing_readiness_items_flags_absent_sections() -> None:
-    incomplete = "# Concept\n\nJust some prose, no structure."
-    missing = missing_readiness_items(incomplete)
-    assert "component breakdown and responsibilities" in missing
-    assert "technology stack" in missing
 
 
 def test_extract_phasing_yaml_parses_the_fenced_block() -> None:

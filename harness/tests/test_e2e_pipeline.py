@@ -22,7 +22,7 @@ from harness.journal import read_decisions, read_progress
 from harness.orchestrator import Orchestrator
 from harness.sandbox import CommandResult, Sandbox
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
-from tests.fakes.fake_interview import NO_BLOCKING_JSON, auto_answers
+from tests.fakes.fake_interview import ALL_READY_JSON, NO_BLOCKING_JSON, auto_answers
 from tests.fakes.fake_reviewer import review_result
 from tests.fakes.fake_text import FakeTextAdapter
 from tests.fakes.fake_tickets import single_epic_script
@@ -121,6 +121,7 @@ def text_script(concept_text: str = READY_CONCEPT) -> list[GenerationResult | Ex
         GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),  # brainstorm
         GenerationResult(text=concept_text, usage=TokenUsage(10, 10)),  # concept write
         GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),  # self-review
+        GenerationResult(text=ALL_READY_JSON, usage=TokenUsage(10, 10)),  # readiness
         GenerationResult(text=GUIDELINES_TEXT, usage=TokenUsage(10, 10)),  # guidelines
         GenerationResult(text=CONSOLIDATION_NO_CONFLICT, usage=TokenUsage(10, 10)),
         *single_epic_script(),  # epic plan + one epic's tickets
@@ -276,7 +277,7 @@ def test_gate_rejection_halts_the_pipeline(tmp_path: Path) -> None:
     # so the concept-stage's three calls (brainstorm/write/self-review) are
     # scripted twice.
     interactive_config = CONFIG_YAML.replace("concept: auto_approve", "concept: interactive")
-    concept_round = text_script()[:3]
+    concept_round = text_script()[:4]
     orchestrator, folder, _text, _coding = build_orchestrator(
         tmp_path,
         config_text=interactive_config,

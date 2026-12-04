@@ -6,10 +6,15 @@ import pytest
 
 from harness.adapters.text import GenerationResult, TokenUsage
 from harness.contracts import InterviewRound
-from harness.core.errors import FolderError, StageError
+from harness.core.errors import FolderError
 from harness.folder import ProjectFolder
 from harness.stages.concept import ConceptStage
-from tests.fakes.fake_interview import auto_answers, questions_json, recording_answers
+from tests.fakes.fake_interview import (
+    ALL_READY_JSON,
+    auto_answers,
+    questions_json,
+    recording_answers,
+)
 from tests.fakes.fake_text import FakeTextAdapter
 
 NO_BLOCKING_QUESTIONS = questions_json(
@@ -49,8 +54,6 @@ stop_after_active_phase: true
 ```
 """
 
-NOT_READY_CONCEPT = "# Concept\n\nJust prose, no structure at all.\n"
-
 
 def gen(text: str) -> GenerationResult:
     return GenerationResult(text=text, usage=TokenUsage(10, 20))
@@ -65,6 +68,7 @@ def test_concept_stage_emits_exactly_its_declared_outputs(tmp_path: Path) -> Non
             gen(NO_BLOCKING_QUESTIONS),  # brainstorm
             gen(READY_CONCEPT_WITH_PHASING),  # concept write
             gen(NO_BLOCKING_QUESTIONS),  # self-review
+            gen(ALL_READY_JSON),  # readiness
         ]
     )
     stage = ConceptStage(
@@ -103,6 +107,7 @@ def test_concept_stage_round_cap_exhaustion_records_documented_assumptions(tmp_p
             gen(WITH_BLOCKING_QUESTIONS),  # brainstorm round 2 (cap=2 -> exhausted here)
             gen(READY_CONCEPT_WITH_PHASING),  # concept write
             gen(NO_BLOCKING_QUESTIONS),  # self-review
+            gen(ALL_READY_JSON),  # readiness
         ]
     )
     asked: list[InterviewRound] = []
@@ -130,6 +135,7 @@ def test_concept_stage_self_review_can_re_enter_the_loop(tmp_path: Path) -> None
             gen(WITH_BLOCKING_QUESTIONS),  # self-review round 1: new blocking question
             gen(NO_BLOCKING_QUESTIONS),  # self-review round 2: resolved
             gen(READY_CONCEPT_WITH_PHASING + "\n## Revised\nIncorporated feedback."),  # revision
+            gen(ALL_READY_JSON),  # readiness
         ]
     )
     asked: list[InterviewRound] = []
@@ -147,25 +153,6 @@ def test_concept_stage_self_review_can_re_enter_the_loop(tmp_path: Path) -> None
     assert "Incorporated feedback" in concept_text
 
 
-def test_concept_not_ready_raises_stage_error(tmp_path: Path) -> None:
-    folder = ProjectFolder(tmp_path)
-    folder.write_text(folder.requirements_md, "build a thing")
-    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
-    adapter = FakeTextAdapter(
-        script=[
-            gen(NO_BLOCKING_QUESTIONS),  # brainstorm
-            gen(NOT_READY_CONCEPT),  # concept write — fails the readiness checklist
-            gen(NO_BLOCKING_QUESTIONS),  # self-review
-        ]
-    )
-    stage = ConceptStage(
-        phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=auto_answers
-    )
-
-    with pytest.raises(StageError):
-        stage.run(folder, adapter, rendered_prompt="")
-
-
 def test_concept_stage_input_is_only_requirements_and_instructions(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.requirements_md, "build a thing")
@@ -176,6 +163,7 @@ def test_concept_stage_input_is_only_requirements_and_instructions(tmp_path: Pat
             gen(NO_BLOCKING_QUESTIONS),
             gen(READY_CONCEPT_WITH_PHASING),
             gen(NO_BLOCKING_QUESTIONS),
+            gen(ALL_READY_JSON),
         ]
     )
     stage = ConceptStage(
@@ -201,6 +189,7 @@ def test_concept_stage_with_no_phasing_needed(tmp_path: Path) -> None:
             gen(NO_BLOCKING_QUESTIONS),
             gen(no_phasing_concept),
             gen(NO_BLOCKING_QUESTIONS),
+            gen(ALL_READY_JSON),
         ]
     )
     stage = ConceptStage(

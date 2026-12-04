@@ -34,6 +34,26 @@ WITH_BLOCKING_JSON = questions_json(
 )
 
 
+def readiness_json(**overrides: bool) -> str:
+    """A `ReadinessSelfCheck` JSON object (T-720): all items true unless overridden."""
+    items: dict[str, bool] = dict.fromkeys(
+        (
+            "component_breakdown",
+            "data_model",
+            "external_interfaces",
+            "technology_stack",
+            "data_control_flows",
+            "phasing_decision",
+        ),
+        True,
+    )
+    items.update(overrides)
+    return json.dumps({**items, "evidence": {"component_breakdown": "## Components"}})
+
+
+ALL_READY_JSON = readiness_json()
+
+
 def auto_answers(interview: InterviewRound) -> InterviewAnswers:
     """Answers every blocking item with `n/a` and accepts everything else."""
     items = [ItemDecision(id=i.id, decision="answer", text="n/a") for i in interview.blocking]

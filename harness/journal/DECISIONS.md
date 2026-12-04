@@ -192,3 +192,13 @@
 - **Conflict:** Existing orchestrator/e2e test configs would hit the new default interactive requirements gate and a model call
 - **Resolution:** Those test configs set requirements.mode: passthrough and gates.requirements: auto_approve; fake epics default to requirement_ids [R-001]
 - **Reasoning:** Keeps their intent unchanged; the model path and gate are covered in test_requirements.py
+
+## 2026-12-04 — T-720
+- **Conflict:** The ticket says readiness gaps join the self-review interview under a shared cap but does not say how the first round is produced
+- **Resolution:** run_bounded_resolution_loop gained first_round (questions supplied without a model call) and LoopResult.rounds_asked; the readiness loop gets max_rounds minus the self-review's asked rounds, and its later rounds regenerate through the normal self-review call
+- **Reasoning:** Keeps one loop implementation, makes the cap genuinely shared, and spends no model call on questions the harness already knows; with no round left the stage raises immediately naming the cap
+
+## 2026-12-04 — T-720
+- **Conflict:** Brainstorm rounds are not counted in the shared cap
+- **Resolution:** Only the self-review loop's asked rounds are subtracted, per the ticket's wording ('the self-review loop instance')
+- **Reasoning:** Brainstorm and self-review are separate loop instances each bounded by brainstorm.max_rounds; the readiness loop joins the second

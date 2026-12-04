@@ -911,3 +911,8 @@ Deviations: editor.py instead of click.edit (see DECISIONS)
 Stage 0a requirements normalisation: coverage logic, gated artifacts, freeze, consumers, epic coverage, per-requirement final acceptance, --from requirements, status
 
 No deviations.
+
+## T-720 — T-720
+Structured ReadinessSelfCheck (with evidence) wired into Stage 1a: gaps re-enter the bounded interview, at most two readiness calls; keyword table and missing_readiness_items removed
+
+No deviations.

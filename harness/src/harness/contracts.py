@@ -197,6 +197,8 @@ class ReadinessSelfCheck(BaseModel):
     technology_stack: bool
     data_control_flows: bool
     phasing_decision: bool
+    # item -> the concept excerpt or heading that satisfies it (T-720)
+    evidence: dict[str, str] = {}
 
     def missing_items(self) -> list[str]:
         labels = {
