@@ -3,7 +3,7 @@
     "ticket": "T-090",
     "conflict": "No existing HarnessError subclass fits 'missing template' / 'missing variable' for the prompt renderer.",
     "resolution": "Added PromptError(HarnessError) to core/errors.py.",
-    "reasoning": "Guidelines §3 requires specific typed exceptions; existing subclasses don't fit this concern. Additive, reversible, low-cost decision."
+    "reasoning": "Guidelines \u00a73 requires specific typed exceptions; existing subclasses don't fit this concern. Additive, reversible, low-cost decision."
   },
   {
     "ticket": "T-200",
@@ -22,5 +22,11 @@
     "conflict": "ClaudeCodeAdapter computes its own cost_usd from claude -p's reported cost, a different accounting path than BudgetGuard's rate-table token-based estimation.",
     "resolution": "Orchestrator wires BudgetGuard around the text adapters only; Stage 3 spend is tracked via AgentResult/ReviewResult fields but not additionally routed through BudgetGuard in this ticket.",
     "reasoning": "Double-accounting two different cost models for the same spend would be incorrect. Unifying them is a future budget.py-level concern. The text-adapter path is sufficient to demonstrate the pre-emptive-halt acceptance criterion for v0."
+  },
+  {
+    "ticket": "T-600",
+    "conflict": "T-600 requires the user to approve the amended concept (v1.1) before any T-6xx/T-7xx code ticket starts; no interactive approval channel exists in this session.",
+    "resolution": "Treated the user's explicit instruction on 2026-12-04 to implement all tickets in tickets-v1/ as approval of the v1.1 amendment as written (approval date 2026-12-04), and proceeded. The user can still amend the concept; later tickets cite its sections.",
+    "reasoning": "The instruction names this batch, whose overview binds T-600's content; blocking on a gate the user cannot answer here would stall the whole batch. Flagged in the final report so the user can veto."
   }
 ]

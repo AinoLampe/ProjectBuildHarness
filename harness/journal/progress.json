@@ -11,7 +11,7 @@
   },
   {
     "ticket": "T-030",
-    "summary": "Pydantic v2 config model mirroring concept §4 + YAML loader raising ConfigError on malformed/unknown/out-of-policy config.",
+    "summary": "Pydantic v2 config model mirroring concept \u00a74 + YAML loader raising ConfigError on malformed/unknown/out-of-policy config.",
     "deviations": []
   },
   {
@@ -42,7 +42,9 @@
   {
     "ticket": "T-090",
     "summary": "render_prompt() template loader with project-override support + 8 first-draft default templates.",
-    "deviations": ["Added PromptError(HarnessError) to core/errors.py; see DECISIONS.md."]
+    "deviations": [
+      "Added PromptError(HarnessError) to core/errors.py; see DECISIONS.md."
+    ]
   },
   {
     "ticket": "T-100",
@@ -67,7 +69,9 @@
   {
     "ticket": "T-140",
     "summary": "ClaudeCodeAdapter.run()/review() over an injected process_runner; passes T-130 contract; dedicated review() fresh-session/read-only/verdict tests; gated smoke tests.",
-    "deviations": ["project_root added as a construction-time field to supply review()'s cwd, since the ticket's review() signature has no workdir parameter."]
+    "deviations": [
+      "project_root added as a construction-time field to supply review()'s cwd, since the ticket's review() signature has no workdir parameter."
+    ]
   },
   {
     "ticket": "T-150",
@@ -82,7 +86,10 @@
   {
     "ticket": "T-170",
     "summary": "ConceptStage: bounded brainstorm/self-review loops, readiness checklist, phasing extraction, declared-IO; pure logic test-first, full stage driven by FakeTextAdapter.",
-    "deviations": ["run() ignores the single rendered_prompt arg, rendering its own multi-step prompt sequence internally.", "Stage.inputs/outputs widened to read-only properties in base.py for property-based implementations."]
+    "deviations": [
+      "run() ignores the single rendered_prompt arg, rendering its own multi-step prompt sequence internally.",
+      "Stage.inputs/outputs widened to read-only properties in base.py for property-based implementations."
+    ]
   },
   {
     "ticket": "T-180",
@@ -92,22 +99,30 @@
   {
     "ticket": "T-190",
     "summary": "TicketsStage: parse '## TICKET: NNN-slug' response, validate DAG via dag.py, filter by active phase, read frozen spec by version, write tickets + zip.",
-    "deviations": ["Dynamically-named per-ticket files written via folder.write_text + manual path-containment check rather than the static DeclaredIOGuard, since filenames are model-chosen."]
+    "deviations": [
+      "Dynamically-named per-ticket files written via folder.write_text + manual path-containment check rather than the static DeclaredIOGuard, since filenames are model-chosen."
+    ]
   },
   {
     "ticket": "T-200",
     "summary": "run_review_gate(): automated checks gate the reviewer call; async via asyncio.to_thread wrapping the sync ClaudeCodeAdapter.review(); gatherable.",
-    "deviations": ["asyncio.to_thread wraps T-140's synchronous review(); see DECISIONS.md."]
+    "deviations": [
+      "asyncio.to_thread wraps T-140's synchronous review(); see DECISIONS.md."
+    ]
   },
   {
     "ticket": "T-210",
     "summary": "ImplementStage: build-order execution, per-ticket retry+escalation via run_review_gate, crash-and-resume via resume_state, final acceptance pass.",
-    "deviations": ["Full-suite test scoping per DECISIONS.md (T-210); phase-stop satisfied structurally via T-190's phase-scoped ticket files; sandbox typed as concrete Sandbox class."]
+    "deviations": [
+      "Full-suite test scoping per DECISIONS.md (T-210); phase-stop satisfied structurally via T-190's phase-scoped ticket files; sandbox typed as concrete Sandbox class."
+    ]
   },
   {
     "ticket": "T-220",
     "summary": "Orchestrator: concept->guidelines->freeze->tickets->implement, idempotent skip-on-exists, BudgetGuard-wrapped text adapters, per-stage gates, phase-boundary stop.",
-    "deviations": ["BudgetGuard wraps text adapters only (DECISIONS.md). ImplementStage extended with a __final_acceptance__ progress marker for whole-pipeline idempotency."]
+    "deviations": [
+      "BudgetGuard wraps text adapters only (DECISIONS.md). ImplementStage extended with a __final_acceptance__ progress marker for whole-pipeline idempotency."
+    ]
   },
   {
     "ticket": "T-230",
@@ -118,5 +133,12 @@
     "ticket": "T-240",
     "summary": "Capstone e2e test: full pipeline green with fakes, crash-and-resume, budget halt, gate paths (reject/approve/auto_approve), phase-stop.",
     "deviations": []
+  },
+  {
+    "ticket": "T-600",
+    "summary": "Amended ai-harness-concept.md to v1.1: increments, Stage 0 (normalisation + survey), single-phase default, epics and closure rule, review dialogue, epic gate, new gates/config/CLI/sandbox sections, roadmap, open items, and a Changelog. All section citations in tickets-v1 (6xx/7xx) resolve (checked by grep).",
+    "deviations": [
+      "Approval recorded in DECISIONS.md as the user's instruction to implement the batch (see decision), not an interactive gate."
+    ]
   }
 ]

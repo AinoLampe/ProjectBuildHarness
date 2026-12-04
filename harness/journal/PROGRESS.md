@@ -866,3 +866,8 @@ phase-stop path (a concept declaring `stop_after_active_phase: true` halts
 before any coding-agent call).
 
 No deviations.
+
+## T-600 — T-600
+Amended ai-harness-concept.md to v1.1: increments, Stage 0 (normalisation + survey), single-phase default, epics and closure rule, review dialogue, epic gate, new gates/config/CLI/sandbox sections, roadmap, open items, and a Changelog. All section citations in tickets-v1 (6xx/7xx) resolve (checked by grep).
+
+Deviations: Approval recorded in DECISIONS.md as the user's instruction to implement the batch (see decision), not an interactive gate.
