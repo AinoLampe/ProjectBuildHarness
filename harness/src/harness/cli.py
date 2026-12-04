@@ -178,12 +178,16 @@ def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Cloc
         container_image=config.sandbox.container_image,
         ephemeral=config.sandbox.ephemeral,
         default_timeout_s=config.sandbox.command_timeout_s,
+        agent_network=config.sandbox.agent_network,
     )
     coding_adapter = ClaudeCodeAdapter(
         project_root=folder.root,
         implement_model=config.models.implement.model,
         review_model=config.models.review.model,
         command_timeout_s=config.implementation.agent_timeout_s,
+        sandbox=sandbox,
+        agent_in_container=config.sandbox.agent_in_container,
+        agent_env_passthrough=list(config.sandbox.agent_env_passthrough),
     )
     budget_guard = BudgetGuard(
         max_usd_per_run=config.budget.max_usd_per_run,
@@ -197,6 +201,9 @@ def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Cloc
             implement_model=config.models.implement.model,
             review_model=survey_route.model,
             command_timeout_s=config.implementation.agent_timeout_s,
+            sandbox=sandbox,
+            agent_in_container=config.sandbox.agent_in_container,
+            agent_env_passthrough=list(config.sandbox.agent_env_passthrough),
         )
         if survey_route is not None
         else coding_adapter
@@ -320,6 +327,7 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
         else []
     )
     typer.echo(f"Archived increments: {', '.join(archived) or '(none)'}")
+    typer.echo(_sandbox_summary(config))
     typer.echo(f"Project survey: {read_survey_mode(folder) or '(not run yet)'}")
     frozen_version = latest_version(folder)
     typer.echo(f"Frozen spec version: {frozen_version or '(none frozen yet)'}")
@@ -364,6 +372,17 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     typer.echo(f"Decisions: {len(decisions)} entries")
     for decision in decisions:
         typer.echo(f"  - {decision.ticket or 'unscoped'}: {decision.resolution}")
+
+
+def _sandbox_summary(config: HarnessConfig) -> str:
+    """One status line: how tests and the coding agent are isolated (T-740)."""
+    sandbox = config.sandbox
+    tests = f"network {','.join(sandbox.network)}" if sandbox.network else "offline"
+    if sandbox.agent_in_container:
+        agent = f"in container ({','.join(sandbox.agent_network) or 'offline'})"
+    else:
+        agent = "on the host (deny-list only)"
+    return f"Sandbox: tests {tests}; agent {agent}"
 
 
 def _echo_checks(folder: ProjectFolder) -> None:

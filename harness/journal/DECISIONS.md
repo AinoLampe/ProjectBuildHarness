@@ -227,3 +227,18 @@
 - **Conflict:** models.requirements (T-680) named a route, but cli.build_orchestrator never built an adapter for it, so Stage 0a always called the concept model while budgeting the requirements route's model
 - **Resolution:** Orchestrator gained requirements_adapter (falls back to the concept adapter); cli.build_orchestrator builds it from models.requirements when set; _wrap_text_adapter now takes the whole ModelRoute so the model and its max_tokens stay together
 - **Reasoning:** Found while threading the real max_tokens: the ceiling and rate must come from the route the adapter was really built from; folded into T-710 because it is the same wiring
+
+## 2026-12-04 — T-740
+- **Conflict:** The ticket has the adapter call sandbox.run_agent, but the contract tests inject a process runner and must see the docker argv
+- **Resolution:** The adapter builds the docker argv with sandbox.build_docker_command(network=agent_network, env=passthrough) and executes it through its existing injected process_runner (same timeout and error path as the host mode); Sandbox.run_agent exists as specified for other callers and is unit-tested
+- **Reasoning:** One execution seam keeps host and container modes symmetric and testable without Docker
+
+## 2026-12-04 — T-740
+- **Conflict:** An in-container agent can only work at the mount path
+- **Resolution:** ClaudeCodeAdapter refuses (AdapterError) a run() workdir other than the sandbox root in container mode; inspect()/review() already use the project root
+- **Reasoning:** build_docker_command fixes -w at the mount path; mapping a sub-directory would need a new parameter the ticket does not ask for
+
+## 2026-12-04 — T-740
+- **Conflict:** The in-container smoke test needs Docker, the image with claude, and a key
+- **Resolution:** tests/contract/test_claude_code_in_container_smoke.py skips unless docker run <image> claude --version succeeds and ANTHROPIC_API_KEY is set; it was skipped in this environment (no Docker daemon)
+- **Reasoning:** Gated like the other real-adapter smoke tests (guidelines 4.2); real in-container execution is therefore unverified here

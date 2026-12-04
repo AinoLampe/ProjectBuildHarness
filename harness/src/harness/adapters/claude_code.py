@@ -9,12 +9,19 @@ distinguished only by their arguments:
 
 A fresh process is the strongest available context isolation: the reviewer
 cannot have seen the implementer's reasoning (concept §10.3 design note).
+
+By default `claude -p` runs on the host behind a best-effort deny-list. With
+`agent_in_container` (T-740, opt-in) the same argv runs inside the sandbox
+container — `docker run ... claude -p ...` with the agent network policy and
+the credential passed by name — so confinement is enforced by the container
+rather than by pattern matching. The container image must contain a `claude`
+binary (the `harness/devcontainer` image, concept §20 image item).
 """
 
 import json
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
@@ -33,12 +40,9 @@ _REVIEW_TOOLS = ("Read", "Glob", "Grep")
 # block the most common ways an agent could escape the project root or
 # damage the host. This is a documented residual risk, not a guarantee: a
 # determined or confused agent can still find Bash invocations these
-# patterns don't match. The concept's actual fix — running `claude` itself
-# inside the sandbox container — is deferred: the agent's own process needs
-# outbound network access to reach the Anthropic API, which conflicts with
-# the container's default `network: []` (built for isolating untrusted
-# *test* execution, not the agent's necessary API calls); resolving that
-# conflict is a follow-up (concept §20-adjacent).
+# patterns don't match. The real fix — running `claude` itself inside the
+# sandbox container — is the opt-in `agent_in_container` mode (T-740); the
+# deny-list stays in both modes as defence in depth.
 _DISALLOWED_BASH_PATTERNS = (
     "Bash(rm -rf /*)",
     "Bash(rm -rf /)",
@@ -153,8 +157,15 @@ class ClaudeCodeAdapter:
     review_model: str
     command_timeout_s: float = 1800.0
     process_runner: ProcessRunner | None = None
+    # In-container mode (T-740): the sandbox whose container runs the agent,
+    # which host environment variables reach it (by name), and the switch.
+    sandbox: Sandbox | None = None
+    agent_in_container: bool = False
+    agent_env_passthrough: list[str] = field(default_factory=lambda: ["ANTHROPIC_API_KEY"])
 
     def __post_init__(self) -> None:
+        if self.agent_in_container and self.sandbox is None:
+            raise AdapterError("agent_in_container needs the sandbox whose container runs claude")
         if self.process_runner is None:
             self.process_runner = _make_default_process_runner(self.command_timeout_s)
 
@@ -175,7 +186,7 @@ class ClaudeCodeAdapter:
             "--output-format",
             "json",
         ]
-        completed = self._invoke(command, workdir)
+        completed = self._invoke(command, workdir, sandbox)
         envelope = self._parse_json_or_raise(completed.stdout)
 
         return AgentResult(
@@ -232,8 +243,26 @@ class ClaudeCodeAdapter:
             return _unparseable_review(result.usage, result.cost_usd)
         return ReviewResult(findings=findings, usage=result.usage, cost_usd=result.cost_usd)
 
-    def _invoke(self, command: list[str], cwd: Path) -> "subprocess.CompletedProcess[str]":
+    def _container_command(self, command: list[str], cwd: Path, sandbox: Sandbox) -> list[str]:
+        """The `docker run ... claude -p ...` argv for in-container mode.
+        The agent works at the container's mount path, i.e. the project root;
+        its network is `agent_network` and its credentials travel by name."""
+        if cwd.resolve() != sandbox.root:
+            raise AdapterError(
+                f"the in-container agent runs at the project root ({sandbox.root}), not {cwd}"
+            )
+        return sandbox.build_docker_command(
+            command, network=sandbox.agent_network, env=self.agent_env_passthrough
+        )
+
+    def _invoke(
+        self, command: list[str], cwd: Path, sandbox: Sandbox | None = None
+    ) -> "subprocess.CompletedProcess[str]":
         assert self.process_runner is not None  # guaranteed by __post_init__
+        if self.agent_in_container:
+            box = sandbox or self.sandbox
+            assert box is not None  # guaranteed by __post_init__
+            command = self._container_command(command, cwd, box)
         try:
             return self.process_runner(command, cwd)
         except subprocess.TimeoutExpired as exc:

@@ -926,3 +926,8 @@ No deviations.
 Each text stage's configured max_tokens (default DEFAULT_MAX_TOKENS, now in adapters/text.py and re-exported) feeds the pre-call headroom check; placeholder constant deleted; requirements route gets its own adapter
 
 Deviations: also fixes the T-680 models.requirements adapter wiring (see DECISIONS)
+
+## T-740 — T-740
+Agent network policy (sandbox.agent_network), opt-in in-container claude -p (agent_in_container) with by-name credential passthrough, deny-list kept, status prints the sandbox mode
+
+Deviations: gated in-container smoke test not run: no Docker daemon in this environment

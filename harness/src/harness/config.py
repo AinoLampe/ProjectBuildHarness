@@ -182,6 +182,15 @@ class SandboxConfig(_Strict):
     # literal values above; the two fields below are the tunable knobs.
     ephemeral: bool = True
     command_timeout_s: float = 1800.0
+    # The coding agent's network policy (T-740): it must reach its API. Test
+    # commands keep `network` (offline by default). Best-effort until a proxy
+    # or DNS filter enforces the domain list (concept §20).
+    agent_network: list[str] = ["api.anthropic.com"]
+    # Run `claude -p` itself inside the container (opt-in until the image —
+    # which must contain a `claude` binary — is validated).
+    agent_in_container: bool = False
+    # Host environment variables handed to the in-container agent by name.
+    agent_env_passthrough: list[str] = ["ANTHROPIC_API_KEY"]
 
 
 class ModelRateConfig(_Strict):
