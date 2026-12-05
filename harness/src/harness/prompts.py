@@ -19,12 +19,20 @@ NAMED_TEMPLATES = (
     "concept_self_review",
     "guidelines",
     "guidelines_consolidation",
-    "tickets",
+    "epic_plan",
+    "epic_tickets",
     "implement_bootstrap",
     "review_gate",
     "final_acceptance",
-    "implement_retry",
+    "implement_round",
     "concept_revise",
+    "survey_summarise",
+    "review_proposals",
+    "epic_acceptance_test_write",
+    "epic_review",
+    "epic_close",
+    "requirements_normalise",
+    "concept_readiness",
 )
 
 _PLACEHOLDER = re.compile(r"\{\{(\w+)\}\}")

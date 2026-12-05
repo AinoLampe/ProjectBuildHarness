@@ -17,52 +17,51 @@ from typing import cast
 import yaml
 
 from harness.adapters.text import TextStageAdapter
+from harness.contracts import (
+    InterviewAnswers,
+    InterviewRound,
+    OpenQuestions,
+    QuestionItem,
+    ReadinessSelfCheck,
+    parse_structured,
+    render_open_questions_md,
+)
+from harness.core.clock import Clock, SystemClock
 from harness.core.errors import StageError
-from harness.folder import ProjectFolder
+from harness.folder import DeclaredIOGuard, ProjectFolder
+from harness.journal import DecisionRecord, record_decision
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.stages.base import StageResult, declared_io_for
+from harness.stages.requirements import parse_ambiguity_lines
 
-READINESS_CHECKLIST: dict[str, tuple[str, ...]] = {
-    "component breakdown and responsibilities": ("component",),
-    "data model / key entities": ("data model", "key entities"),
-    "external interfaces and integrations": ("external interface", "integration"),
-    "technology stack": ("technology stack", "tech stack"),
-    "major data and control flows": ("data flow", "control flow"),
-    "phasing decision": ("phasing", "phase"),
-}
-
-_BLOCKING_HEADING = "## decisions needed"
 _PHASING_SECTION_RE = re.compile(r"##\s*phasing(.*?)(?=\n##\s|\Z)", re.IGNORECASE | re.DOTALL)
 _YAML_FENCE_RE = re.compile(r"```ya?ml\s*\n(.*?)```", re.DOTALL)
 _NO_PHASING_PHRASES = ("no phasing", "none needed", "phasing is not")
 
 
-def parse_blocking_questions(open_questions_md: str) -> list[str]:
-    """Bullet items under '## Decisions needed (blocking)' until the next
-    '##' heading (or end of text)."""
-    items: list[str] = []
-    in_section = False
-    for raw_line in open_questions_md.splitlines():
-        stripped = raw_line.strip()
-        if stripped.lower().startswith(_BLOCKING_HEADING):
-            in_section = True
-            continue
-        if in_section and stripped.startswith("##"):
-            break
-        if in_section and stripped.startswith("-"):
-            items.append(stripped.lstrip("-").strip())
-    return items
+_SINGLE_PHASING_INSTRUCTION = (
+    "Everything in the requirements is in scope for this increment. Declare **no** phasing: "
+    "the `## Phasing` section states that none is needed. Do not defer any requirement to a "
+    "later phase or version."
+)
+_CONCEPT_DECIDES_PHASING_INSTRUCTION = (
+    "Evaluate whether the requirements imply phasing (for example because they defer scope to "
+    "a later development stage, or because a smaller first version is the sensible deliverable). "
+    "If so, declare the phases and their scope in a fenced `phasing.yaml` block in the "
+    "`## Phasing` section; otherwise state that no phasing is needed."
+)
+_FOLD_PHASES_INSTRUCTION = (
+    "The concept declares phases, but this increment is single-phase: everything in the "
+    "requirements is built now. Fold every phase into one scope, remove the phasing block, and "
+    "state in `## Phasing` that no phasing is needed. Do not drop any requirement."
+)
 
 
-def missing_readiness_items(concept_md: str) -> list[str]:
-    """Names of readiness-checklist items (concept §6.4) not evidenced in
-    `concept_md`. Empty means the concept is ready."""
-    lower = concept_md.lower()
-    return [
-        name
-        for name, needles in READINESS_CHECKLIST.items()
-        if not any(needle in lower for needle in needles)
-    ]
+def _declares_phases(phasing_yaml: str) -> bool:
+    loaded: object = yaml.safe_load(phasing_yaml) or {}
+    if not isinstance(loaded, dict):
+        return False
+    return bool(cast("dict[str, object]", loaded).get("phases"))
 
 
 def _validate_phasing_structure(value: object) -> None:
@@ -113,58 +112,202 @@ def extract_phasing_yaml(concept_md: str) -> str:
     )
 
 
+def _ignore_decision(_text: str) -> None:
+    return None
+
+
+@dataclass(frozen=True)
+class LoopResult:
+    """What a bounded interview produced: the last round's questions, one
+    resolution text per round (Q/A pairs, accepted suggestions, corrections,
+    plus a documented-assumptions entry on exhaustion), and the ids of
+    assumptions no longer in force (rejected or corrected)."""
+
+    questions: OpenQuestions
+    resolutions: list[str]
+    rejected_assumptions: frozenset[str]
+    # rounds in which the user was actually asked (the shared cap, T-720)
+    rounds_asked: int = 0
+
+
+def _need_answer(item: QuestionItem, decision: str | None) -> StageError:
+    return StageError(
+        f"no valid answer for blocking item {item.id} ({item.text!r}): got "
+        f"{decision or 'nothing'}; a blocking question needs an `answer` with text or `defer`"
+    )
+
+
+def _apply_answers(
+    questions: OpenQuestions,
+    answers: InterviewAnswers,
+    on_decision: Callable[[str], None],
+) -> tuple[list[str], list[QuestionItem], set[str], list[str]]:
+    """Route each item's decision. Returns `(resolution lines, assumptions
+    promoted to blocking questions for the next round, assumption ids no
+    longer in force, answer lines for the transcript)`."""
+    known = {i.id for i in (*questions.assumptions, *questions.blocking, *questions.suggestions)}
+    unknown = sorted({d.id for d in answers.items} - known)
+    if unknown:
+        raise StageError(f"answers address unknown interview item id(s): {unknown}")
+    by_id = {d.id: d for d in answers.items}
+    lines: list[str] = []
+    transcript: list[str] = []
+    promoted: list[QuestionItem] = []
+    out_of_force: set[str] = set()
+
+    for item in questions.blocking:
+        d = by_id.get(item.id)
+        if d is None or d.decision not in ("answer", "defer"):
+            raise _need_answer(item, d.decision if d else None)
+        if d.decision == "defer":
+            lines.append(f"Q: {item.text}\nA: (deferred to a later increment)")
+            transcript.append(f"- {item.id}: deferred to a later increment")
+            on_decision(f"question {item.id} deferred to a later increment: {item.text}")
+            continue
+        if not d.text.strip():
+            raise _need_answer(item, "an empty answer")
+        lines.append(f"Q: {item.text}\nA: {d.text}")
+        transcript.append(f"- {item.id}: {d.text}")
+
+    for item in questions.assumptions:
+        d = by_id.get(item.id)
+        decision = d.decision if d else "accept"
+        if decision == "reject":
+            out_of_force.add(item.id)
+            promoted.append(
+                QuestionItem(
+                    id=f"Q-{item.id}",
+                    severity=item.severity,
+                    text=(
+                        f'The assumption "{item.text}" ({item.id}) was rejected by the user — '
+                        "what should hold instead?"
+                    ),
+                )
+            )
+            lines.append(f"Assumption {item.id} rejected by the user: {item.text}")
+            transcript.append(
+                f"- {item.id}: REJECTED — it is now the blocking question Q-{item.id}"
+            )
+            on_decision(f"assumption {item.id} rejected: {item.text}")
+        elif decision == "answer" and d is not None and d.text.strip():
+            out_of_force.add(item.id)
+            lines.append(f"Assumption {item.id} corrected: {item.text} -> {d.text}")
+            transcript.append(f"- {item.id}: corrected to: {d.text}")
+        elif decision == "defer":
+            transcript.append(f"- {item.id}: deferred to a later increment")
+            on_decision(f"assumption {item.id} deferred to a later increment: {item.text}")
+        else:
+            transcript.append(f"- {item.id}: accepted")
+
+    for item in questions.suggestions:
+        d = by_id.get(item.id)
+        if d is None:
+            continue
+        if d.decision == "accept":
+            lines.append(f"Accepted suggestion {item.id}: {item.text}")
+            transcript.append(f"- {item.id}: accepted")
+            on_decision(f"suggestion {item.id} accepted: {item.text}")
+        elif d.decision == "reject":
+            transcript.append(f"- {item.id}: rejected")
+            on_decision(f"suggestion {item.id} rejected: {item.text}")
+        elif d.decision == "defer":
+            transcript.append(f"- {item.id}: deferred to a later increment")
+            on_decision(f"suggestion {item.id} deferred to a later increment: {item.text}")
+    return lines, promoted, out_of_force, transcript
+
+
 def run_bounded_resolution_loop(
     *,
-    generate_questions: Callable[[str], str],
-    ask_user: Callable[[str], str],
+    generate_questions: Callable[[str], OpenQuestions],
+    ask_user: Callable[[InterviewRound], InterviewAnswers],
     max_rounds: int,
-) -> tuple[str, list[str]]:
-    """Repeatedly generate structured questions and resolve blocking items
-    via `ask_user`, until none remain or `max_rounds` is exhausted — in which
-    case explicit assumptions are recorded instead, guaranteeing termination
-    (concept §6.1).
+    on_decision: Callable[[str], None] | None = None,
+    first_round: OpenQuestions | None = None,
+) -> LoopResult:
+    """Repeatedly generate structured questions and resolve the items via
+    `ask_user`, until no blocking item remains or `max_rounds` is exhausted
+    — in which case explicit assumptions are recorded instead, guaranteeing
+    termination (concept §6.1).
 
     `generate_questions` receives the accumulated transcript of prior
     rounds' questions and answers (empty string on the first round) so the
-    model actually incorporates the user's answers (T-350) rather than
-    regenerating the same questions every round. The user gets exactly
-    `max_rounds` answer opportunities before exhaustion — not `max_rounds -
-    1` and not zero when `max_rounds == 1` (both were bugs; see
-    DECISIONS.md T-350)."""
+    model actually incorporates the user's answers (T-350). The user gets
+    exactly `max_rounds` answer opportunities before exhaustion. An
+    assumption the user rejects becomes a blocking question of the next
+    round (T-630); the harness carries it even if the model does not.
+    `first_round` supplies the first round's questions without a model call
+    (readiness gaps, T-720)."""
+    decide: Callable[[str], None] = on_decision or _ignore_decision
     resolutions: list[str] = []
     transcript = ""
-    questions_text = ""
-    blocking: list[str] = []
+    questions = OpenQuestions()
+    blocking: list[QuestionItem] = []
+    promoted: list[QuestionItem] = []
+    rejected: set[str] = set()
+    asked = 0
 
     for round_number in range(1, max_rounds + 1):
-        questions_text = generate_questions(transcript)
-        blocking = parse_blocking_questions(questions_text)
+        questions = (
+            first_round
+            if round_number == 1 and first_round is not None
+            else generate_questions(transcript)
+        )
+        present = {
+            i.id for i in (*questions.assumptions, *questions.blocking, *questions.suggestions)
+        }
+        carried = [p for p in promoted if p.id not in present]
+        blocking = [*questions.blocking, *carried]
+        questions = questions.model_copy(update={"blocking": blocking})
+        promoted = []
         if not blocking:
-            return questions_text, resolutions
+            return LoopResult(questions, resolutions, frozenset(rejected), asked)
 
-        answer = ask_user(questions_text)
-        resolutions.append(answer)
+        asked += 1
+        answers = ask_user(InterviewRound(**questions.model_dump(), round=round_number))
+        lines, promoted, out_of_force, answer_lines = _apply_answers(questions, answers, decide)
+        rejected |= out_of_force
+        resolutions.append("\n".join(lines) or "(no further resolutions this round)")
         transcript += (
-            f"\n\n## Round {round_number}\nQuestions:\n{questions_text}\n\nAnswer:\n{answer}"
+            f"\n\n## Round {round_number}\nQuestions:\n{render_open_questions_md(questions)}"
+            "\n\nAnswers:\n" + "\n".join(answer_lines)
         )
 
-    assumptions = "\n".join(f"- {item}" for item in blocking)
+    unresolved = [*blocking, *promoted]
+    assumptions = "\n".join(f"- {item.text}" for item in unresolved)
     resolutions.append(f"Assumptions recorded after exhausting brainstorm rounds:\n{assumptions}")
-    return questions_text, resolutions
+    return LoopResult(questions, resolutions, frozenset(rejected), asked)
+
+
+_DRAFT_NOTE = (
+    "The concept below is a user-supplied draft, not something to rewrite from scratch: keep "
+    "its structure, wording and decisions, and fold the resolutions into it with the smallest "
+    "edits that make it consistent and complete."
+)
+_NO_DRAFT = "(none — there is no user-supplied draft concept)"
 
 
 @dataclass
 class ConceptStage:
     folder: ProjectFolder
     max_rounds: int
-    ask_user: Callable[[str], str]
+    ask_user: Callable[[InterviewRound], InterviewAnswers]
     prompt_version: str = DEFAULT_TEMPLATE_VERSION
     template_dir: Path | None = None
     regeneration_feedback: str | None = None
+    phasing_policy: str = "single"
+    clock: Clock | None = None
+    # a user-supplied draft concept (R1): interviewed and revised, not rewritten
+    concept_draft: Path | None = None
 
     @property
     def inputs(self) -> list[Path]:
-        return [self.folder.requirements_md, self.folder.instructions_md]
+        declared = [
+            self.folder.requirements_md,
+            self.folder.spec_requirements_normalised_md,
+            self.folder.instructions_md,
+            self.folder.spec_project_state_md,
+        ]
+        return [*declared, self.concept_draft] if self.concept_draft is not None else declared
 
     @property
     def outputs(self) -> list[Path]:
@@ -172,98 +315,184 @@ class ConceptStage:
             self.folder.spec_concept_md,
             self.folder.spec_open_questions_md,
             self.folder.spec_phasing_yaml,
+            self.folder.journal_decisions_md,
+            self.folder.journal_decisions_json,
         ]
+
+    def _phasing_instruction(self) -> str:
+        if self.phasing_policy == "single":
+            return _SINGLE_PHASING_INSTRUCTION
+        return _CONCEPT_DECIDES_PHASING_INSTRUCTION
 
     def _render(self, name: str, variables: dict[str, str]) -> str:
         return render_prompt(name, self.prompt_version, variables, template_dir=self.template_dir)
+
+    def _record(self, text: str) -> None:
+        clock = self.clock or SystemClock()
+        record_decision(
+            self.folder,
+            DecisionRecord(
+                timestamp=clock.now(),
+                ticket=None,
+                conflict="interview item decision",
+                resolution=text,
+                reasoning="the user's decision during the Stage 1a interview (T-630)",
+            ),
+        )
 
     def run(
         self, folder: ProjectFolder, adapter: TextStageAdapter, rendered_prompt: str
     ) -> StageResult:
         guard = declared_io_for(self, folder)
-        requirements = guard.read_text(folder.requirements_md) or ""
+        original_requirements = guard.read_text(folder.requirements_md) or ""
+        # the normalised form (T-680) feeds the prompts; a project without one
+        # (a pre-T-680 spec) falls back to the original text
+        requirements = (
+            guard.read_text(folder.spec_requirements_normalised_md, required=False)
+            or original_requirements
+        )
+        flagged = parse_ambiguity_lines(requirements)
         instructions = guard.read_text(folder.instructions_md, required=False) or ""
+        project_state = guard.read_text(folder.spec_project_state_md) or ""
+        draft_text = guard.read_text(self.concept_draft) if self.concept_draft else None
+        if self.concept_draft is not None:
+            self._record(
+                f"a user-supplied draft concept ({self.concept_draft.name}) is interviewed and "
+                "revised instead of writing a concept from scratch"
+            )
         resolved: list[str] = []
 
-        def generate_brainstorm_questions(transcript: str) -> str:
+        def structured(prompt: str, files: dict[str, str], template: str) -> OpenQuestions:
+            def call(text: str) -> str:
+                return adapter.generate(
+                    text, files, template_name=template, template_version=self.prompt_version
+                ).text
+
+            return parse_structured(call(prompt), OpenQuestions, re_ask=call)
+
+        def generate_brainstorm_questions(transcript: str) -> OpenQuestions:
             prompt = self._render(
                 "brainstorm",
                 {
                     "requirements": requirements,
+                    "flagged_ambiguities": "\n".join(f"- {line}" for line in flagged)
+                    or "(none flagged)",
                     "instructions": instructions,
                     "qa_transcript": transcript or "(none yet — this is the first round)",
+                    "project_state": project_state,
+                    "draft_concept": draft_text or _NO_DRAFT,
                 },
             )
-            files = {"requirements.md": requirements, "instructions.md": instructions}
-            return adapter.generate(
-                prompt, files, template_name="brainstorm", template_version=self.prompt_version
-            ).text
+            files = {
+                "requirements-normalised.md": requirements,
+                "requirements.md": original_requirements,
+                "instructions.md": instructions,
+                "project-state.md": project_state,
+            }
+            if draft_text is not None:
+                files["draft-concept.md"] = draft_text
+            return structured(prompt, files, "brainstorm")
 
-        open_questions_text, brainstorm_resolutions = run_bounded_resolution_loop(
+        brainstorm = run_bounded_resolution_loop(
             generate_questions=generate_brainstorm_questions,
             ask_user=self.ask_user,
             max_rounds=self.max_rounds,
+            on_decision=self._record,
         )
-        resolved.extend(brainstorm_resolutions)
-        guard.write_text(folder.spec_open_questions_md, open_questions_text)
-
-        concept_prompt = self._render(
-            "concept_write",
-            {"requirements": requirements, "resolved_questions": "\n\n".join(resolved) or "none"},
-        )
-        if self.regeneration_feedback is not None:
-            concept_prompt += (
-                "\n\n## Human feedback from a rejected prior attempt — address it:\n"
-                f"{self.regeneration_feedback}"
+        resolved.extend(brainstorm.resolutions)
+        in_force = [
+            a
+            for a in brainstorm.questions.assumptions
+            if a.id not in brainstorm.rejected_assumptions
+        ]
+        if in_force:
+            resolved.append(
+                "Assumptions in force (proceeding unless corrected):\n"
+                + "\n".join(f"- [{a.id}] {a.text}" for a in in_force)
             )
-        concept_text = adapter.generate(
-            concept_prompt,
-            {"requirements.md": requirements},
-            template_name="concept_write",
-            template_version=self.prompt_version,
-        ).text
+        guard.write_text(
+            folder.spec_open_questions_md, render_open_questions_md(brainstorm.questions)
+        )
 
-        def generate_self_review(transcript: str) -> str:
+        if draft_text is not None:
+            concept_text = draft_text
+            if resolved:
+                concept_text = self._revise(adapter, concept_text, resolved, draft_text)
+        else:
+            concept_prompt = self._render(
+                "concept_write",
+                {
+                    "requirements": requirements,
+                    "original_requirements": original_requirements,
+                    "resolved_questions": "\n\n".join(resolved) or "none",
+                    "project_state": project_state,
+                    "phasing_instruction": self._phasing_instruction(),
+                },
+            )
+            if self.regeneration_feedback is not None:
+                concept_prompt += (
+                    "\n\n## Human feedback from a rejected prior attempt — address it:\n"
+                    f"{self.regeneration_feedback}"
+                )
+            concept_text = adapter.generate(
+                concept_prompt,
+                {
+                    "requirements-normalised.md": requirements,
+                    "requirements.md": original_requirements,
+                    "project-state.md": project_state,
+                },
+                template_name="concept_write",
+                template_version=self.prompt_version,
+            ).text
+
+        def generate_self_review(transcript: str) -> OpenQuestions:
             review_prompt = self._render(
                 "concept_self_review",
                 {
                     "concept": concept_text,
                     "qa_transcript": transcript or "(none yet — this is the first round)",
+                    "project_state": project_state,
                 },
             )
-            return adapter.generate(
+            return structured(
                 review_prompt,
-                {"concept.md": concept_text},
-                template_name="concept_self_review",
-                template_version=self.prompt_version,
-            ).text
+                {"concept.md": concept_text, "project-state.md": project_state},
+                "concept_self_review",
+            )
 
-        _, review_resolutions = run_bounded_resolution_loop(
+        review = run_bounded_resolution_loop(
             generate_questions=generate_self_review,
             ask_user=self.ask_user,
             max_rounds=self.max_rounds,
+            on_decision=self._record,
         )
-        if review_resolutions:
+        if review.resolutions:
             # One extra generate call folds the resolved feedback into a
             # coherent revised concept (T-350), via a dedicated template
             # (T-550) instead of reusing concept_self_review with a manual
             # instruction appended.
-            revision_prompt = self._render(
-                "concept_revise",
-                {"concept": concept_text, "resolutions": "\n\n".join(review_resolutions)},
-            )
-            concept_text = adapter.generate(
-                revision_prompt,
-                {"concept.md": concept_text},
-                template_name="concept_revise",
-                template_version=self.prompt_version,
-            ).text
+            concept_text = self._revise(adapter, concept_text, review.resolutions, draft_text)
 
-        missing = missing_readiness_items(concept_text)
-        if missing:
-            raise StageError(f"concept is not ready: missing {missing}")
+        concept_text = self._ensure_ready(
+            adapter,
+            concept_text,
+            draft_text,
+            generate_self_review,
+            rounds_left=self.max_rounds - review.rounds_asked,
+            guard=guard,
+            open_questions=brainstorm.questions,
+        )
 
         phasing_yaml = extract_phasing_yaml(concept_text)
+        if self.phasing_policy == "single" and _declares_phases(phasing_yaml):
+            # one bounded re-ask folding the phases away (T-620)
+            concept_text = self._revise(adapter, concept_text, [_FOLD_PHASES_INSTRUCTION], None)
+            phasing_yaml = extract_phasing_yaml(concept_text)
+            if _declares_phases(phasing_yaml):
+                raise StageError(
+                    "the concept still declares phases although implementation.phasing is "
+                    "'single' — everything in the requirements is in scope now (concept §6.3)"
+                )
 
         guard.write_text(folder.spec_concept_md, concept_text)
         guard.write_text(folder.spec_phasing_yaml, phasing_yaml)
@@ -275,3 +504,99 @@ class ConceptStage:
                 folder.spec_phasing_yaml,
             ]
         )
+
+    def _readiness_check(self, adapter: TextStageAdapter, concept_text: str) -> ReadinessSelfCheck:
+        prompt = self._render(
+            "concept_readiness",
+            {"concept": concept_text, "phasing_instruction": self._phasing_instruction()},
+        )
+
+        def call(text: str) -> str:
+            return adapter.generate(
+                text,
+                {"concept.md": concept_text},
+                template_name="concept_readiness",
+                template_version=self.prompt_version,
+            ).text
+
+        return parse_structured(call(prompt), ReadinessSelfCheck, re_ask=call)
+
+    def _ensure_ready(
+        self,
+        adapter: TextStageAdapter,
+        concept_text: str,
+        draft_text: str | None,
+        generate_self_review: Callable[[str], OpenQuestions],
+        *,
+        rounds_left: int,
+        guard: DeclaredIOGuard,
+        open_questions: OpenQuestions,
+    ) -> str:
+        """The model's structured readiness self-assessment (concept §6.4,
+        T-720). A missing item becomes a blocking question in the *same*
+        bounded interview — the round cap is shared, not reset — followed by
+        a revision and one final check; still missing raises. At most two
+        readiness calls per run."""
+        missing = self._readiness_check(adapter, concept_text).missing_items()
+        if not missing:
+            return concept_text
+        if rounds_left <= 0:
+            raise StageError(
+                f"concept is not ready: missing {missing}; the brainstorm round cap "
+                f"({self.max_rounds}) is already used up"
+            )
+        readiness_questions = OpenQuestions(
+            blocking=[
+                QuestionItem(
+                    id=f"Q-READY-{index}",
+                    severity="high",
+                    text=(
+                        f"The concept does not specify its {item}. What should it say "
+                        "(or should this be deferred)?"
+                    ),
+                )
+                for index, item in enumerate(missing, start=1)
+            ]
+        )
+        loop = run_bounded_resolution_loop(
+            generate_questions=generate_self_review,
+            ask_user=self.ask_user,
+            max_rounds=rounds_left,
+            on_decision=self._record,
+            first_round=readiness_questions,
+        )
+        guard.write_text(
+            self.folder.spec_open_questions_md,
+            render_open_questions_md(
+                open_questions.model_copy(
+                    update={"blocking": [*open_questions.blocking, *readiness_questions.blocking]}
+                )
+            ),
+        )
+        concept_text = self._revise(adapter, concept_text, loop.resolutions, draft_text)
+        still_missing = self._readiness_check(adapter, concept_text).missing_items()
+        if still_missing:
+            raise StageError(f"concept is not ready: missing {still_missing}")
+        return concept_text
+
+    def _revise(
+        self,
+        adapter: TextStageAdapter,
+        concept_text: str,
+        resolutions: list[str],
+        draft_text: str | None,
+    ) -> str:
+        prompt = self._render(
+            "concept_revise",
+            {
+                "concept": concept_text,
+                "resolutions": "\n\n".join(resolutions),
+                "draft_note": _DRAFT_NOTE if draft_text is not None else "",
+            },
+        )
+        return adapter.generate(
+            prompt,
+            {"concept.md": concept_text},
+            template_name="concept_revise",
+            template_version=self.prompt_version,
+        ).text

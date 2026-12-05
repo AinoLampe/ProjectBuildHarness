@@ -93,7 +93,10 @@ def test_defaults_are_applied_when_sections_are_omitted(tmp_path: Path) -> None:
     assert config.gates.phase_boundary == "stop"
     assert config.brainstorm.max_rounds == 3
     assert config.brainstorm.on_exhaust == "proceed_with_documented_assumptions"
-    assert config.implementation.retry_budget == 2
+    assert config.implementation.max_review_rounds == 3
+    assert config.implementation.retry_budget is None
+    assert config.implementation.blocking_severities == ["blocker", "major"]
+    assert config.implementation.phasing == "single"
     assert config.implementation.on_exhaust == "escalate_to_user"
     assert config.implementation.agent_timeout_s == 1800.0
     assert config.budget.max_usd_per_run == 25
@@ -198,3 +201,56 @@ def test_custom_model_rates_satisfy_the_rate_requirement(tmp_path: Path) -> None
     )
     config = load_config(write(tmp_path, custom))
     assert config.budget.model_rates["claude-unreleased-9"].input_per_mtok_usd == 5.0
+
+
+def _with_implementation(tmp_path: Path, body: str) -> Path:
+    return write(tmp_path, MINIMAL_YAML + "\nimplementation:\n" + body)
+
+
+def test_retry_budget_alone_maps_to_max_review_rounds_plus_one_and_warns(
+    tmp_path: Path,
+) -> None:
+    warnings: list[str] = []
+    path = _with_implementation(tmp_path, "  retry_budget: 2\n")
+    config = load_config(path, on_warning=warnings.append)
+    assert config.implementation.max_review_rounds == 3
+    assert len(warnings) == 1 and "deprecated" in warnings[0]
+
+
+def test_retry_budget_and_max_review_rounds_together_is_a_config_error(tmp_path: Path) -> None:
+    path = _with_implementation(tmp_path, "  retry_budget: 2\n  max_review_rounds: 4\n")
+    with pytest.raises(ConfigError, match="max_review_rounds"):
+        load_config(path)
+
+
+def test_max_review_rounds_alone_does_not_warn(tmp_path: Path) -> None:
+    warnings: list[str] = []
+    path = _with_implementation(tmp_path, "  max_review_rounds: 5\n")
+    assert load_config(path, on_warning=warnings.append).implementation.max_review_rounds == 5
+    assert warnings == []
+
+
+def test_unknown_blocking_severity_is_rejected(tmp_path: Path) -> None:
+    path = _with_implementation(tmp_path, "  blocking_severities: [catastrophic]\n")
+    with pytest.raises(ConfigError):
+        load_config(path)
+
+
+def test_survey_route_must_be_an_agent_route(tmp_path: Path) -> None:
+    text = MINIMAL_YAML.replace(
+        "models:\n", "models:\n  survey: { provider: anthropic, model: claude-opus-4-8 }\n"
+    )
+    with pytest.raises(ConfigError, match="survey"):
+        load_config(write(tmp_path, text))
+
+
+def test_epic_acceptance_tests_default_on_and_can_be_switched_off(tmp_path: Path) -> None:
+    assert load_config(write(tmp_path, MINIMAL_YAML)).implementation.epics.acceptance_tests
+    off = _with_implementation(tmp_path, "  epics:\n    acceptance_tests: false\n")
+    assert not load_config(off).implementation.epics.acceptance_tests
+
+
+def test_unknown_epics_key_is_rejected(tmp_path: Path) -> None:
+    path = _with_implementation(tmp_path, "  epics:\n    acceptance_test: false\n")
+    with pytest.raises(ConfigError):
+        load_config(path)

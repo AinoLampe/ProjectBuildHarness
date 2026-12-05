@@ -1,0 +1,28 @@
+"""Multi-line text entry through the user's editor (T-630).
+
+`click.edit` would do this, but typer no longer ships click as an
+importable dependency, so the harness carries the few lines itself: a temp
+file opened in `$VISUAL` / `$EDITOR` (default `vi`)."""
+
+import os
+import shlex
+import subprocess
+import tempfile
+from pathlib import Path
+
+
+def edit_text(initial: str) -> str | None:
+    """Open `initial` in the editor and return the saved text, or `None` if
+    the editor could not be run or exited unsuccessfully (an abandoned
+    edit)."""
+    editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "harness-edit.md"
+        path.write_text(initial, encoding="utf-8")
+        try:
+            completed = subprocess.run([*shlex.split(editor), str(path)], check=False)
+        except OSError:
+            return None
+        if completed.returncode != 0:
+            return None
+        return path.read_text(encoding="utf-8")

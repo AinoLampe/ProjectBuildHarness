@@ -13,18 +13,32 @@ on failure before giving up loudly.
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
+from typing import Literal, Protocol, Self
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
-from harness.core.errors import StageError
+from harness.core.errors import DagReferenceError, StageError
+from harness.dag import normalise_ticket_id
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*\n(.*?)```", re.DOTALL)
 
 
 class QuestionItem(BaseModel):
+    """One interview item: an assumption (`A-1`), a blocking question
+    (`Q-1`) or a suggested improvement (`S-1`); the id is assigned by the
+    model per the template and addresses the item in the user's answers."""
+
+    id: str
     text: str
     severity: str = "med"
+
+    @field_validator("id")
+    @classmethod
+    def _non_empty_id(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("an interview item needs a non-empty id")
+        return value.strip()
 
 
 class OpenQuestions(BaseModel):
@@ -33,6 +47,143 @@ class OpenQuestions(BaseModel):
     assumptions: list[QuestionItem] = []
     blocking: list[QuestionItem] = []
     suggestions: list[QuestionItem] = []
+
+    @model_validator(mode="after")
+    def _unique_ids(self) -> Self:
+        ids = [i.id for i in (*self.assumptions, *self.blocking, *self.suggestions)]
+        duplicates = sorted({i for i in ids if ids.count(i) > 1})
+        if duplicates:
+            raise ValueError(f"interview item ids must be unique, repeated: {duplicates}")
+        return self
+
+
+class InterviewRound(OpenQuestions):
+    """The items put to the user in one round (T-630)."""
+
+    round: int = 1
+
+
+class ItemDecision(BaseModel):
+    """The user's decision on one interview item, addressed by id."""
+
+    id: str
+    decision: Literal["answer", "accept", "reject", "defer"]
+    text: str = ""
+
+
+class InterviewAnswers(BaseModel):
+    """The user's reply to one `InterviewRound`."""
+
+    items: list[ItemDecision] = []
+
+
+def render_open_questions_md(questions: OpenQuestions) -> str:
+    """The human-readable `spec/open-questions.md`, rendered from the
+    validated structure: three sections, ids and severities (T-630)."""
+
+    def section(title: str, items: list[QuestionItem]) -> list[str]:
+        lines = [f"## {title}", ""]
+        lines += [f"- [{i.id}] [{i.severity}] {i.text}" for i in items]
+        return [*lines, ""]
+
+    lines = ["# Open questions", ""]
+    lines += section("Assumptions (proceeding unless corrected)", questions.assumptions)
+    lines += section("Decisions needed (blocking)", questions.blocking)
+    lines += section("Suggested improvements (optional)", questions.suggestions)
+    return "\n".join(lines)
+
+
+_REQUIREMENT_ID_RE = re.compile(r"^R-\d{3}$")
+_AMBIGUITY_ID_RE = re.compile(r"^AMB-\d+$")
+
+
+class RequirementItem(BaseModel):
+    """One verifiable statement derived from the user's requirements, with
+    the verbatim source it was derived from (T-680)."""
+
+    id: str
+    kind: Literal["functional", "non_functional", "constraint", "interface", "data", "quality"]
+    text: str = Field(min_length=1)
+    source: str = Field(min_length=1)
+    priority: Literal["must", "should", "could"] = "must"
+    acceptance_hint: str = ""
+
+    @field_validator("id")
+    @classmethod
+    def _valid_id(cls, value: str) -> str:
+        if _REQUIREMENT_ID_RE.match(value) is None:
+            raise ValueError(f"requirement id must look like R-001, got {value!r}")
+        return value
+
+
+class FlaggedAmbiguity(BaseModel):
+    """Something the input itself left open — flagged, never resolved here."""
+
+    id: str
+    requirement_ids: list[str] = []
+    question: str = Field(min_length=1)
+
+    @field_validator("id")
+    @classmethod
+    def _valid_id(cls, value: str) -> str:
+        if _AMBIGUITY_ID_RE.match(value) is None:
+            raise ValueError(f"ambiguity id must look like AMB-1, got {value!r}")
+        return value
+
+
+class NormalisedRequirements(BaseModel):
+    """Stage 0a's artifact: the user's requirements restructured, never
+    reinterpreted (T-680, concept v1.1 section 6.0.1)."""
+
+    language: str = "en"
+    title: str = ""
+    summary: str = ""
+    goals: list[str] = []
+    requirements: list[RequirementItem] = Field(min_length=1)
+    out_of_scope: list[str] = []
+    glossary: dict[str, str] = {}
+    ambiguities: list[FlaggedAmbiguity] = []
+    unclassified: list[str] = []
+
+    @model_validator(mode="after")
+    def _unique_requirement_ids(self) -> Self:
+        ids = [item.id for item in self.requirements]
+        if len(set(ids)) != len(ids):
+            raise ValueError("requirement ids must be unique")
+        return self
+
+
+class Inventory(BaseModel):
+    """Deterministic inventory of the project tree (T-610)."""
+
+    directories: dict[str, int] = {}  # top-level directory -> file count (recursive)
+    root_files: list[str] = []
+    languages: dict[str, float] = {}  # language -> share of source files (0..1)
+    manifests: list[str] = []
+    test_dirs: list[str] = []
+    total_files: int = 0
+    total_lines: int = 0
+    prior_increments: list[str] = []
+
+
+class SurveySummary(BaseModel):
+    """The model-written part of the project survey (empty for greenfield)."""
+
+    architecture: str = ""
+    main_components: str = ""
+    conventions: str = ""
+    entry_points: str = ""
+    test_build_commands: str = ""
+    risks: str = ""
+
+
+class ProjectSurvey(BaseModel):
+    """Stage 0's artifact: `spec/project-state.md` + `.json` (T-610)."""
+
+    mode: Literal["greenfield", "existing"]
+    inventory: Inventory = Inventory()
+    summary: SurveySummary = SurveySummary()
+    suggested_checks: list[str] = []
 
 
 class ReadinessSelfCheck(BaseModel):
@@ -46,6 +197,8 @@ class ReadinessSelfCheck(BaseModel):
     technology_stack: bool
     data_control_flows: bool
     phasing_decision: bool
+    # item -> the concept excerpt or heading that satisfies it (T-720)
+    evidence: dict[str, str] = {}
 
     def missing_items(self) -> list[str]:
         labels = {
@@ -57,6 +210,36 @@ class ReadinessSelfCheck(BaseModel):
             "phasing_decision": "phasing decision",
         }
         return [label for field, label in labels.items() if not getattr(self, field)]
+
+
+class CheckCommands(BaseModel):
+    """The project's automated check commands, declared by the guidelines
+    and frozen with the spec (T-700). Each field is one command argv; an
+    empty list means "not declared"."""
+
+    test: list[str] = Field(min_length=1)
+    lint: list[str] = []
+    format: list[str] = []
+    types: list[str] = []
+    # `append_paths`: the gate appends the ticket's declared test paths (or
+    # the epic e2e directory) to `test`; `none`: `test` is run as written.
+    test_scope_style: Literal["append_paths", "none"] = "append_paths"
+    e2e_test: list[str] | None = None
+
+    def summary(self) -> str:
+        """One line for `harness status`."""
+        parts = [
+            f"{name}={' '.join(argv)}"
+            for name, argv in (
+                ("test", self.test),
+                ("lint", self.lint),
+                ("format", self.format),
+                ("types", self.types),
+                ("e2e", self.e2e_test or []),
+            )
+            if argv
+        ]
+        return "; ".join(parts)
 
 
 class ConsolidationVerdict(BaseModel):
@@ -75,19 +258,273 @@ class TicketConnections(BaseModel):
     blocks: list[str] = []
     relates_to: list[str] = []
 
+    @field_validator("depends_on", "blocks", "relates_to")
+    @classmethod
+    def _normalise_ids(cls, value: list[str]) -> list[str]:
+        """Bare 3-digit ids however the model spelled them (`T-010`, `010-x`);
+        a reference to the overview (`000`) is dropped — never a node."""
+        ids: list[str] = []
+        for item in value:
+            if not item.strip():
+                continue
+            try:
+                ids.append(normalise_ticket_id(item))
+            except DagReferenceError as exc:
+                raise ValueError(str(exc)) from exc
+        return [i for i in ids if i != "000"]
+
+
+_TICKET_ID_RE = re.compile(r"^\d{3}$")
+_EPIC_ID_RE = re.compile(r"^E\d{2}$")
+
+
+class Epic(BaseModel):
+    """A vertically cohesive slice of the concept delivering one externally
+    observable capability, verifiable by an end-to-end acceptance test
+    (T-640, concept v1.1 section 9)."""
+
+    id: str
+    slug: str
+    goal: str
+    capability: str
+    acceptance_scenarios: list[str] = Field(min_length=1)
+    depends_on_epics: list[str] = []
+    definition_of_done: str
+    # the normalised requirements (T-680) this epic delivers
+    requirement_ids: list[str] = []
+
+    @field_validator("id")
+    @classmethod
+    def _valid_id(cls, value: str) -> str:
+        if _EPIC_ID_RE.match(value) is None:
+            raise ValueError(f"epic id must look like E01, got {value!r}")
+        return value
+
+
+class EpicPlan(BaseModel):
+    """Stage 2's first output: the overview prose plus at least one epic."""
+
+    overview_md: str
+    epics: list[Epic] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _unique_epic_ids(self) -> Self:
+        ids = [epic.id for epic in self.epics]
+        if len(set(ids)) != len(ids):
+            raise ValueError(f"duplicate epic ids in the epic plan: {ids}")
+        return self
+
 
 class TicketItem(BaseModel):
     id: str
     slug: str
     body: str
+    epic: str
+    tests: list[str] = Field(min_length=1)
     phase: str | None = None
     connections: TicketConnections = TicketConnections()
 
+    @field_validator("id")
+    @classmethod
+    def _valid_id(cls, value: str) -> str:
+        if _TICKET_ID_RE.match(value) is None:
+            raise ValueError(f"ticket id must be 3 digits, got {value!r}")
+        return value
+
 
 class TicketSet(BaseModel):
-    """Stage 2's ticket batch (concept §9) — the overview is `tickets[0]`."""
+    """One epic's ticket batch (concept section 9); the overview is not a
+    ticket here — it comes from the `EpicPlan`."""
 
     tickets: list[TicketItem]
+
+
+Severity = Literal["blocker", "major", "minor", "nit"]
+FindingStatus = Literal["open", "resolved", "declined_accepted", "declined_rejected"]
+Verdict = Literal["pass", "changes_requested"]
+DEFAULT_BLOCKING_SEVERITIES: tuple[Severity, ...] = ("blocker", "major")
+_UNRESOLVED: tuple[FindingStatus, ...] = ("open", "declined_rejected")
+
+
+class Finding(BaseModel):
+    """One reviewer observation with a stable id (T-650). Ids are `F-NNN`;
+    `F-OBJ-N` is synthetic (a failed objective check), `F-RPT-N` marks a
+    missing or invalid report."""
+
+    id: str
+    severity: Severity
+    category: str = "other"
+    location: str = ""
+    description: str
+    required_action: str = ""
+    status: FindingStatus = "open"
+    note: str = ""
+
+    @property
+    def is_unresolved(self) -> bool:
+        return self.status in _UNRESOLVED
+
+    def render(self) -> str:
+        where = f" {self.location}" if self.location else ""
+        return f"{self.id} [{self.severity}]{where} — {self.description}"
+
+
+class ReviewFindings(BaseModel):
+    """The full findings ledger of one review round: prior findings with
+    updated status plus new ones (T-650)."""
+
+    round: int = 1
+    verdict: Verdict
+    findings: list[Finding] = []
+    summary: str = ""
+
+    def validate_verdict(self, blocking: Collection[str]) -> "ReviewFindings":
+        """A `pass` that still carries an unresolved finding of a blocking
+        severity is downgraded to `changes_requested`, never silently
+        accepted."""
+        if self.verdict != "pass":
+            return self
+        offenders = [f for f in self.findings if f.is_unresolved and f.severity in blocking]
+        if not offenders:
+            return self
+        note = (
+            "verdict downgraded to changes_requested: unresolved blocking finding(s) "
+            + ", ".join(f.id for f in offenders)
+        )
+        return self.model_copy(
+            update={
+                "verdict": "changes_requested",
+                "summary": f"{self.summary}\n[{note}]".strip(),
+            }
+        )
+
+    def unresolved(self) -> list[Finding]:
+        return [f for f in self.findings if f.is_unresolved]
+
+
+class Proposal(BaseModel):
+    """One concrete way out of an exhausted review dialogue (T-650)."""
+
+    id: int
+    title: str
+    description: str
+    action: Literal[
+        "accept_argument", "waive", "split_ticket", "change_approach", "amend_criteria", "other"
+    ] = "other"
+    finding_ids: list[str] = []
+
+
+class EscalationProposals(BaseModel):
+    proposals: list[Proposal]
+
+    @field_validator("proposals")
+    @classmethod
+    def _at_least_two(cls, value: list[Proposal]) -> list[Proposal]:
+        if len(value) < 2:
+            raise ValueError("an escalation needs at least 2 proposals")
+        return value
+
+
+class DecisionItem(BaseModel):
+    conflict: str
+    resolution: str
+    reasoning: str = ""
+
+
+class FindingResponse(BaseModel):
+    finding_id: str
+    action: Literal["fixed", "partially_fixed", "declined"]
+    explanation: str = ""
+
+
+class ResolutionReport(BaseModel):
+    """The implementer's structured report for one round (T-660): what it
+    did, what it decided, and — per prior finding — whether it fixed or
+    declined it. The orchestrator is the single `DECISIONS.md` writer."""
+
+    round: int = 1
+    summary: str = ""
+    changed_files: list[str] = []
+    deviations: list[str] = []
+    decisions: list[DecisionItem] = []
+    finding_responses: list[FindingResponse] = []
+    open_questions: list[str] = []
+
+    def validate_against(self, prior: "ReviewFindings | None") -> "ResolutionReport":
+        """Every prior finding that is still `open` or `declined_rejected`
+        needs a response; a missing one is added as `declined` with
+        "(no response given)" so the reviewer sees the gap."""
+        if prior is None:
+            return self
+        answered = {r.finding_id for r in self.finding_responses}
+        added = [
+            FindingResponse(finding_id=f.id, action="declined", explanation="(no response given)")
+            for f in prior.findings
+            if f.is_unresolved and f.id not in answered
+        ]
+        if not added:
+            return self
+        return self.model_copy(update={"finding_responses": [*self.finding_responses, *added]})
+
+    def render(self) -> str:
+        lines = [f"Round {self.round} resolution report", "", self.summary or "(no summary)"]
+        if self.changed_files:
+            lines += ["", "Changed files: " + ", ".join(self.changed_files)]
+        if self.deviations:
+            lines += ["", "Deviations:"] + [f"- {d}" for d in self.deviations]
+        if self.decisions:
+            lines += ["", "Decisions:"] + [
+                f"- {d.conflict} -> {d.resolution} ({d.reasoning})" for d in self.decisions
+            ]
+        if self.finding_responses:
+            lines += ["", "Responses to findings:"] + [
+                f"- {r.finding_id}: {r.action} — {r.explanation}" for r in self.finding_responses
+            ]
+        if self.open_questions:
+            lines += ["", "Open questions:"] + [f"- {q}" for q in self.open_questions]
+        return "\n".join(lines) + "\n"
+
+
+class ObjectiveLike(Protocol):
+    @property
+    def tests_passed(self) -> bool: ...
+    @property
+    def lint_passed(self) -> bool: ...
+    @property
+    def format_passed(self) -> bool: ...
+    @property
+    def types_passed(self) -> bool: ...
+    @property
+    def output(self) -> str: ...
+    @property
+    def details(self) -> dict[str, str]: ...
+
+
+def synthetic_objective_findings(objective: ObjectiveLike) -> list[Finding]:
+    """One `blocker` per failing objective check, id `F-OBJ-N`, with the
+    check's output tail as the description (T-650)."""
+    checks = (
+        ("tests", objective.tests_passed),
+        ("lint", objective.lint_passed),
+        ("format", objective.format_passed),
+        ("types", objective.types_passed),
+    )
+    findings: list[Finding] = []
+    for name, passed in checks:
+        if passed:
+            continue
+        tail = objective.details.get(name) or objective.output
+        findings.append(
+            Finding(
+                id=f"F-OBJ-{len(findings) + 1}",
+                severity="blocker",
+                category="tests" if name == "tests" else "guidelines",
+                location="",
+                description=f"objective check '{name}' failed:\n{tail[-1500:]}",
+                required_action=f"make the '{name}' check pass",
+            )
+        )
+    return findings
 
 
 def _extract_json_candidates(text: str) -> list[str]:

@@ -11,7 +11,7 @@
   },
   {
     "ticket": "T-030",
-    "summary": "Pydantic v2 config model mirroring concept §4 + YAML loader raising ConfigError on malformed/unknown/out-of-policy config.",
+    "summary": "Pydantic v2 config model mirroring concept \u00a74 + YAML loader raising ConfigError on malformed/unknown/out-of-policy config.",
     "deviations": []
   },
   {
@@ -42,7 +42,9 @@
   {
     "ticket": "T-090",
     "summary": "render_prompt() template loader with project-override support + 8 first-draft default templates.",
-    "deviations": ["Added PromptError(HarnessError) to core/errors.py; see DECISIONS.md."]
+    "deviations": [
+      "Added PromptError(HarnessError) to core/errors.py; see DECISIONS.md."
+    ]
   },
   {
     "ticket": "T-100",
@@ -67,7 +69,9 @@
   {
     "ticket": "T-140",
     "summary": "ClaudeCodeAdapter.run()/review() over an injected process_runner; passes T-130 contract; dedicated review() fresh-session/read-only/verdict tests; gated smoke tests.",
-    "deviations": ["project_root added as a construction-time field to supply review()'s cwd, since the ticket's review() signature has no workdir parameter."]
+    "deviations": [
+      "project_root added as a construction-time field to supply review()'s cwd, since the ticket's review() signature has no workdir parameter."
+    ]
   },
   {
     "ticket": "T-150",
@@ -82,7 +86,10 @@
   {
     "ticket": "T-170",
     "summary": "ConceptStage: bounded brainstorm/self-review loops, readiness checklist, phasing extraction, declared-IO; pure logic test-first, full stage driven by FakeTextAdapter.",
-    "deviations": ["run() ignores the single rendered_prompt arg, rendering its own multi-step prompt sequence internally.", "Stage.inputs/outputs widened to read-only properties in base.py for property-based implementations."]
+    "deviations": [
+      "run() ignores the single rendered_prompt arg, rendering its own multi-step prompt sequence internally.",
+      "Stage.inputs/outputs widened to read-only properties in base.py for property-based implementations."
+    ]
   },
   {
     "ticket": "T-180",
@@ -92,22 +99,30 @@
   {
     "ticket": "T-190",
     "summary": "TicketsStage: parse '## TICKET: NNN-slug' response, validate DAG via dag.py, filter by active phase, read frozen spec by version, write tickets + zip.",
-    "deviations": ["Dynamically-named per-ticket files written via folder.write_text + manual path-containment check rather than the static DeclaredIOGuard, since filenames are model-chosen."]
+    "deviations": [
+      "Dynamically-named per-ticket files written via folder.write_text + manual path-containment check rather than the static DeclaredIOGuard, since filenames are model-chosen."
+    ]
   },
   {
     "ticket": "T-200",
     "summary": "run_review_gate(): automated checks gate the reviewer call; async via asyncio.to_thread wrapping the sync ClaudeCodeAdapter.review(); gatherable.",
-    "deviations": ["asyncio.to_thread wraps T-140's synchronous review(); see DECISIONS.md."]
+    "deviations": [
+      "asyncio.to_thread wraps T-140's synchronous review(); see DECISIONS.md."
+    ]
   },
   {
     "ticket": "T-210",
     "summary": "ImplementStage: build-order execution, per-ticket retry+escalation via run_review_gate, crash-and-resume via resume_state, final acceptance pass.",
-    "deviations": ["Full-suite test scoping per DECISIONS.md (T-210); phase-stop satisfied structurally via T-190's phase-scoped ticket files; sandbox typed as concrete Sandbox class."]
+    "deviations": [
+      "Full-suite test scoping per DECISIONS.md (T-210); phase-stop satisfied structurally via T-190's phase-scoped ticket files; sandbox typed as concrete Sandbox class."
+    ]
   },
   {
     "ticket": "T-220",
     "summary": "Orchestrator: concept->guidelines->freeze->tickets->implement, idempotent skip-on-exists, BudgetGuard-wrapped text adapters, per-stage gates, phase-boundary stop.",
-    "deviations": ["BudgetGuard wraps text adapters only (DECISIONS.md). ImplementStage extended with a __final_acceptance__ progress marker for whole-pipeline idempotency."]
+    "deviations": [
+      "BudgetGuard wraps text adapters only (DECISIONS.md). ImplementStage extended with a __final_acceptance__ progress marker for whole-pipeline idempotency."
+    ]
   },
   {
     "ticket": "T-230",
@@ -118,5 +133,91 @@
     "ticket": "T-240",
     "summary": "Capstone e2e test: full pipeline green with fakes, crash-and-resume, budget halt, gate paths (reject/approve/auto_approve), phase-stop.",
     "deviations": []
+  },
+  {
+    "ticket": "T-600",
+    "summary": "Amended ai-harness-concept.md to v1.1: increments, Stage 0 (normalisation + survey), single-phase default, epics and closure rule, review dialogue, epic gate, new gates/config/CLI/sandbox sections, roadmap, open items, and a Changelog. All section citations in tickets-v1 (6xx/7xx) resolve (checked by grep).",
+    "deviations": [
+      "Approval recorded in DECISIONS.md as the user's instruction to implement the batch (see decision), not an interactive gate."
+    ]
+  },
+  {
+    "ticket": "T-610",
+    "summary": "Stage 0b project survey: SurveyStage (is_greenfield, deterministic build_inventory, render_project_state_md), ProjectSurvey/Inventory/SurveySummary contracts, InspectorAdapter + ClaudeCodeAdapter.inspect(), survey gate (auto-skipped for greenfield), run-log/budget wrapper, project-state.md as declared input of the concept/guidelines/tickets stages, freeze snapshot + hash (old manifests load), 'harness survey' command and status line, survey_summarise template and {{project_state}} in five templates.",
+    "deviations": [
+      "Greenfield detection also ignores .git and tickets.zip (harness-owned/VCS metadata) \u2014 a freshly git-init'ed folder is still empty.",
+      "freeze_spec reads project-state.md optionally (old projects); TicketsStage requires the frozen copy, so a freeze without a survey fails loudly there."
+    ]
+  },
+  {
+    "ticket": "T-620",
+    "summary": "Increment model: IncrementRecord + spec/increment.json, id inc-NNNN, sha256(requirements.md); Orchestrator._ensure_increment/_start_new_increment (archive list moved into spec/.history/<id>/ never deleted, refusal with open escalations, exit 5 path, decision journaled); every record (run.log, decisions, progress, gates, escalations) stamped with the active increment, old journals still load; gate approvals from an earlier increment no longer count; implementation.phasing single|concept_decides (single default) with {{phasing_instruction}} and one bounded fold re-ask then StageError; harness phase refuses in single mode; status shows increment + archived list.",
+    "deviations": [
+      "Added journal.open_escalations() (latest record per ticket) and switched 'harness status' / phase to it: the old 'resolution is None' filter kept listing resolved escalations as open because resolving appends a new record."
+    ]
+  },
+  {
+    "ticket": "T-650",
+    "summary": "Structured review: Finding/ReviewFindings(validate_verdict downgrade)/Proposal/EscalationProposals/synthetic_objective_findings contracts; ClaudeCodeAdapter.review() now delegates to inspect(), parses a ReviewFindings ledger (unparseable -> F-RPT-1 blocker, no re-ask process), ReviewResult carries findings + real cost_usd with derived passed/reasons; run_review_gate gained round_number/prior_findings/resolution_report/blocking_severities and returns the ledger (objective red -> F-OBJ-N, no reviewer call); review_gate/final_acceptance templates rewritten, review_proposals.md added; reviewer cost now reaches BudgetGuard and run.log. Test-side review_result()/finding()/ledger() builders.",
+    "deviations": [
+      "ObjectiveResult gained a 'details' per-check output map so synthetic findings quote the failing check's own tail. The final acceptance pass still reads verdict/reasons (derived from the ledger); applying blocking-severity validation there lands with the config knob in T-660."
+    ]
+  },
+  {
+    "ticket": "T-660",
+    "summary": "Review dialogue: per-round resolution reports and findings ledger persisted under journal/<unit>/round-NN-*; objective-red rounds yield F-OBJ findings without calling the reviewer; missing reports yield F-RPT-1; exhaustion escalates with numbered proposals (reviewer-generated, fixed fallback); resolve --choose N records the choice and restarts the unit; crash-resume from round files.",
+    "deviations": [
+      "Pre-existing test_sandbox docker test fails (no docker daemon), unrelated"
+    ]
+  },
+  {
+    "ticket": "T-640",
+    "summary": "Stage 2 is now two-level: one epic_plan call then one epic_tickets call per epic, both validated contracts (EpicPlan, TicketSet with mandatory epic/tests). The harness renders overview (with epic order and tickets per epic), epics/E0N-slug.md and ticket files with Epic/Tests/Connections sections. Closure rule, epic DAG and ticket DAG validated; Stage 3 reads epic files and orders epics then tickets via topological_order_grouped; status lists epics with done/pending counts; tickets.md template retired.",
+    "deviations": [
+      "A ticket's Epic section is mandatory in parse_ticket_file (StageError otherwise); dependent test fixtures updated accordingly"
+    ]
+  },
+  {
+    "ticket": "T-670",
+    "summary": "Epic gate: per-epic acceptance-test unit (tests written first into spec/tickets/epics/E0N/acceptance/, ruff-checked, baseline recorded as journal/epics/E0N/acceptance-baseline.json, RA-reviewed via the T-660 dialogue), activation into tests/e2e/E0N/ at the close gate, run_epic_gate_checks (e2e then full suite), epic_review close, E0N::close dialogue with epic_gate escalation and proposals, unit expansion for resume, regression net run once in the final pass, EpicsConfig off-switch, status per-epic states, three new templates and extended ones.",
+    "deviations": [
+      "Final-pass regression net now runs whenever the final marker is pending (previously only when tickets were implemented in the run)"
+    ]
+  },
+  {
+    "ticket": "T-630",
+    "summary": "Structured interview: ids, answer/accept/reject/defer decisions, suggestion tracking, draft-concept mode, --answers-file and editor-backed CLI input",
+    "deviations": [
+      "editor.py instead of click.edit (see DECISIONS)"
+    ]
+  },
+  {
+    "ticket": "T-680",
+    "summary": "Stage 0a requirements normalisation: coverage logic, gated artifacts, freeze, consumers, epic coverage, per-requirement final acceptance, --from requirements, status",
+    "deviations": []
+  },
+  {
+    "ticket": "T-720",
+    "summary": "Structured ReadinessSelfCheck (with evidence) wired into Stage 1a: gaps re-enter the bounded interview, at most two readiness calls; keyword table and missing_readiness_items removed",
+    "deviations": []
+  },
+  {
+    "ticket": "T-700",
+    "summary": "Guidelines-declared check commands (spec/checks.yaml, frozen) executed by the review and epic gates; root-wide change detection with exclusions; status shows the commands",
+    "deviations": []
+  },
+  {
+    "ticket": "T-710",
+    "summary": "Each text stage's configured max_tokens (default DEFAULT_MAX_TOKENS, now in adapters/text.py and re-exported) feeds the pre-call headroom check; placeholder constant deleted; requirements route gets its own adapter",
+    "deviations": [
+      "also fixes the T-680 models.requirements adapter wiring (see DECISIONS)"
+    ]
+  },
+  {
+    "ticket": "T-740",
+    "summary": "Agent network policy (sandbox.agent_network), opt-in in-container claude -p (agent_in_container) with by-name credential passthrough, deny-list kept, status prints the sandbox mode",
+    "deviations": [
+      "gated in-container smoke test not run: no Docker daemon in this environment"
+    ]
   }
 ]

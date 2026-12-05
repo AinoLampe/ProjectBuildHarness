@@ -3,6 +3,8 @@ Incorporate the resolved feedback below into the concept, then respond with
 the complete, revised concept.md content and nothing else — no
 commentary, no fencing.
 
+{{draft_note}}
+
 Current concept:
 {{concept}}
 

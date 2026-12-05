@@ -3,7 +3,7 @@
     "ticket": "T-090",
     "conflict": "No existing HarnessError subclass fits 'missing template' / 'missing variable' for the prompt renderer.",
     "resolution": "Added PromptError(HarnessError) to core/errors.py.",
-    "reasoning": "Guidelines §3 requires specific typed exceptions; existing subclasses don't fit this concern. Additive, reversible, low-cost decision."
+    "reasoning": "Guidelines \u00a73 requires specific typed exceptions; existing subclasses don't fit this concern. Additive, reversible, low-cost decision."
   },
   {
     "ticket": "T-200",
@@ -22,5 +22,149 @@
     "conflict": "ClaudeCodeAdapter computes its own cost_usd from claude -p's reported cost, a different accounting path than BudgetGuard's rate-table token-based estimation.",
     "resolution": "Orchestrator wires BudgetGuard around the text adapters only; Stage 3 spend is tracked via AgentResult/ReviewResult fields but not additionally routed through BudgetGuard in this ticket.",
     "reasoning": "Double-accounting two different cost models for the same spend would be incorrect. Unifying them is a future budget.py-level concern. The text-adapter path is sufficient to demonstrate the pre-emptive-halt acceptance criterion for v0."
+  },
+  {
+    "ticket": "T-600",
+    "conflict": "T-600 requires the user to approve the amended concept (v1.1) before any T-6xx/T-7xx code ticket starts; no interactive approval channel exists in this session.",
+    "resolution": "Treated the user's explicit instruction on 2026-12-04 to implement all tickets in tickets-v1/ as approval of the v1.1 amendment as written (approval date 2026-12-04), and proceeded. The user can still amend the concept; later tickets cite its sections.",
+    "reasoning": "The instruction names this batch, whose overview binds T-600's content; blocking on a gate the user cannot answer here would stall the whole batch. Flagged in the final report so the user can veto."
+  },
+  {
+    "ticket": "T-610",
+    "conflict": "Greenfield definition (overview \u00a72) lists only requirements/instructions/config/spec/journal as harness-owned; a folder containing .git or the generated tickets.zip would count as existing.",
+    "resolution": "Treat .git and tickets.zip as non-project files for the greenfield check.",
+    "reasoning": "Version-control metadata and a harness artifact say nothing about an existing project; counting them would force a model survey on every git-initialised new project."
+  },
+  {
+    "ticket": "T-660",
+    "conflict": "Escalation resolution vs. fresh round cap",
+    "resolution": "On resolve, round files are archived to archive-NN/ (never deleted) and the unit restarts at round 1",
+    "reasoning": "Keeps the journal append-only while giving the chosen proposal a full fresh round budget"
+  },
+  {
+    "ticket": "T-660",
+    "conflict": "retry_budget vs max_review_rounds",
+    "resolution": "retry_budget stays as a deprecated alias (warning on load); setting both is a config error",
+    "reasoning": "Backward-compatible configs without silent ambiguity"
+  },
+  {
+    "ticket": "T-640",
+    "conflict": "Where the epic-plan graph and closure rule are checked",
+    "resolution": "Contracts check shape only (ids, min counts); acyclicity, unknown refs and the closure rule are pure functions in stages/tickets.py raising DagCycleError/DagReferenceError/EpicClosureError",
+    "reasoning": "These errors must surface as typed harness errors, not as pydantic ValidationErrors that would trigger a pointless re-ask"
+  },
+  {
+    "ticket": "T-640",
+    "conflict": "Overview written when",
+    "resolution": "000-overview.md, epic files and tickets are written only after every call and validation succeeded; prompts get the overview rendered in memory",
+    "reasoning": "A failed or rejected Stage 2 never leaves a half-written spec/tickets/ behind"
+  },
+  {
+    "ticket": "T-670",
+    "conflict": "Where a red epic gate's first check lives relative to the dialogue",
+    "resolution": "The gate runs its checks once as a pre-check (not a round); only a failing pre-check starts the E0N::close dialogue, seeded with the pre-check ledger and failing output; on resume with round files the pre-check is skipped",
+    "reasoning": "A passing epic costs no implementer turn, and the round cap counts only genuine fix attempts"
+  },
+  {
+    "ticket": "T-670",
+    "conflict": "Green acceptance baseline",
+    "resolution": "Recorded as synthetic major finding F-OBJ-B1, regenerated every round and always part of the ledger, so a reviewer 'pass' is downgraded",
+    "reasoning": "The test must be red before the epic's code exists; the finding is objective, not the reviewer's call"
+  },
+  {
+    "ticket": "T-670",
+    "conflict": "Existing tests under the new default",
+    "resolution": "Existing stage/orchestrator tests set implementation.epics.acceptance_tests: false (and gain the close-gate review call); new test_epic_gate.py covers the enabled path",
+    "reasoning": "Keeps the older tests about their original subject while the enabled behaviour has dedicated tests"
+  },
+  {
+    "ticket": "T-630",
+    "conflict": "Ticket asks for click.edit for multi-line input, but click is not an installed dependency (typer 0.26 vendors it)",
+    "resolution": "Added harness/editor.py: edit_text() launching $VISUAL/$EDITOR/vi on a temp file; returns None if abandoned",
+    "reasoning": "Avoids a new dependency; same behaviour, testable via monkeypatch; an abandoned gate edit is treated as a reject"
+  },
+  {
+    "ticket": "T-630",
+    "conflict": "A rejected assumption must resurface as a blocking question, but the model may not re-raise it",
+    "resolution": "The harness itself carries a rejected assumption A-n into the next round as blocking question Q-A-n",
+    "reasoning": "Makes rejection binding and deterministic rather than dependent on model behaviour"
+  },
+  {
+    "ticket": "T-680",
+    "conflict": "The normalised JSON could drift from a hand-edited normalised markdown at the gate",
+    "resolution": "Downstream consumers (epic coverage, final-acceptance checklist, flagged ambiguities, status) read requirement ids, priorities and ambiguities back from the markdown via parse_requirement_lines/parse_ambiguity_lines; the JSON is an unfrozen machine-readable export",
+    "reasoning": "The markdown is what the user approves, freezes and edits; one authority avoids a stale second copy"
+  },
+  {
+    "ticket": "T-680",
+    "conflict": "A source quote of several original sentences, or a coverage rule that is too loose, would mis-classify atoms",
+    "resolution": "check_coverage matches by normalised substring in either direction or >=60% token overlap against the shorter side with at least two shared tokens; atoms the model lists as unclassified count as shown, not dropped",
+    "reasoning": "Deterministic, test-first, and tolerant of verbatim multi-sentence quotes while still flagging real gaps"
+  },
+  {
+    "ticket": "T-680",
+    "conflict": "Existing orchestrator/e2e test configs would hit the new default interactive requirements gate and a model call",
+    "resolution": "Those test configs set requirements.mode: passthrough and gates.requirements: auto_approve; fake epics default to requirement_ids [R-001]",
+    "reasoning": "Keeps their intent unchanged; the model path and gate are covered in test_requirements.py"
+  },
+  {
+    "ticket": "T-720",
+    "conflict": "The ticket says readiness gaps join the self-review interview under a shared cap but does not say how the first round is produced",
+    "resolution": "run_bounded_resolution_loop gained first_round (questions supplied without a model call) and LoopResult.rounds_asked; the readiness loop gets max_rounds minus the self-review's asked rounds, and its later rounds regenerate through the normal self-review call",
+    "reasoning": "Keeps one loop implementation, makes the cap genuinely shared, and spends no model call on questions the harness already knows; with no round left the stage raises immediately naming the cap"
+  },
+  {
+    "ticket": "T-720",
+    "conflict": "Brainstorm rounds are not counted in the shared cap",
+    "resolution": "Only the self-review loop's asked rounds are subtracted, per the ticket's wording ('the self-review loop instance')",
+    "reasoning": "Brainstorm and self-review are separate loop instances each bounded by brainstorm.max_rounds; the readiness loop joins the second"
+  },
+  {
+    "ticket": "T-700",
+    "conflict": "The ticket's flat exclude list would hide a legitimate nested package such as src/build/ from the reviewer",
+    "resolution": "snapshot_tree keeps the ticket's exclude set as a parameter, but spec, journal, dist, build and harness.config.yaml match only directly under the watched root; tool caches (.git, .venv, venv, node_modules, __pycache__, .*_cache) match at any depth",
+    "reasoning": "Hides harness bookkeeping and tool output without blinding the reviewer to real code under a directory that happens to be called build"
+  },
+  {
+    "ticket": "T-700",
+    "conflict": "A hand-edited guidelines.md at the gate could leave spec/checks.yaml stale",
+    "resolution": "The orchestrator re-derives checks.yaml from guidelines.md before every freeze check (sync_checks_yaml); a guidelines file without a checks block (pre-T-700) is left alone, an invalid block raises",
+    "reasoning": "guidelines.md is what the user approves; the frozen commands must match it"
+  },
+  {
+    "ticket": "T-700",
+    "conflict": "With declared checks there is no path-scoped lint command for an epic's pending acceptance tests",
+    "resolution": "The acceptance baseline lint step reports '(not declared)' and the baseline run uses e2e_test, else test (+ pending dir under append_paths); with no checks it stays ruff check + pytest as before",
+    "reasoning": "Never invent a lint invocation for a toolchain the guidelines did not describe"
+  },
+  {
+    "ticket": "T-700",
+    "conflict": "Existing guidelines fixtures lack the new mandatory checks block",
+    "resolution": "Shared tests/fakes/fake_guidelines.py supplies with_checks() (the Python defaults); orchestrator, e2e and guidelines-stage tests use it",
+    "reasoning": "The new contract is enforced for real guidelines output; the commands stay identical to before for those tests"
+  },
+  {
+    "ticket": "T-710",
+    "conflict": "models.requirements (T-680) named a route, but cli.build_orchestrator never built an adapter for it, so Stage 0a always called the concept model while budgeting the requirements route's model",
+    "resolution": "Orchestrator gained requirements_adapter (falls back to the concept adapter); cli.build_orchestrator builds it from models.requirements when set; _wrap_text_adapter now takes the whole ModelRoute so the model and its max_tokens stay together",
+    "reasoning": "Found while threading the real max_tokens: the ceiling and rate must come from the route the adapter was really built from; folded into T-710 because it is the same wiring"
+  },
+  {
+    "ticket": "T-740",
+    "conflict": "The ticket has the adapter call sandbox.run_agent, but the contract tests inject a process runner and must see the docker argv",
+    "resolution": "The adapter builds the docker argv with sandbox.build_docker_command(network=agent_network, env=passthrough) and executes it through its existing injected process_runner (same timeout and error path as the host mode); Sandbox.run_agent exists as specified for other callers and is unit-tested",
+    "reasoning": "One execution seam keeps host and container modes symmetric and testable without Docker"
+  },
+  {
+    "ticket": "T-740",
+    "conflict": "An in-container agent can only work at the mount path",
+    "resolution": "ClaudeCodeAdapter refuses (AdapterError) a run() workdir other than the sandbox root in container mode; inspect()/review() already use the project root",
+    "reasoning": "build_docker_command fixes -w at the mount path; mapping a sub-directory would need a new parameter the ticket does not ask for"
+  },
+  {
+    "ticket": "T-740",
+    "conflict": "The in-container smoke test needs Docker, the image with claude, and a key",
+    "resolution": "tests/contract/test_claude_code_in_container_smoke.py skips unless docker run <image> claude --version succeeds and ANTHROPIC_API_KEY is set; it was skipped in this environment (no Docker daemon)",
+    "reasoning": "Gated like the other real-adapter smoke tests (guidelines 4.2); real in-container execution is therefore unverified here"
   }
 ]

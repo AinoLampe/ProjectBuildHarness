@@ -8,6 +8,9 @@ change produces a new version and invalidates anything built on an older one.
 import hashlib
 from dataclasses import dataclass
 
+import yaml
+
+from harness.contracts import CheckCommands
 from harness.core.clock import Clock
 from harness.core.errors import FolderError
 from harness.folder import ProjectFolder
@@ -21,12 +24,20 @@ class FrozenSpec:
     version: str
     concept_hash: str
     guidelines_hash: str
+    project_state_hash: str | None = None
+    # the normalised requirements (T-680); `None` for specs frozen without them
+    requirements_hash: str | None = None
+    # the declared check commands (T-700); `None` for specs frozen without them
+    checks_hash: str | None = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class FrozenSpecContent(FrozenSpec):
     concept_text: str
     guidelines_text: str
+    project_state_text: str = ""
+    requirements_text: str = ""
+    checks: CheckCommands | None = None
 
 
 def _sha256(text: str) -> str:
@@ -56,6 +67,10 @@ def freeze_spec(folder: ProjectFolder, clock: Clock) -> FrozenSpec:
     concept_text = folder.read_text(folder.spec_concept_md, required=True)
     guidelines_text = folder.read_text(folder.spec_guidelines_md, required=True)
     assert concept_text is not None and guidelines_text is not None  # required=True guarantees
+    project_state_text = folder.read_text(folder.spec_project_state_md, required=False)
+
+    requirements_text = folder.read_text(folder.spec_requirements_normalised_md, required=False)
+    checks_text = folder.read_text(folder.spec_checks_yaml, required=False)
 
     version = _next_free_version(folder, clock.now().strftime(_VERSION_FORMAT))
     version_dir = folder.spec_lock_dir / version
@@ -65,15 +80,37 @@ def freeze_spec(folder: ProjectFolder, clock: Clock) -> FrozenSpec:
 
     concept_hash = _sha256(concept_text)
     guidelines_hash = _sha256(guidelines_text)
+    project_state_hash: str | None = None
+    if project_state_text is not None:
+        folder.write_text(version_dir / "project-state.md", project_state_text)
+        project_state_hash = _sha256(project_state_text)
+    requirements_hash: str | None = None
+    if requirements_text is not None:
+        folder.write_text(version_dir / "requirements-normalised.md", requirements_text)
+        requirements_hash = _sha256(requirements_text)
+    checks_hash: str | None = None
+    if checks_text is not None:
+        folder.write_text(version_dir / "checks.yaml", checks_text)
+        checks_hash = _sha256(checks_text)
     folder.write_json(
         version_dir / "manifest.json",
         {
             "version": version,
             "concept_hash": concept_hash,
             "guidelines_hash": guidelines_hash,
+            "project_state_hash": project_state_hash,
+            "requirements_hash": requirements_hash,
+            "checks_hash": checks_hash,
         },
     )
-    return FrozenSpec(version=version, concept_hash=concept_hash, guidelines_hash=guidelines_hash)
+    return FrozenSpec(
+        version=version,
+        concept_hash=concept_hash,
+        guidelines_hash=guidelines_hash,
+        project_state_hash=project_state_hash,
+        requirements_hash=requirements_hash,
+        checks_hash=checks_hash,
+    )
 
 
 def read_frozen(folder: ProjectFolder, version: str) -> FrozenSpecContent:
@@ -90,12 +127,48 @@ def read_frozen(folder: ProjectFolder, version: str) -> FrozenSpecContent:
     if _sha256(guidelines_text) != manifest["guidelines_hash"]:
         raise FolderError(f"frozen guidelines.md at {version_dir} no longer matches its hash")
 
+    project_state_hash = manifest.get("project_state_hash")
+    project_state_text = ""
+    if project_state_hash is not None:
+        text = folder.read_text(version_dir / "project-state.md", required=True)
+        assert text is not None
+        if _sha256(text) != project_state_hash:
+            raise FolderError(
+                f"frozen project-state.md at {version_dir} no longer matches its hash"
+            )
+        project_state_text = text
+
+    requirements_hash = manifest.get("requirements_hash")
+    requirements_text = ""
+    if requirements_hash is not None:
+        text = folder.read_text(version_dir / "requirements-normalised.md", required=True)
+        assert text is not None
+        if _sha256(text) != requirements_hash:
+            raise FolderError(
+                f"frozen requirements-normalised.md at {version_dir} no longer matches its hash"
+            )
+        requirements_text = text
+
+    checks_hash = manifest.get("checks_hash")
+    checks: CheckCommands | None = None
+    if checks_hash is not None:
+        checks_text = folder.read_text(version_dir / "checks.yaml", required=True)
+        assert checks_text is not None
+        if _sha256(checks_text) != checks_hash:
+            raise FolderError(f"frozen checks.yaml at {version_dir} no longer matches its hash")
+        checks = CheckCommands.model_validate(yaml.safe_load(checks_text))
     return FrozenSpecContent(
         version=version,
         concept_hash=manifest["concept_hash"],
         guidelines_hash=manifest["guidelines_hash"],
+        project_state_hash=project_state_hash,
         concept_text=concept_text,
         guidelines_text=guidelines_text,
+        project_state_text=project_state_text,
+        requirements_hash=requirements_hash,
+        requirements_text=requirements_text,
+        checks_hash=checks_hash,
+        checks=checks,
     )
 
 

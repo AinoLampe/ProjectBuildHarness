@@ -5,30 +5,26 @@ from pathlib import Path
 import pytest
 
 from harness.adapters.text import GenerationResult, TokenUsage
-from harness.core.errors import FolderError, StageError
+from harness.contracts import InterviewRound
+from harness.core.errors import FolderError
 from harness.folder import ProjectFolder
 from harness.stages.concept import ConceptStage
+from tests.fakes.fake_interview import (
+    ALL_READY_JSON,
+    auto_answers,
+    questions_json,
+    recording_answers,
+)
 from tests.fakes.fake_text import FakeTextAdapter
 
-NO_BLOCKING_QUESTIONS = """
-## Assumptions (proceeding unless corrected)
-- [low] Single relational DB.
-
-## Decisions needed (blocking)
-
-## Suggested improvements (optional)
-- [low] Add caching.
-"""
-
-WITH_BLOCKING_QUESTIONS = """
-## Assumptions (proceeding unless corrected)
-- [low] Single relational DB.
-
-## Decisions needed (blocking)
-- [high] Auth: cookies or JWT?
-
-## Suggested improvements (optional)
-"""
+NO_BLOCKING_QUESTIONS = questions_json(
+    assumptions=(("A-1", "low", "Single relational DB."),),
+    suggestions=(("S-1", "low", "Add caching."),),
+)
+WITH_BLOCKING_QUESTIONS = questions_json(
+    assumptions=(("A-1", "low", "Single relational DB."),),
+    blocking=(("Q-1", "high", "Auth: cookies or JWT?"),),
+)
 
 READY_CONCEPT_WITH_PHASING = """# Concept
 
@@ -58,8 +54,6 @@ stop_after_active_phase: true
 ```
 """
 
-NOT_READY_CONCEPT = "# Concept\n\nJust prose, no structure at all.\n"
-
 
 def gen(text: str) -> GenerationResult:
     return GenerationResult(text=text, usage=TokenUsage(10, 20))
@@ -68,15 +62,20 @@ def gen(text: str) -> GenerationResult:
 def test_concept_stage_emits_exactly_its_declared_outputs(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.requirements_md, "build a thing")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     adapter = FakeTextAdapter(
         script=[
             gen(NO_BLOCKING_QUESTIONS),  # brainstorm
             gen(READY_CONCEPT_WITH_PHASING),  # concept write
             gen(NO_BLOCKING_QUESTIONS),  # self-review
+            gen(ALL_READY_JSON),  # readiness
         ]
     )
     stage = ConceptStage(
-        folder=folder, max_rounds=3, ask_user=lambda _q: pytest.fail("should not be asked")
+        phasing_policy="concept_decides",
+        folder=folder,
+        max_rounds=3,
+        ask_user=lambda _q: pytest.fail("should not be asked"),
     )
 
     result = stage.run(folder, adapter, rendered_prompt="")
@@ -94,25 +93,29 @@ def test_concept_stage_emits_exactly_its_declared_outputs(tmp_path: Path) -> Non
         "concept.md",
         "open-questions.md",
         "phasing.yaml",
+        "project-state.md",  # written by the test as the declared input
     ]
 
 
 def test_concept_stage_round_cap_exhaustion_records_documented_assumptions(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.requirements_md, "build a thing")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     adapter = FakeTextAdapter(
         script=[
             gen(WITH_BLOCKING_QUESTIONS),  # brainstorm round 1
             gen(WITH_BLOCKING_QUESTIONS),  # brainstorm round 2 (cap=2 -> exhausted here)
             gen(READY_CONCEPT_WITH_PHASING),  # concept write
             gen(NO_BLOCKING_QUESTIONS),  # self-review
+            gen(ALL_READY_JSON),  # readiness
         ]
     )
-    asked: list[str] = []
+    asked: list[InterviewRound] = []
     stage = ConceptStage(
+        phasing_policy="concept_decides",
         folder=folder,
         max_rounds=2,
-        ask_user=lambda q: (asked.append(q), "an answer")[1],
+        ask_user=recording_answers(asked),
     )
 
     result = stage.run(folder, adapter, rendered_prompt="")
@@ -124,6 +127,7 @@ def test_concept_stage_round_cap_exhaustion_records_documented_assumptions(tmp_p
 def test_concept_stage_self_review_can_re_enter_the_loop(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.requirements_md, "build a thing")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     adapter = FakeTextAdapter(
         script=[
             gen(NO_BLOCKING_QUESTIONS),  # brainstorm
@@ -131,11 +135,15 @@ def test_concept_stage_self_review_can_re_enter_the_loop(tmp_path: Path) -> None
             gen(WITH_BLOCKING_QUESTIONS),  # self-review round 1: new blocking question
             gen(NO_BLOCKING_QUESTIONS),  # self-review round 2: resolved
             gen(READY_CONCEPT_WITH_PHASING + "\n## Revised\nIncorporated feedback."),  # revision
+            gen(ALL_READY_JSON),  # readiness
         ]
     )
-    asked: list[str] = []
+    asked: list[InterviewRound] = []
     stage = ConceptStage(
-        folder=folder, max_rounds=3, ask_user=lambda q: (asked.append(q), "resolved")[1]
+        phasing_policy="concept_decides",
+        folder=folder,
+        max_rounds=3,
+        ask_user=recording_answers(asked, "resolved"),
     )
 
     stage.run(folder, adapter, rendered_prompt="")
@@ -145,34 +153,22 @@ def test_concept_stage_self_review_can_re_enter_the_loop(tmp_path: Path) -> None
     assert "Incorporated feedback" in concept_text
 
 
-def test_concept_not_ready_raises_stage_error(tmp_path: Path) -> None:
-    folder = ProjectFolder(tmp_path)
-    folder.write_text(folder.requirements_md, "build a thing")
-    adapter = FakeTextAdapter(
-        script=[
-            gen(NO_BLOCKING_QUESTIONS),  # brainstorm
-            gen(NOT_READY_CONCEPT),  # concept write — fails the readiness checklist
-            gen(NO_BLOCKING_QUESTIONS),  # self-review
-        ]
-    )
-    stage = ConceptStage(folder=folder, max_rounds=3, ask_user=lambda _q: "n/a")
-
-    with pytest.raises(StageError):
-        stage.run(folder, adapter, rendered_prompt="")
-
-
 def test_concept_stage_input_is_only_requirements_and_instructions(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.requirements_md, "build a thing")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     folder.write_text(folder.spec_guidelines_md, "must not be read by stage 1a")
     adapter = FakeTextAdapter(
         script=[
             gen(NO_BLOCKING_QUESTIONS),
             gen(READY_CONCEPT_WITH_PHASING),
             gen(NO_BLOCKING_QUESTIONS),
+            gen(ALL_READY_JSON),
         ]
     )
-    stage = ConceptStage(folder=folder, max_rounds=3, ask_user=lambda _q: "n/a")
+    stage = ConceptStage(
+        phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=auto_answers
+    )
     stage.run(folder, adapter, rendered_prompt="")
 
     for _prompt, files in adapter.calls:
@@ -182,6 +178,7 @@ def test_concept_stage_input_is_only_requirements_and_instructions(tmp_path: Pat
 def test_concept_stage_with_no_phasing_needed(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.requirements_md, "build a thing")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
     no_phasing_concept = READY_CONCEPT_WITH_PHASING.replace(
         "```yaml\nphases:\n  - id: phase-1\n    name: MVP\n    scope: core\n    active: true\n"
         "stop_after_active_phase: true\n```",
@@ -192,9 +189,12 @@ def test_concept_stage_with_no_phasing_needed(tmp_path: Path) -> None:
             gen(NO_BLOCKING_QUESTIONS),
             gen(no_phasing_concept),
             gen(NO_BLOCKING_QUESTIONS),
+            gen(ALL_READY_JSON),
         ]
     )
-    stage = ConceptStage(folder=folder, max_rounds=3, ask_user=lambda _q: "n/a")
+    stage = ConceptStage(
+        phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=auto_answers
+    )
     stage.run(folder, adapter, rendered_prompt="")
 
     phasing = folder.spec_phasing_yaml.read_text(encoding="utf-8")
@@ -204,7 +204,10 @@ def test_concept_stage_with_no_phasing_needed(tmp_path: Path) -> None:
 def test_writing_an_undeclared_output_is_rejected_by_the_guard(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.requirements_md, "build a thing")
-    stage = ConceptStage(folder=folder, max_rounds=3, ask_user=lambda _q: "n/a")
+    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
+    stage = ConceptStage(
+        phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=auto_answers
+    )
     from harness.stages.base import declared_io_for
 
     guard = declared_io_for(stage, folder)

@@ -42,7 +42,8 @@ def test_real_review_on_a_real_file_returns_a_parseable_verdict(tmp_path: Path) 
         objective_results="tests green",
         prompt=(
             'Check that hello.txt exists and contains "hi". '
-            'Respond with exactly one JSON object: {"pass": bool, "reasons": [string]}.'
+            'Respond with exactly one JSON object: {"round": 1, "verdict": "pass", '
+            '"findings": [], "summary": "ok"}.'
         ),
     )
     assert result.passed is True

@@ -8,6 +8,7 @@ import pytest
 from harness.adapters.claude_code import ReviewResult
 from harness.adapters.coding import AgentResult
 from harness.adapters.text import TokenUsage
+from harness.contracts import Epic
 from harness.core.clock import FrozenClock
 from harness.core.errors import EscalationRequired, StageError
 from harness.folder import ProjectFolder
@@ -15,7 +16,10 @@ from harness.freeze import freeze_spec
 from harness.journal import ProgressEntry, latest_escalation_for, record_progress
 from harness.sandbox import CommandResult, Sandbox
 from harness.stages.implement import ImplementStage
-from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun
+from harness.stages.tickets import render_epic_md
+from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
+from tests.fakes.fake_reviewer import review_result
+from tests.fakes.fake_tickets import epic_json
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -66,7 +70,12 @@ class RecordingSandbox(Sandbox):
 
 
 def make_agent_result(summary: str = "did it") -> AgentResult:
-    return AgentResult(success=True, summary=summary, usage=TokenUsage(1, 1), cost_usd=0.0)
+    return agent_ok(summary)
+
+
+def write_epic(folder: ProjectFolder, epic_id: str = "E01") -> None:
+    epic = Epic.model_validate(epic_json(epic_id, "core"))
+    folder.write_text(folder.spec_epic_md(epic.id, epic.slug), render_epic_md(epic))
 
 
 def setup_project(tmp_path: Path) -> tuple[ProjectFolder, str]:
@@ -77,23 +86,27 @@ def setup_project(tmp_path: Path) -> tuple[ProjectFolder, str]:
     frozen = freeze_spec(folder, FrozenClock(FIXED))
     folder.write_text(
         folder.spec_tickets_dir / "010-scaffolding.md",
-        "# T-010\n\n## Connections\n- depends on:\n- blocks: 020\n",
+        "# T-010\n\n### Epic\nE01\n\n## Connections\n- depends on:\n- blocks: 020\n",
     )
     folder.write_text(
         folder.spec_tickets_dir / "020-core.md",
-        "# T-020\n\n## Connections\n- depends on: 010\n",
+        "# T-020\n\n### Epic\nE01\n\n## Connections\n- depends on: 010\n",
     )
+    write_epic(folder)
     return folder, frozen.version
 
 
-def make_stage(folder: ProjectFolder, version: str, *, retry_budget: int = 2) -> ImplementStage:
+def make_stage(
+    folder: ProjectFolder, version: str, *, max_review_rounds: int = 3
+) -> ImplementStage:
     return ImplementStage(
+        epics_acceptance_tests=False,
         folder=folder,
         frozen_version=version,
         clock=FrozenClock(FIXED),
         sandbox=ScriptedSandbox(folder.root),
         reviewer=FakeReviewerAdapter(verdicts=[]),
-        retry_budget=retry_budget,
+        max_review_rounds=max_review_rounds,
     )
 
 
@@ -103,7 +116,7 @@ def test_tickets_run_in_build_order(tmp_path: Path) -> None:
         script=[ScriptedRun(result=make_agent_result()) for _ in range(3)]  # 2 tickets + final pass
     )
     reviewer = FakeReviewerAdapter(
-        verdicts=[ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))]
+        verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
     )
     stage = make_stage(folder, version)
     stage.reviewer = reviewer
@@ -122,11 +135,11 @@ def test_retry_then_success(tmp_path: Path) -> None:
     )
     reviewer = FakeReviewerAdapter(
         verdicts=[
-            ReviewResult(passed=False, reasons=["fix it"], usage=TokenUsage(0, 0)),
-            ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0)),
+            review_result(passed=False, reasons=["fix it"], usage=TokenUsage(0, 0)),
+            review_result(passed=True, reasons=[], usage=TokenUsage(0, 0)),
         ]
     )
-    stage = make_stage(folder, version, retry_budget=2)
+    stage = make_stage(folder, version, max_review_rounds=3)
     stage.reviewer = reviewer
 
     stage.run(folder, coding_agent, rendered_prompt="")
@@ -141,22 +154,22 @@ def test_retry_budget_exhaustion_escalates_and_stops(tmp_path: Path) -> None:
         script=[ScriptedRun(result=make_agent_result()) for _ in range(5)]
     )
     reviewer = FakeReviewerAdapter(
-        verdicts=[ReviewResult(passed=False, reasons=["always fails"], usage=TokenUsage(0, 0))]
+        verdicts=[review_result(passed=False, reasons=["always fails"], usage=TokenUsage(0, 0))]
     )
-    stage = make_stage(folder, version, retry_budget=1)
+    stage = make_stage(folder, version, max_review_rounds=2)
     stage.reviewer = reviewer
 
     with pytest.raises(EscalationRequired):
         stage.run(folder, coding_agent, rendered_prompt="")
 
-    # only T-010 was attempted (2 = retry_budget+1 attempts); T-020 never reached
+    # only T-010 was attempted (2 = max_review_rounds); T-020 never reached
     assert reviewer.calls == ["T-010", "T-010"]
 
     escalation = latest_escalation_for(folder, "T-010")
     assert escalation is not None
-    assert escalation.kind == "retry_exhausted"
+    assert escalation.kind == "review_exhausted"
     assert escalation.resolution is None
-    assert "always fails" in escalation.context
+    assert any("always fails" in f.description for f in escalation.ledger)
 
 
 def test_crash_and_resume_skips_completed_tickets(tmp_path: Path) -> None:
@@ -167,7 +180,7 @@ def test_crash_and_resume_skips_completed_tickets(tmp_path: Path) -> None:
     # through the read-only reviewer, not adapter.run()
     coding_agent = FakeCodingAgent(script=[ScriptedRun(result=make_agent_result())])
     reviewer = FakeReviewerAdapter(
-        verdicts=[ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))]
+        verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
     )
     stage = make_stage(folder, version)
     stage.reviewer = reviewer
@@ -175,7 +188,7 @@ def test_crash_and_resume_skips_completed_tickets(tmp_path: Path) -> None:
     stage.run(folder, coding_agent, rendered_prompt="")
 
     assert len(coding_agent.calls) == 1  # only T-020's implementation
-    assert reviewer.calls == ["T-020", "__final_acceptance__"]
+    assert reviewer.calls == ["T-020", "E01::close", "__final_acceptance__"]
 
 
 def test_final_acceptance_pass_surfaces_drift(tmp_path: Path) -> None:
@@ -190,9 +203,10 @@ def test_final_acceptance_pass_surfaces_drift(tmp_path: Path) -> None:
     )
     reviewer = FakeReviewerAdapter(
         verdicts=[
-            ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0)),  # T-010's gate
-            ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0)),  # T-020's gate
-            ReviewResult(
+            review_result(passed=True, reasons=[], usage=TokenUsage(0, 0)),  # T-010's gate
+            review_result(passed=True, reasons=[], usage=TokenUsage(0, 0)),  # T-020's gate
+            review_result(passed=True, reasons=[], usage=TokenUsage(0, 0)),  # E01's close review
+            review_result(
                 passed=False,
                 reasons=["missing a required endpoint"],
                 usage=TokenUsage(0, 0),
@@ -230,7 +244,7 @@ def test_reviewer_receives_the_real_changed_files_not_a_static_src_dir(tmp_path:
         ]
     )
     reviewer = FakeReviewerAdapter(
-        verdicts=[ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))]
+        verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
     )
     stage = make_stage(folder, version)
     stage.reviewer = reviewer
@@ -253,16 +267,19 @@ def test_declared_test_scope_runs_pytest_scoped_not_the_whole_suite(tmp_path: Pa
     folder.write_text(folder.spec_concept_md, "# Concept")
     folder.write_text(folder.spec_guidelines_md, "# Guidelines")
     frozen = freeze_spec(folder, FrozenClock(FIXED))
+    write_epic(folder)
     folder.write_text(
         folder.spec_tickets_dir / "010-scaffolding.md",
-        "# T-010\n\n## Connections\n- depends on:\n\n### Tests\n- tests/unit/test_dag.py\n",
+        "# T-010\n\n### Epic\nE01\n\n## Connections\n- depends on:\n\n"
+        "### Tests\n- tests/unit/test_dag.py\n",
     )
     sandbox = RecordingSandbox(folder.root)
     coding_agent = FakeCodingAgent(script=[ScriptedRun(result=make_agent_result())])
     reviewer = FakeReviewerAdapter(
-        verdicts=[ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))]
+        verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
     )
     stage = ImplementStage(
+        epics_acceptance_tests=False,
         folder=folder,
         frozen_version=frozen.version,
         clock=FrozenClock(FIXED),
@@ -285,9 +302,10 @@ def test_final_full_suite_failure_after_all_gates_pass_raises(tmp_path: Path) ->
         script=[ScriptedRun(result=make_agent_result()), ScriptedRun(result=make_agent_result())]
     )
     reviewer = FakeReviewerAdapter(
-        verdicts=[ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))]
+        verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
     )
     stage = ImplementStage(
+        epics_acceptance_tests=False,
         folder=folder,
         frozen_version=version,
         clock=FrozenClock(FIXED),
@@ -297,16 +315,16 @@ def test_final_full_suite_failure_after_all_gates_pass_raises(tmp_path: Path) ->
     # simulate the full-suite pytest run failing even though every ticket's
     # own (scoped-or-full, per its declared Tests section) gate passed.
     # Neither T-010 nor T-020 declares a ### Tests section, so both their
-    # own gates already fall back to a bare "pytest" (full-suite) call —
-    # only the *third* bare-pytest call (the T-520 final regression check)
-    # should be made to fail.
+    # own gates already fall back to a bare "pytest" (full-suite) call, and
+    # the epic gate runs one more — only the *fourth* bare-pytest call (the
+    # final regression net) should be made to fail.
     bare_pytest_calls = {"n": 0}
     original_run = sandbox.run
 
     def flaky_run(command: list[str], *, timeout_s: float | None = None) -> CommandResult:
         if command == ["pytest"]:
             bare_pytest_calls["n"] += 1
-            if bare_pytest_calls["n"] > 2:
+            if bare_pytest_calls["n"] > 3:
                 return CommandResult(exit_code=1, stdout="", stderr="regression!")
         return original_run(command, timeout_s=timeout_s)
 
@@ -361,9 +379,9 @@ def test_resolving_an_escalation_injects_the_answer_and_gets_a_fresh_retry_budge
         script=[ScriptedRun(result=make_agent_result()) for _ in range(3)]
     )
     reviewer = FakeReviewerAdapter(
-        verdicts=[ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))]
+        verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
     )
-    stage = make_stage(folder, version, retry_budget=1)
+    stage = make_stage(folder, version, max_review_rounds=2)
     stage.reviewer = reviewer
 
     stage.run(folder, coding_agent, rendered_prompt="")

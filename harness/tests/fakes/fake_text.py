@@ -17,6 +17,17 @@ class FakeTextAdapter:
         self.calls: list[tuple[str, dict[str, str]]] = []
         self.templates: list[tuple[str, str]] = []
 
+    def queue(self, *items: GenerationResult | Exception, front: bool = False) -> None:
+        """Add scripted results after the pending ones (or before, with `front`)."""
+        if front:
+            self._script[self._index : self._index] = list(items)
+        else:
+            self._script.extend(items)
+
+    def keep_pending(self, count: int) -> None:
+        """Drop all but the next `count` pending results."""
+        del self._script[self._index + count :]
+
     def generate(
         self,
         prompt: str,

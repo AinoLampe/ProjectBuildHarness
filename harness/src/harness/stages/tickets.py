@@ -1,155 +1,219 @@
-"""Stage 2 — implementation tickets (concept §9): from the frozen spec,
-write the overview/index ticket and one ticket per problem for the active
-phase only, validated against the ticket DAG.
+"""Stage 2 — epics and implementation tickets (concept v1.1 section 9): from
+the frozen spec, one `epic_plan` call produces the epic plan (overview prose
+plus at least one epic), then one `epic_tickets` call per epic, in epic order,
+produces that epic's tickets. Both are validated contracts; the harness
+renders the files, so the mandatory `### Epic`, `### Tests` and
+`### Connections` sections cannot be forgotten by the model (T-640).
 """
 
-import re
 import zipfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
 import yaml
 
 from harness.adapters.text import TextStageAdapter
+from harness.contracts import Epic, EpicPlan, TicketItem, TicketSet, parse_structured
 from harness.core.clock import Clock
-from harness.core.errors import DagReferenceError, StageError
-from harness.dag import TicketNode, normalise_ticket_id, topological_order
+from harness.core.errors import DagReferenceError, EpicClosureError, StageError
+from harness.dag import TicketNode, topological_order
 from harness.folder import ProjectFolder
 from harness.freeze import is_stale, read_frozen
 from harness.journal import DecisionRecord, record_decision
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.stages.base import StageResult, declared_io_for
-
-_TICKET_HEADER_RE = re.compile(
-    r"^##\s*TICKET:\s*(\d{3})-([a-z0-9-]+)\s*$", re.IGNORECASE | re.MULTILINE
-)
-_CONNECTIONS_LINE_RE = re.compile(r"-\s*(depends on|blocks|relates to)\s*:\s*(.*)", re.IGNORECASE)
+from harness.stages.requirements import parse_requirement_lines
 
 
-@dataclass(frozen=True)
-class ParsedTicket:
-    id: str
-    slug: str
-    body: str
-    phase: str | None
-    depends_on: list[str] = field(default_factory=list[str])
-    blocks: list[str] = field(default_factory=list[str])
-    relates_to: list[str] = field(default_factory=list[str])
+def _epic_order(plan: EpicPlan) -> list[str]:
+    """Topological order of the epic DAG; `DagReferenceError` for an unknown
+    epic dependency, `DagCycleError` for a cycle."""
+    return topological_order(
+        [TicketNode(id=e.id, depends_on=list(e.depends_on_epics)) for e in plan.epics]
+    )
 
 
-def _parse_id_list(raw: str) -> list[str]:
-    return [normalise_ticket_id(item) for item in raw.split(",") if item.strip()]
+def validate_epic_plan(plan: EpicPlan) -> list[str]:
+    """The epic ids in build order (pure; raises on a bad epic graph)."""
+    return _epic_order(plan)
 
 
-def _parse_connections(body: str) -> tuple[list[str], list[str], list[str]]:
-    depends_on: list[str] = []
-    blocks: list[str] = []
-    relates_to: list[str] = []
-    for line in body.splitlines():
-        match = _CONNECTIONS_LINE_RE.match(line.strip())
-        if match is None:
-            continue
-        kind, ids_text = match.group(1).lower(), match.group(2)
-        ids = _parse_id_list(ids_text)
-        if kind == "depends on":
-            depends_on = ids
-        elif kind == "blocks":
-            blocks = ids
-        elif kind == "relates to":
-            relates_to = ids
-    return depends_on, blocks, relates_to
+def uncovered_must_requirements(plan: EpicPlan, requirements_md: str) -> list[str]:
+    """Ids of `must` requirements (read from the frozen normalised file)
+    that no epic lists in `requirement_ids` (T-680). Empty when the spec was
+    frozen without normalised requirements."""
+    covered = {rid for epic in plan.epics for rid in epic.requirement_ids}
+    return [
+        line.id
+        for line in parse_requirement_lines(requirements_md)
+        if line.priority == "must" and line.id not in covered
+    ]
 
 
-def _parse_phase(body: str) -> str | None:
-    match = re.search(r"###\s*phase\s*\n(.*?)(?=\n###\s|\Z)", body, re.IGNORECASE | re.DOTALL)
-    if match is None:
-        return None
-    phase = match.group(1).strip()
-    return phase or None
-
-
-def parse_tickets_response(text: str) -> list[ParsedTicket]:
-    """Split the model's response into one `ParsedTicket` per `## TICKET:
-    NNN-slug` block, extracting its declared phase and Connections."""
-    headers = list(_TICKET_HEADER_RE.finditer(text))
-    tickets: list[ParsedTicket] = []
-    for index, header_match in enumerate(headers):
-        start = header_match.end()
-        end = headers[index + 1].start() if index + 1 < len(headers) else len(text)
-        body = text[start:end].strip()
-        depends_on, blocks, relates_to = _parse_connections(body)
-        tickets.append(
-            ParsedTicket(
-                id=header_match.group(1),
-                slug=header_match.group(2),
-                body=body,
-                phase=_parse_phase(body),
-                depends_on=depends_on,
-                blocks=blocks,
-                relates_to=relates_to,
+def validate_epic_tickets(epic: Epic, tickets: list[TicketItem], taken_ids: set[str]) -> None:
+    """One epic's batch: at least one ticket, all naming this epic, ids
+    unique across the whole plan."""
+    if not tickets:
+        raise StageError(f"epic {epic.id} was given no tickets; every epic needs at least one")
+    for ticket in tickets:
+        if ticket.epic != epic.id:
+            raise StageError(
+                f"ticket {ticket.id} names epic {ticket.epic!r} but was written for epic "
+                f"{epic.id!r} — every ticket belongs to exactly one known epic"
             )
-        )
-    return tickets
+        if ticket.id in taken_ids:
+            raise StageError(f"duplicate ticket id {ticket.id!r} (in epic {epic.id})")
+        taken_ids.add(ticket.id)
 
 
-def _dropped_cross_phase_edges(
-    scoped_tickets: list[ParsedTicket], scoped_ids: set[str]
-) -> list[str]:
+def check_epic_closure(plan: EpicPlan, tickets: list[TicketItem]) -> None:
+    """A ticket may depend on a ticket of another epic only if its epic
+    declares a dependency on that epic. Unknown references raise
+    `DagReferenceError` first."""
+    by_id = {t.id: t for t in tickets}
+    epics = {e.id: e for e in plan.epics}
+    for ticket in tickets:
+        for ref in (*ticket.connections.depends_on, *ticket.connections.blocks):
+            if ref not in by_id:
+                raise DagReferenceError(
+                    f"ticket {ticket.id!r} references unknown ticket id {ref!r} — no such "
+                    "ticket was produced by this stage"
+                )
+    for ticket in tickets:
+        for ref in ticket.connections.depends_on:
+            other = by_id[ref]
+            if other.epic != ticket.epic and other.epic not in epics[ticket.epic].depends_on_epics:
+                raise EpicClosureError(
+                    f"ticket {ticket.id} (epic {ticket.epic}) depends on ticket {other.id} "
+                    f"(epic {other.epic}), but epic {ticket.epic} does not declare a "
+                    f"dependency on epic {other.epic}"
+                )
+        for ref in ticket.connections.blocks:
+            other = by_id[ref]
+            if ticket.epic != other.epic and ticket.epic not in epics[other.epic].depends_on_epics:
+                raise EpicClosureError(
+                    f"ticket {ticket.id} (epic {ticket.epic}) blocks ticket {other.id} "
+                    f"(epic {other.epic}), but epic {other.epic} does not declare a "
+                    f"dependency on epic {ticket.epic}"
+                )
+
+
+def _dropped_cross_phase_edges(scoped: list[TicketItem], scoped_ids: set[str]) -> list[str]:
     """Connections referencing a ticket outside `scoped_ids` (a deferred
-    phase, or the overview) — dropped from ordering, not fatal (T-360)."""
+    phase) — dropped from ordering, not fatal (T-360)."""
     dropped: list[str] = []
-    for t in scoped_tickets:
-        for ref in (*t.depends_on, *t.blocks):
+    for t in scoped:
+        for ref in (*t.connections.depends_on, *t.connections.blocks):
             if ref not in scoped_ids:
                 dropped.append(f"{t.id} -> {ref}")
     return dropped
 
 
 def validate_build_order(
-    all_tickets: list[ParsedTicket], scoped_tickets: list[ParsedTicket]
+    all_tickets: list[TicketItem], scoped_tickets: list[TicketItem]
 ) -> tuple[list[str], list[str]]:
-    """Validate every Connections reference across `all_tickets` (T-080's
-    `DagReferenceError` catches a genuinely unknown/dangling id — including
-    across the overview), then produce the topological build order for
-    `scoped_tickets` only. A reference satisfied by a ticket outside the
-    scoped set (a deferred phase, or the overview) is a legitimate cross-
-    phase dependency, not a cycle or an error: it is dropped from ordering
-    and returned as `dropped_edges` for the caller to journal.
-
-    Returns `(build_order, dropped_edges)`."""
+    """Validate every Connections reference across `all_tickets`
+    (`DagReferenceError` for a dangling id), then produce the topological
+    build order for `scoped_tickets` only. A reference satisfied by a
+    ticket outside the scoped set (a deferred phase) is a legitimate cross-
+    phase dependency: dropped from ordering and returned as `dropped_edges`
+    for the caller to journal. Returns `(build_order, dropped_edges)`."""
     all_ids = {t.id for t in all_tickets}
     for t in all_tickets:
-        for ref in (*t.depends_on, *t.blocks):
+        for ref in (*t.connections.depends_on, *t.connections.blocks):
             if ref not in all_ids:
                 raise DagReferenceError(
                     f"ticket {t.id!r} references unknown ticket id {ref!r} — no such "
                     "ticket was produced by this stage"
                 )
-
-    scoped_ids = {t.id for t in scoped_tickets if t.id != "000"}
+    scoped_ids = {t.id for t in scoped_tickets}
     dropped_edges = _dropped_cross_phase_edges(scoped_tickets, scoped_ids)
     nodes = [
         TicketNode(
             id=t.id,
-            depends_on=[d for d in t.depends_on if d in scoped_ids],
-            blocks=[b for b in t.blocks if b in scoped_ids],
-            relates_to=[],
+            depends_on=[d for d in t.connections.depends_on if d in scoped_ids],
+            blocks=[b for b in t.connections.blocks if b in scoped_ids],
         )
         for t in scoped_tickets
-        if t.id != "000"
     ]
     return topological_order(nodes), dropped_edges
 
 
-def filter_active_phase(
-    tickets: list[ParsedTicket], active_phase: str | None
-) -> list[ParsedTicket]:
-    """Keep the overview ticket and any ticket whose declared phase matches
-    `active_phase` (or has no phase tag at all). Other phases are deferred."""
+def filter_active_phase(tickets: list[TicketItem], active_phase: str | None) -> list[TicketItem]:
+    """Keep tickets whose declared phase matches `active_phase` (or that
+    have no phase tag at all). Other phases are deferred."""
     if active_phase is None:
         return list(tickets)
-    return [t for t in tickets if t.id == "000" or t.phase is None or t.phase == active_phase]
+    return [t for t in tickets if t.phase is None or t.phase == active_phase]
+
+
+def _one_line_goal(body: str) -> str:
+    lines = [ln.strip() for ln in body.splitlines()]
+    content = [ln for ln in lines if ln and not ln.startswith("#")]
+    return content[0] if content else "(no goal given)"
+
+
+def _ids_text(ids: list[str]) -> str:
+    return ", ".join(ids)
+
+
+def render_ticket_md(item: TicketItem) -> str:
+    """The ticket file: the model's prose, then the harness-rendered
+    mandatory `### Epic`, optional `### Phase`, `### Tests` and
+    `### Connections` sections (parsed back by `parse_ticket_file`)."""
+    parts = [item.body.rstrip(), f"### Epic\n{item.epic}"]
+    if item.phase:
+        parts.append(f"### Phase\n{item.phase}")
+    parts.append("### Tests\n" + "\n".join(f"- {path}" for path in item.tests))
+    conn = item.connections
+    parts.append(
+        "### Connections\n"
+        f"- depends on: {_ids_text(conn.depends_on)}\n"
+        f"- blocks: {_ids_text(conn.blocks)}\n"
+        f"- relates to: {_ids_text(conn.relates_to)}"
+    )
+    return "\n\n".join(parts) + "\n"
+
+
+def render_epic_md(epic: Epic, ticket_ids: list[str] | None = None) -> str:
+    """The epic file (`spec/tickets/epics/E0N-<slug>.md`); `ticket_ids` is
+    filled in once the epic's tickets are known."""
+    scenarios = "\n".join(f"- {sc}" for sc in epic.acceptance_scenarios)
+    tickets = "\n".join(f"- {tid}" for tid in ticket_ids or [])
+    requirements = (
+        f"### Requirements\n{chr(10).join(f'- {rid}' for rid in epic.requirement_ids)}\n\n"
+        if epic.requirement_ids
+        else ""
+    )
+    return (
+        f"# {epic.id} — {epic.slug}\n\n"
+        f"### Epic\n{epic.id}\n\n"
+        f"### Goal\n{epic.goal}\n\n"
+        f"### Capability\n{epic.capability}\n\n"
+        f"### Depends on epics\n- depends on epics: {_ids_text(epic.depends_on_epics)}\n\n"
+        f"### Acceptance scenarios\n{scenarios}\n\n"
+        f"### Definition of done\n{epic.definition_of_done}\n\n"
+        f"{requirements}"
+        f"### Tickets\n{tickets}\n"
+    )
+
+
+def render_overview_md(
+    plan: EpicPlan, order: list[str], tickets_by_epic: dict[str, list[str]] | None = None
+) -> str:
+    """The model's overview prose plus the harness-rendered `## Epics`
+    section: epic order and, once known, each epic's ticket ids."""
+    by_id = {e.id: e for e in plan.epics}
+    lines = ["## Epics", "", "Build order: " + " -> ".join(order), ""]
+    for index, epic_id in enumerate(order, start=1):
+        epic = by_id[epic_id]
+        deps = _ids_text(epic.depends_on_epics) or "none"
+        ids = _ids_text((tickets_by_epic or {}).get(epic_id, [])) or "(not yet written)"
+        lines.append(f"{index}. {epic.id} {epic.slug} — {epic.goal}")
+        lines.append(f"   - depends on epics: {deps}")
+        lines.append(f"   - tickets: {ids}")
+    return plan.overview_md.rstrip() + "\n\n" + "\n".join(lines) + "\n"
 
 
 def _active_phase_from_yaml(phasing_yaml_text: str) -> str | None:
@@ -182,6 +246,7 @@ class TicketsStage:
         return [
             version_dir / "concept.md",
             version_dir / "guidelines.md",
+            version_dir / "project-state.md",
             self.folder.spec_phasing_yaml,
         ]
 
@@ -194,6 +259,33 @@ class TicketsStage:
             self.folder.journal_decisions_json,
         ]
 
+    def _generate[M: EpicPlan | TicketSet](
+        self,
+        adapter: TextStageAdapter,
+        template: str,
+        variables: dict[str, str],
+        files: dict[str, str],
+        model_cls: type[M],
+        feedback: str | None = None,
+    ) -> M:
+        prompt = render_prompt(
+            template, self.prompt_version, variables, template_dir=self.template_dir
+        )
+        if feedback is not None:
+            prompt += (
+                f"\n\n## Human feedback from a rejected prior attempt — address it:\n{feedback}"
+            )
+
+        def call(text: str) -> str:
+            return adapter.generate(
+                text,
+                files,
+                template_name=template,
+                template_version=self.prompt_version,
+            ).text
+
+        return parse_structured(call(prompt), model_cls, re_ask=call)
+
     def run(
         self, folder: ProjectFolder, adapter: TextStageAdapter, rendered_prompt: str
     ) -> StageResult:
@@ -205,51 +297,118 @@ class TicketsStage:
             )
         frozen = read_frozen(folder, self.frozen_version)
         phasing_text = guard.read_text(self.folder.spec_phasing_yaml) or ""
-        active_phase = _active_phase_from_yaml(phasing_text)
-
-        prompt = render_prompt(
-            "tickets",
-            self.prompt_version,
-            {
-                "concept": frozen.concept_text,
-                "guidelines": frozen.guidelines_text,
-                "phasing": phasing_text,
-            },
-            template_dir=self.template_dir,
+        project_state = (
+            guard.read_text(self.folder.spec_lock_dir / self.frozen_version / "project-state.md")
+            or ""
         )
-        if self.regeneration_feedback is not None:
-            prompt += (
-                "\n\n## Human feedback from a rejected prior attempt — address it:\n"
-                f"{self.regeneration_feedback}"
+        active_phase = _active_phase_from_yaml(phasing_text)
+        base_files = {
+            "concept.md": frozen.concept_text,
+            "guidelines.md": frozen.guidelines_text,
+            "phasing.yaml": phasing_text,
+            "project-state.md": project_state,
+        }
+
+        plan_variables = {
+            "concept": frozen.concept_text,
+            "guidelines": frozen.guidelines_text,
+            "phasing": phasing_text,
+            "project_state": project_state,
+            "requirements": frozen.requirements_text or "(no normalised requirements)",
+        }
+        if frozen.requirements_text:
+            base_files["requirements-normalised.md"] = frozen.requirements_text
+        plan = self._generate(
+            adapter,
+            "epic_plan",
+            plan_variables,
+            base_files,
+            EpicPlan,
+            self.regeneration_feedback,
+        )
+        uncovered = uncovered_must_requirements(plan, frozen.requirements_text)
+        if uncovered:
+            # one bounded re-ask, then fail loudly naming the ids (T-680)
+            plan = self._generate(
+                adapter,
+                "epic_plan",
+                plan_variables,
+                base_files,
+                EpicPlan,
+                (self.regeneration_feedback + "\n\n" if self.regeneration_feedback else "")
+                + "Your epic plan leaves these `must` requirements uncovered: "
+                + ", ".join(uncovered)
+                + ". Every `must` requirement id must appear in the `requirement_ids` of at "
+                "least one epic.",
             )
-        response_text = adapter.generate(
-            prompt,
-            {
-                "concept.md": frozen.concept_text,
-                "guidelines.md": frozen.guidelines_text,
-                "phasing.yaml": phasing_text,
-            },
-            template_name="tickets",
-            template_version=self.prompt_version,
-        ).text
+            still = uncovered_must_requirements(plan, frozen.requirements_text)
+            if still:
+                raise StageError(
+                    "the epic plan leaves `must` requirement(s) uncovered: " + ", ".join(still)
+                )
+        epic_order = validate_epic_plan(plan)
+        epics = {e.id: e for e in plan.epics}
+        overview_for_prompts = render_overview_md(plan, epic_order)
 
-        all_tickets = parse_tickets_response(response_text)
-        if not all_tickets or all_tickets[0].id != "000":
-            raise StageError("the overview ticket (000-overview) must be the first ticket written")
+        all_tickets: list[TicketItem] = []
+        taken_ids: set[str] = set()
+        for epic_id in epic_order:
+            epic = epics[epic_id]
+            earlier = (
+                "\n".join(f"- {t.id} ({t.epic}): {_one_line_goal(t.body)}" for t in all_tickets)
+                or "(none — this is the first epic)"
+            )
+            epic_file = render_epic_md(epic)
+            next_number = f"{(max((int(i) for i in taken_ids), default=0) // 10 + 1) * 10:03d}"
+            ticket_set = self._generate(
+                adapter,
+                "epic_tickets",
+                {
+                    "concept": frozen.concept_text,
+                    "guidelines": frozen.guidelines_text,
+                    "project_state": project_state,
+                    "overview": overview_for_prompts,
+                    "epic_id": epic.id,
+                    "epic_file": epic_file,
+                    "earlier_tickets": earlier,
+                    "next_ticket_number": next_number,
+                },
+                {
+                    "concept.md": frozen.concept_text,
+                    "guidelines.md": frozen.guidelines_text,
+                    "project-state.md": project_state,
+                    "overview.md": overview_for_prompts,
+                    f"{epic.id}.md": epic_file,
+                },
+                TicketSet,
+            )
+            validate_epic_tickets(epic, ticket_set.tickets, taken_ids)
+            all_tickets.extend(ticket_set.tickets)
 
+        check_epic_closure(plan, all_tickets)
         scoped_tickets = filter_active_phase(all_tickets, active_phase)
         _order, dropped_edges = validate_build_order(all_tickets, scoped_tickets)
-
         scoped_ids = {t.id for t in scoped_tickets}
         deferred_tickets = [t for t in all_tickets if t.id not in scoped_ids]
 
+        tickets_by_epic: dict[str, list[str]] = {
+            epic_id: [t.id for t in scoped_tickets if t.epic == epic_id] for epic_id in epic_order
+        }
         written: list[Path] = []
+        overview_path = folder.spec_tickets_dir / "000-overview.md"
+        folder.write_text(overview_path, render_overview_md(plan, epic_order, tickets_by_epic))
+        written.append(overview_path)
+        epic_paths: list[Path] = []
+        for epic_id in epic_order:
+            epic = epics[epic_id]
+            epic_path = folder.spec_epic_md(epic.id, epic.slug)
+            folder.write_text(epic_path, render_epic_md(epic, tickets_by_epic[epic_id]))
+            epic_paths.append(epic_path)
         for ticket in scoped_tickets:
-            filename = "000-overview.md" if ticket.id == "000" else f"{ticket.id}-{ticket.slug}.md"
-            path = folder.spec_tickets_dir / filename
+            path = folder.spec_tickets_dir / f"{ticket.id}-{ticket.slug}.md"
             if not path.resolve().is_relative_to(folder.spec_tickets_dir.resolve()):
                 raise StageError(f"refusing to write ticket file outside spec/tickets/: {path}")
-            folder.write_text(path, ticket.body + "\n")
+            folder.write_text(path, render_ticket_md(ticket))
             written.append(path)
 
         # T-540: a deferred-phase ticket is archived, not discarded, so
@@ -263,15 +422,17 @@ class TicketsStage:
                 raise StageError(
                     f"refusing to write deferred ticket file outside {phase_dir}: {path}"
                 )
-            folder.write_text(path, ticket.body + "\n")
+            folder.write_text(path, render_ticket_md(ticket))
             deferred_written.append(path)
 
         zip_path = folder.root / "tickets.zip"
         with zipfile.ZipFile(zip_path, "w") as archive:
             for path in written:
                 archive.write(path, arcname=path.name)
+            for path in epic_paths:
+                archive.write(path, arcname=f"epics/{path.name}")
 
-        outputs_written = [*written, *deferred_written, zip_path]
+        outputs_written = [*written, *epic_paths, *deferred_written, zip_path]
         if dropped_edges:
             record_decision(
                 folder,
@@ -284,12 +445,12 @@ class TicketsStage:
                     ),
                     resolution=(
                         "cross-phase edges dropped from this phase's build order (satisfied by "
-                        "a deferred phase or the overview, not a same-phase ordering constraint)"
+                        "a deferred phase, not a same-phase ordering constraint)"
                     ),
                     reasoning=(
-                        "concept §9.4: only active-phase tickets are implemented now; a "
-                        "dependency on a later/earlier phase's ticket is not a cycle or an "
-                        "error, just outside this phase's scope"
+                        "concept section 9.4: only active-phase tickets are implemented now; a "
+                        "dependency on a later phase's ticket is not a cycle or an error, "
+                        "just outside this phase's scope"
                     ),
                 ),
             )

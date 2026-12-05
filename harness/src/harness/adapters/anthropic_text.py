@@ -14,10 +14,11 @@ from typing import Protocol, cast
 
 import anthropic
 
-from harness.adapters.text import GenerationResult, TokenUsage
+from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, TokenUsage
 from harness.core.errors import AdapterError
 
-DEFAULT_MAX_TOKENS = 4096
+__all__ = ["DEFAULT_MAX_TOKENS", "AnthropicTextAdapter"]  # the constant is re-exported (T-710)
+
 
 # Transient/retriable failure classes (T-420): rate limits, transient
 # server-side errors, and connectivity issues are the most common failure

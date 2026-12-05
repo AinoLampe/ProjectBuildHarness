@@ -1,6 +1,6 @@
-"""Behavioural tests for `ClaudeCodeAdapter.review()` (T-140, T-340): fresh
+"""Behavioural tests for `ClaudeCodeAdapter.review()` (T-140, T-340, T-650): fresh
 session, read-only tools, the configured review model, and a structured
-verdict — exercised against an injected process runner, no real `claude`
+findings ledger — exercised against an injected process runner, no real `claude`
 process.
 
 The verdict JSON lives *inside* the real CLI envelope's `result` text, not
@@ -45,9 +45,34 @@ def make_adapter_recording_commands(
     return adapter, recorded
 
 
+PASSING = json.dumps({"round": 1, "verdict": "pass", "findings": [], "summary": "ok"})
+FAILING = json.dumps(
+    {
+        "round": 1,
+        "verdict": "changes_requested",
+        "summary": "needs work",
+        "findings": [
+            {
+                "id": "F-001",
+                "severity": "major",
+                "category": "tests",
+                "location": "src/a.py:3",
+                "description": "missing edge case test",
+                "required_action": "add one",
+            },
+            {
+                "id": "F-002",
+                "severity": "nit",
+                "description": "naming",
+                "status": "resolved",
+            },
+        ],
+    }
+)
+
+
 def test_review_uses_a_fresh_session_with_no_resume_or_continue_flags() -> None:
-    stdout = _envelope(json.dumps({"pass": True, "reasons": []}))
-    adapter, recorded = make_adapter_recording_commands(stdout)
+    adapter, recorded = make_adapter_recording_commands(_envelope(PASSING))
     adapter.review("T-080", [], "criteria", "tests green", "orchestrator-built prompt")
 
     command = recorded[0]
@@ -56,80 +81,89 @@ def test_review_uses_a_fresh_session_with_no_resume_or_continue_flags() -> None:
 
 
 def test_review_uses_read_only_tools_only() -> None:
-    stdout = _envelope(json.dumps({"pass": True, "reasons": []}))
-    adapter, recorded = make_adapter_recording_commands(stdout)
+    adapter, recorded = make_adapter_recording_commands(_envelope(PASSING))
     adapter.review("T-080", [], "criteria", "tests green", "prompt")
 
     command = recorded[0]
     tools = command[command.index("--allowedTools") + 1]
     assert set(tools.split(",")) == {"Read", "Glob", "Grep"}
-    assert "Write" not in tools
-    assert "Edit" not in tools
-    assert "Bash" not in tools
 
 
-def test_review_uses_the_configured_review_model() -> None:
-    stdout = _envelope(json.dumps({"pass": True, "reasons": []}))
-    adapter, recorded = make_adapter_recording_commands(stdout)
-    adapter.review("T-080", [], "criteria", "tests green", "prompt")
-
-    command = recorded[0]
-    assert command[command.index("--model") + 1] == "claude-opus-4-8"
-
-
-def test_review_sends_exactly_the_orchestrator_supplied_prompt() -> None:
-    stdout = _envelope(json.dumps({"pass": True, "reasons": []}))
-    adapter, recorded = make_adapter_recording_commands(stdout)
+def test_review_uses_the_configured_review_model_and_exact_prompt() -> None:
+    adapter, recorded = make_adapter_recording_commands(_envelope(PASSING))
     adapter.review("T-080", [], "criteria", "tests green", "the exact orchestrator prompt")
 
     command = recorded[0]
+    assert command[command.index("--model") + 1] == "claude-opus-4-8"
     assert command[command.index("-p") + 1] == "the exact orchestrator prompt"
 
 
-def test_review_returns_passing_structured_verdict() -> None:
-    stdout = _envelope(json.dumps({"pass": True, "reasons": ["looks good"]}))
-    adapter, _recorded = make_adapter_recording_commands(stdout)
+def test_review_returns_a_passing_ledger() -> None:
+    adapter, _ = make_adapter_recording_commands(_envelope(PASSING))
     result = adapter.review("T-080", [], "criteria", "tests green", "prompt")
     assert result.passed is True
-    assert result.reasons == ["looks good"]
+    assert result.reasons == []
+    assert result.findings.summary == "ok"
 
 
-def test_review_returns_failing_structured_verdict() -> None:
-    stdout = _envelope(json.dumps({"pass": False, "reasons": ["missing edge case test"]}))
-    adapter, _recorded = make_adapter_recording_commands(stdout)
+def test_review_returns_a_failing_ledger_with_derived_reasons() -> None:
+    adapter, _ = make_adapter_recording_commands(_envelope(FAILING))
     result = adapter.review("T-080", [], "criteria", "tests green", "prompt")
     assert result.passed is False
-    assert result.reasons == ["missing edge case test"]
+    assert [f.id for f in result.findings.findings] == ["F-001", "F-002"]
+    # only unresolved findings are rendered as reasons
+    assert result.reasons == ["F-001 [major] src/a.py:3 — missing edge case test"]
 
 
-def test_review_extracts_usage_from_the_envelope() -> None:
-    stdout = _envelope(json.dumps({"pass": True, "reasons": []}), input_tokens=42, output_tokens=99)
-    adapter, _recorded = make_adapter_recording_commands(stdout)
+def test_review_extracts_usage_and_real_cost_from_the_envelope() -> None:
+    adapter, _ = make_adapter_recording_commands(
+        _envelope(PASSING, input_tokens=42, output_tokens=99)
+    )
     result = adapter.review("T-080", [], "criteria", "tests green", "prompt")
     assert result.usage.input_tokens == 42
     assert result.usage.output_tokens == 99
+    assert result.cost_usd == 0.01
 
 
-def test_verdict_embedded_in_surrounding_prose_or_fencing_is_still_parsed() -> None:
-    stdout = _envelope(
-        'Here is my assessment:\n```json\n{"pass": true, "reasons": ["fine"]}\n```\nDone.'
-    )
-    adapter, _recorded = make_adapter_recording_commands(stdout)
+def test_ledger_embedded_in_prose_or_fencing_is_still_parsed() -> None:
+    stdout = _envelope(f"Here is my assessment:\n```json\n{PASSING}\n```\nDone.")
+    adapter, _ = make_adapter_recording_commands(stdout)
     result = adapter.review("T-080", [], "criteria", "tests green", "prompt")
     assert result.passed is True
-    assert result.reasons == ["fine"]
 
 
 def test_unparseable_top_level_stdout_is_a_failed_review_not_an_exception() -> None:
-    adapter, _recorded = make_adapter_recording_commands("not json at all")
+    adapter, recorded = make_adapter_recording_commands("not json at all")
     result = adapter.review("T-080", [], "criteria", "tests green", "prompt")
     assert result.passed is False
-    assert result.reasons != []
+    assert result.findings.findings[0].id == "F-RPT-1"
+    assert len(recorded) == 1
 
 
-def test_unparseable_verdict_inside_a_valid_envelope_is_a_failed_review() -> None:
-    stdout = _envelope("I looked at it and it seems okay, no structured verdict here.")
-    adapter, _recorded = make_adapter_recording_commands(stdout)
+def test_unparseable_ledger_gets_a_synthetic_report_finding_and_no_second_process() -> None:
+    stdout = _envelope("I looked at it and it seems okay, no structured ledger here.")
+    adapter, recorded = make_adapter_recording_commands(stdout)
     result = adapter.review("T-080", [], "criteria", "tests green", "prompt")
     assert result.passed is False
-    assert result.reasons != []
+    finding = result.findings.findings[0]
+    assert (finding.id, finding.severity) == ("F-RPT-1", "blocker")
+    assert len(recorded) == 1  # no re-ask process (000-overview §6)
+    assert result.cost_usd == 0.01  # the spend is still accounted for
+
+
+def test_inspect_is_read_only_fresh_and_uses_the_review_model() -> None:
+    adapter, recorded = make_adapter_recording_commands(_envelope("summary text"))
+
+    result = adapter.inspect("survey this")
+
+    command = recorded[0]
+    assert "--resume" not in command
+    assert "--continue" not in command
+    tools = command[command.index("--allowedTools") + 1]
+    assert set(tools.split(",")) == {"Read", "Glob", "Grep"}
+    assert command[command.index("--model") + 1] == "claude-opus-4-8"
+    assert command[command.index("-p") + 1] == "survey this"
+    assert result.success is True
+    assert result.summary == "summary text"
+    assert result.cost_usd == 0.01
+    assert result.usage.input_tokens == 5

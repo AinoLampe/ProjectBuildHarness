@@ -6,10 +6,19 @@ that a stage may only read its declared inputs and write its declared outputs.
 import json
 import os
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from harness.core.errors import FolderError
+
+
+@dataclass(frozen=True)
+class RoundPaths:
+    resolution_json: Path
+    resolution_md: Path
+    review_json: Path
+    review_md: Path
 
 
 class ProjectFolder:
@@ -43,6 +52,26 @@ class ProjectFolder:
         return self.spec_dir / "guidelines.md"
 
     @property
+    def spec_checks_yaml(self) -> Path:
+        return self.spec_dir / "checks.yaml"
+
+    @property
+    def spec_requirements_normalised_md(self) -> Path:
+        return self.spec_dir / "requirements-normalised.md"
+
+    @property
+    def spec_requirements_normalised_json(self) -> Path:
+        return self.spec_dir / "requirements-normalised.json"
+
+    @property
+    def spec_project_state_md(self) -> Path:
+        return self.spec_dir / "project-state.md"
+
+    @property
+    def spec_project_state_json(self) -> Path:
+        return self.spec_dir / "project-state.json"
+
+    @property
     def spec_open_questions_md(self) -> Path:
         return self.spec_dir / "open-questions.md"
 
@@ -53,6 +82,23 @@ class ProjectFolder:
     @property
     def spec_tickets_dir(self) -> Path:
         return self.spec_dir / "tickets"
+
+    @property
+    def spec_tickets_epics_dir(self) -> Path:
+        return self.spec_tickets_dir / "epics"
+
+    def spec_epic_md(self, epic_id: str, slug: str) -> Path:
+        """`spec/tickets/epics/E0N-<slug>.md` (T-640)."""
+        return self.spec_tickets_epics_dir / f"{epic_id}-{slug}.md"
+
+    def spec_epic_acceptance_dir(self, epic_id: str) -> Path:
+        """Pending end-to-end acceptance tests of an epic (T-670): outside
+        the target's test tree, so no check ever collects them."""
+        return self.spec_tickets_epics_dir / epic_id / "acceptance"
+
+    def tests_e2e_dir(self, epic_id: str) -> Path:
+        """Where an epic's acceptance tests live once activated."""
+        return self.root / "tests" / "e2e" / epic_id
 
     @property
     def spec_tickets_deferred_dir(self) -> Path:
@@ -66,6 +112,17 @@ class ProjectFolder:
     @property
     def spec_lock_dir(self) -> Path:
         return self.spec_dir / ".lock"
+
+    @property
+    def spec_increment_json(self) -> Path:
+        return self.spec_dir / "increment.json"
+
+    @property
+    def spec_history_dir(self) -> Path:
+        return self.spec_dir / ".history"
+
+    def spec_history_increment_dir(self, increment_id: str) -> Path:
+        return self.spec_history_dir / increment_id
 
     @property
     def spec_invalidated_dir(self) -> Path:
@@ -110,6 +167,37 @@ class ProjectFolder:
     @property
     def journal_escalations_json(self) -> Path:
         return self.journal_dir / "escalations.json"
+
+    @property
+    def journal_tickets_dir(self) -> Path:
+        return self.journal_dir / "tickets"
+
+    @property
+    def journal_epics_dir(self) -> Path:
+        return self.journal_dir / "epics"
+
+    def journal_unit_dir(self, unit_id: str) -> Path:
+        """Round artifacts of one unit: `journal/tickets/<T-0NN>/`; epic
+        units (`E0N::<name>`) map to `journal/epics/<E0N>/<name>/` (T-670)."""
+        if "::" in unit_id:
+            epic_id, name = unit_id.split("::", 1)
+            return self.journal_epics_dir / epic_id / name
+        return self.journal_tickets_dir / unit_id
+
+    def journal_round_paths(self, unit_id: str, round_number: int) -> "RoundPaths":
+        directory = self.journal_unit_dir(unit_id)
+        stem = f"round-{round_number:02d}"
+        return RoundPaths(
+            resolution_json=directory / f"{stem}-resolution.json",
+            resolution_md=directory / f"{stem}-resolution.md",
+            review_json=directory / f"{stem}-review.json",
+            review_md=directory / f"{stem}-review.md",
+        )
+
+    def resolve_project_path(self, path: Path) -> Path:
+        """A configured path (e.g. `project.concept_draft`) resolved against
+        the project root; absolute paths are kept."""
+        return path if path.is_absolute() else self.root / path
 
     @property
     def src_dir(self) -> Path:

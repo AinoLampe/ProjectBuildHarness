@@ -6,7 +6,7 @@ usage/cost so the run log and budget guard have the numbers they need.
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from harness.adapters.text import TokenUsage
 from harness.sandbox import Sandbox
@@ -18,6 +18,14 @@ class AgentResult:
     summary: str
     usage: TokenUsage
     cost_usd: float
+
+
+@runtime_checkable
+class InspectorAdapter(Protocol):
+    """A read-only, fresh-process agent call (T-610): the survey and, via
+    `ClaudeCodeAdapter.review`, the reviewer paths are built on it."""
+
+    def inspect(self, prompt: str) -> AgentResult: ...
 
 
 class CodingAgentAdapter(Protocol):

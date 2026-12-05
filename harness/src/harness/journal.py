@@ -4,9 +4,13 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel
 
+from harness.contracts import Finding, Proposal, ResolutionReport, ReviewFindings
+from harness.core.ids import format_increment_id
 from harness.folder import ProjectFolder
 
 
@@ -32,6 +36,7 @@ class RunLogEntry(BaseModel):
     wall_time_s: float
     artifact_hashes: dict[str, str] = {}
     event: str | None = None
+    increment: str | None = None
 
 
 class DecisionRecord(BaseModel):
@@ -43,6 +48,7 @@ class DecisionRecord(BaseModel):
     conflict: str
     resolution: str
     reasoning: str
+    increment: str | None = None
 
 
 class ProgressEntry(BaseModel):
@@ -58,6 +64,8 @@ class ProgressEntry(BaseModel):
     summary: str
     deviations: list[str] = []
     frozen_version: str | None = None
+    increment: str | None = None
+    rounds: int = 0
 
 
 class ResumeState(BaseModel):
@@ -78,9 +86,54 @@ class GateOutcome(BaseModel):
     decision: str
     artifact_hash: str
     feedback: str | None = None
+    increment: str | None = None
+
+
+class IncrementRecord(BaseModel):
+    """The active increment (T-620): one immediate requirements document
+    applied to the project folder, identified by `inc-NNNN` plus the content
+    hash of `requirements.md`."""
+
+    id: str
+    requirements_sha256: str
+    started_at: datetime
+    status: Literal["active", "archived"] = "active"
+
+
+def read_increment(folder: ProjectFolder) -> IncrementRecord | None:
+    raw = folder.read_json(folder.spec_increment_json, required=False)
+    return IncrementRecord.model_validate(raw) if raw else None
+
+
+def write_increment(folder: ProjectFolder, record: IncrementRecord) -> None:
+    folder.write_json_atomic(folder.spec_increment_json, record.model_dump(mode="json"))
+
+
+def active_increment(folder: ProjectFolder) -> str | None:
+    """The id of the active increment, or `None` before one was created."""
+    record = read_increment(folder)
+    return record.id if record is not None and record.status == "active" else None
+
+
+def next_increment_id(folder: ProjectFolder) -> str:
+    """`inc-NNNN` with NNNN = 1 + the number of archived increments."""
+    history = folder.spec_history_dir
+    archived = sum(1 for p in history.iterdir() if p.is_dir()) if history.is_dir() else 0
+    return format_increment_id(archived + 1)
+
+
+def _stamped[T: (RunLogEntry, DecisionRecord, ProgressEntry, GateOutcome, EscalationRecord)](
+    folder: ProjectFolder, record: T
+) -> T:
+    """Tag `record` with the active increment unless the caller already
+    supplied one (T-620)."""
+    if record.increment is not None:
+        return record
+    return record.model_copy(update={"increment": active_increment(folder)})
 
 
 def append_run_log(folder: ProjectFolder, entry: RunLogEntry) -> None:
+    entry = _stamped(folder, entry)
     folder.append_text(folder.journal_run_log, entry.model_dump_json() + "\n")
 
 
@@ -143,6 +196,7 @@ def calls_by_template(entries: list[RunLogEntry]) -> dict[tuple[str, str], Templ
 
 
 def record_decision(folder: ProjectFolder, decision: DecisionRecord) -> None:
+    decision = _stamped(folder, decision)
     decisions = read_decisions(folder)
     decisions.append(decision)
     folder.write_json_atomic(
@@ -169,6 +223,7 @@ def read_decisions(folder: ProjectFolder) -> list[DecisionRecord]:
 
 
 def record_progress(folder: ProjectFolder, entry: ProgressEntry) -> None:
+    entry = _stamped(folder, entry)
     entries = read_progress(folder)
     entries.append(entry)
     folder.write_json_atomic(
@@ -194,6 +249,7 @@ def read_progress(folder: ProjectFolder) -> list[ProgressEntry]:
 
 
 def record_gate_outcome(folder: ProjectFolder, outcome: GateOutcome) -> None:
+    outcome = _stamped(folder, outcome)
     outcomes = read_gate_outcomes(folder)
     outcomes.append(outcome)
     folder.write_json_atomic(
@@ -239,18 +295,32 @@ class EscalationRecord(BaseModel):
     ticket: str | None
     context: str
     resolution: str | None = None
+    increment: str | None = None
+    # the open findings ledger and numbered proposals (T-660)
+    ledger: list[Finding] = []
+    proposals: list[Proposal] = []
 
 
 def record_escalation(folder: ProjectFolder, record: EscalationRecord) -> None:
+    record = _stamped(folder, record)
     records = read_escalations(folder)
     records.append(record)
     folder.write_json_atomic(
         folder.journal_escalations_json, [r.model_dump(mode="json") for r in records]
     )
 
+    extras = ""
+    if record.ledger:
+        extras += "Open findings:\n" + "".join(f"- {f.render()}\n" for f in record.ledger) + "\n"
+    if record.proposals:
+        extras += "Proposals (pick one with `harness resolve --choose N`):\n" + "".join(
+            f"{p.id}. {p.title} — {p.description}\n" for p in record.proposals
+        )
+        extras += "\n"
     block = (
         f"## {record.kind} — {record.ticket or 'run'} — {record.timestamp.isoformat()}\n"
         f"{record.context}\n\n"
+        f"{extras}"
         f"Resolution: {record.resolution or '(open — use `harness resolve` to answer it)'}\n\n"
     )
     if not folder.journal_escalations_md.exists():
@@ -292,8 +362,129 @@ def resolve_escalation(
             ticket=ticket,
             context=open_escalation.context,
             resolution=answer,
+            ledger=open_escalation.ledger,
+            proposals=open_escalation.proposals,
         ),
     )
+    if ticket is not None:
+        archive_rounds(folder, ticket)  # a resolved unit restarts at round 1 (T-660)
+
+
+def choose_proposal(folder: ProjectFolder, ticket: str | None, number: int, now: datetime) -> str:
+    """Resolve the open escalation by picking proposal `number` (T-660);
+    returns the recorded resolution text."""
+    open_escalation = latest_escalation_for(folder, ticket)
+    if open_escalation is None or open_escalation.resolution is not None:
+        raise ValueError(f"no open escalation for {ticket or 'the run'!r} to resolve")
+    chosen = next((p for p in open_escalation.proposals if p.id == number), None)
+    if chosen is None:
+        available = ", ".join(str(p.id) for p in open_escalation.proposals) or "none"
+        raise ValueError(f"no proposal {number} on this escalation (available: {available})")
+    answer = f"Chosen proposal {chosen.id}: {chosen.title} — {chosen.description}"
+    resolve_escalation(folder, ticket, answer, now)
+    return answer
+
+
+class AcceptanceBaseline(BaseModel):
+    """The first run of an epic's pending acceptance tests (T-670): they are
+    written before the code, so a healthy baseline is red."""
+
+    epic: str
+    expected_red: bool
+    output_tail: str = ""
+
+
+def acceptance_baseline_path(folder: ProjectFolder, epic_id: str) -> Path:
+    return folder.journal_epics_dir / epic_id / "acceptance-baseline.json"
+
+
+def write_acceptance_baseline(folder: ProjectFolder, baseline: AcceptanceBaseline) -> None:
+    folder.write_json_atomic(
+        acceptance_baseline_path(folder, baseline.epic), baseline.model_dump(mode="json")
+    )
+
+
+def read_acceptance_baseline(folder: ProjectFolder, epic_id: str) -> AcceptanceBaseline | None:
+    raw = folder.read_json(acceptance_baseline_path(folder, epic_id), required=False)
+    return AcceptanceBaseline.model_validate(raw) if raw else None
+
+
+class RoundRecord(BaseModel):
+    """One persisted review round of a unit (T-660)."""
+
+    round: int
+    report: ResolutionReport | None = None
+    findings: ReviewFindings
+
+
+def record_round(
+    folder: ProjectFolder,
+    unit_id: str,
+    round_number: int,
+    report: ResolutionReport | None,
+    findings: ReviewFindings,
+) -> None:
+    """Persist a round: resolution (json + md) and review (json + md)."""
+    paths = folder.journal_round_paths(unit_id, round_number)
+    if report is not None:
+        folder.write_json_atomic(paths.resolution_json, report.model_dump(mode="json"))
+        folder.write_text(paths.resolution_md, report.render())
+    else:
+        folder.write_text(
+            paths.resolution_md, "(no valid resolution report was produced this round)\n"
+        )
+    folder.write_json_atomic(paths.review_json, findings.model_dump(mode="json"))
+    lines = [f"# Review round {round_number} — {findings.verdict}", "", findings.summary, ""]
+    lines += [
+        f"- {f.render()} [{f.status}]" + (f" ({f.note})" if f.note else "")
+        for f in findings.findings
+    ]
+    folder.write_text(paths.review_md, "\n".join(lines) + "\n")
+
+
+def read_rounds(folder: ProjectFolder, unit_id: str) -> list[RoundRecord]:
+    """The unit's completed rounds, in order (a round counts once its
+    review file exists)."""
+    directory = folder.journal_unit_dir(unit_id)
+    if not directory.is_dir():
+        return []
+    rounds: list[RoundRecord] = []
+    for review_path in sorted(directory.glob("round-*-review.json")):
+        number = int(review_path.name.split("-")[1])
+        paths = folder.journal_round_paths(unit_id, number)
+        findings = ReviewFindings.model_validate(folder.read_json(paths.review_json))
+        raw_report = folder.read_json(paths.resolution_json, required=False)
+        report = ResolutionReport.model_validate(raw_report) if raw_report else None
+        rounds.append(RoundRecord(round=number, report=report, findings=findings))
+    return rounds
+
+
+def latest_round(folder: ProjectFolder, unit_id: str) -> RoundRecord | None:
+    rounds = read_rounds(folder, unit_id)
+    return rounds[-1] if rounds else None
+
+
+def archive_rounds(folder: ProjectFolder, unit_id: str) -> None:
+    """Move the unit's round files into `archive-NN/` (never delete) so a
+    resolved escalation restarts the unit at round 1 with a fresh cap."""
+    directory = folder.journal_unit_dir(unit_id)
+    files = sorted(directory.glob("round-*")) if directory.is_dir() else []
+    if not files:
+        return
+    index = 1 + sum(1 for p in directory.glob("archive-*") if p.is_dir())
+    target = directory / f"archive-{index:02d}"
+    target.mkdir(parents=True, exist_ok=True)
+    for path in files:
+        path.rename(target / path.name)
+
+
+def open_escalations(folder: ProjectFolder) -> list[EscalationRecord]:
+    """Escalations still awaiting a human: the latest record per ticket (or
+    the run-level one) when it carries no resolution."""
+    latest: dict[str | None, EscalationRecord] = {}
+    for record in read_escalations(folder):
+        latest[record.ticket] = record
+    return [r for r in latest.values() if r.resolution is None]
 
 
 def resume_state(

@@ -5,35 +5,70 @@ loop with a final acceptance pass against the original requirements.
 """
 
 import asyncio
+import os
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from harness.adapters.coding import AgentResult, CodingAgentAdapter
+from harness.adapters.coding import CodingAgentAdapter, InspectorAdapter
+from harness.contracts import (
+    DEFAULT_BLOCKING_SEVERITIES,
+    CheckCommands,
+    EscalationProposals,
+    Finding,
+    Proposal,
+    ResolutionReport,
+    ReviewFindings,
+    Severity,
+    parse_structured,
+)
 from harness.core.clock import Clock
 from harness.core.errors import EscalationRequired, StageError
-from harness.dag import TicketNode, normalise_ticket_id, topological_order
+from harness.dag import TicketNode, normalise_ticket_id, topological_order_grouped
 from harness.folder import ProjectFolder
 from harness.freeze import is_stale, read_frozen
 from harness.journal import (
+    AcceptanceBaseline,
     DecisionRecord,
     EscalationRecord,
     ProgressEntry,
     latest_escalation_for,
+    latest_round,
+    read_progress,
+    read_rounds,
     record_decision,
     record_escalation,
     record_progress,
+    record_round,
     resume_state,
+    write_acceptance_baseline,
 )
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.sandbox import Sandbox
 from harness.stages.base import StageResult, declared_io_for
-from harness.stages.review import ReviewerAdapter, run_objective_checks, run_review_gate
+from harness.stages.requirements import parse_requirement_lines
+from harness.stages.review import (
+    GateResult,
+    ObjectiveResult,
+    ReviewerAdapter,
+    render_ledger,
+    report_finding,
+    run_epic_gate_checks,
+    run_epic_review,
+    run_objective_checks,
+    run_review_gate,
+)
 
 _CONNECTIONS_LINE_RE = re.compile(r"-\s*(depends on|blocks)\s*:\s*(.*)", re.IGNORECASE)
 _FILENAME_NUMBER_RE = re.compile(r"^(\d{3})")
 _TESTS_SECTION_RE = re.compile(r"###\s*Tests\s*\n(.*?)(?=\n##|\Z)", re.IGNORECASE | re.DOTALL)
 _BULLET_LINE_RE = re.compile(r"^-\s*(.+)$")
+_EPIC_SECTION_RE = re.compile(r"###\s*Epic\s*\n\s*(E\d{2})\b", re.IGNORECASE)
+_EPIC_DEPS_RE = re.compile(r"-\s*depends on epics\s*:\s*(.*)", re.IGNORECASE)
+_EPIC_ID_IN_TEXT_RE = re.compile(r"\bE\d{2}\b")
+_EPIC_FILENAME_RE = re.compile(r"^(E\d{2})-")
+_SECTION_RE = r"###\s*{name}\s*\n(.*?)(?=\n###\s|\Z)"
 FINAL_ACCEPTANCE_MARKER = "__final_acceptance__"
 
 
@@ -45,6 +80,20 @@ class TicketSpec:
     depends_on: list[str]
     blocks: list[str]
     test_paths: list[str] = field(default_factory=list[str])
+    epic: str = ""
+
+
+@dataclass(frozen=True)
+class EpicSpec:
+    """An epic as read back from `spec/tickets/epics/E0N-<slug>.md` (T-640)."""
+
+    id: str
+    path: Path
+    depends_on_epics: list[str]
+    ticket_ids: list[str]
+    scenarios: list[str]
+    goal: str = ""
+    text: str = ""
 
 
 def _parse_ids(raw: str) -> list[str]:
@@ -98,6 +147,12 @@ def parse_ticket_file(path: Path, text: str) -> TicketSpec:
             depends_on = _parse_ids(ids_text)
         elif kind == "blocks":
             blocks = _parse_ids(ids_text)
+    epic_match = _EPIC_SECTION_RE.search(text)
+    if epic_match is None:
+        raise StageError(
+            f"ticket file {path.name} has no `### Epic` section naming its epic (E01, ...) — "
+            "regenerate Stage 2; there is no silent default (T-640)"
+        )
     return TicketSpec(
         id=f"T-{number}",
         path=path,
@@ -105,37 +160,222 @@ def parse_ticket_file(path: Path, text: str) -> TicketSpec:
         depends_on=depends_on,
         blocks=blocks,
         test_paths=_parse_test_paths(text),
+        epic=epic_match.group(1).upper(),
     )
 
 
-def plan_build_order(specs: list[TicketSpec]) -> list[str]:
-    """The topological build order over `specs` (T-080); raises
-    `DagCycleError` on a cyclic Connections graph."""
-    nodes = [
-        TicketNode(id=spec.id, depends_on=list(spec.depends_on), blocks=list(spec.blocks))
-        for spec in specs
+def _section(text: str, name: str) -> str:
+    match = re.search(_SECTION_RE.format(name=name), text, re.IGNORECASE | re.DOTALL)
+    return match.group(1).strip() if match else ""
+
+
+def parse_epic_file(path: Path, text: str) -> EpicSpec:
+    """Read an epic file: id (from the filename), `depends on epics`, the
+    ticket ids listed under `### Tickets`, and the acceptance scenarios."""
+    name_match = _EPIC_FILENAME_RE.match(path.name)
+    if name_match is None:
+        raise StageError(f"epic file {path.name} must be named E0N-<slug>.md")
+    deps: list[str] = []
+    for line in _section(text, "Depends on epics").splitlines():
+        dep_match = _EPIC_DEPS_RE.match(line.strip())
+        if dep_match:
+            deps = _EPIC_ID_IN_TEXT_RE.findall(dep_match.group(1).upper())
+    ticket_ids = [
+        f"T-{normalise_ticket_id(bullet.group(1))}"
+        for line in _section(text, "Tickets").splitlines()
+        if (bullet := _BULLET_LINE_RE.match(line.strip()))
     ]
-    return topological_order(nodes)
+    scenarios = [
+        bullet.group(1).strip()
+        for line in _section(text, "Acceptance scenarios").splitlines()
+        if (bullet := _BULLET_LINE_RE.match(line.strip()))
+    ]
+    return EpicSpec(
+        id=name_match.group(1),
+        path=path,
+        depends_on_epics=deps,
+        ticket_ids=ticket_ids,
+        scenarios=scenarios,
+        goal=_section(text, "Goal"),
+        text=text,
+    )
 
 
-def snapshot_tree(root: Path) -> dict[Path, tuple[int, int]]:
+def acceptance_unit_id(epic_id: str) -> str:
+    return f"{epic_id}::acceptance-test"
+
+
+def close_unit_id(epic_id: str) -> str:
+    return f"{epic_id}::close"
+
+
+def expand_units(grouped: list[tuple[str, list[str]]], *, acceptance_tests: bool) -> list[str]:
+    """The unit ids in run order (T-670): per epic its acceptance-test unit
+    (when enabled), its tickets, then its close gate."""
+    units: list[str] = []
+    for epic_id, ticket_ids in grouped:
+        if acceptance_tests:
+            units.append(acceptance_unit_id(epic_id))
+        units.extend(ticket_ids)
+        units.append(close_unit_id(epic_id))
+    return units
+
+
+def plan_build_order(specs: list[TicketSpec], epics: list[EpicSpec]) -> list[tuple[str, list[str]]]:
+    """Epics in topological order of the epic DAG, tickets in topological
+    order within each epic (T-640). A ticket naming an epic with no epic
+    file is an error (`StageError`); a cyclic graph raises `DagCycleError`."""
+    known = {epic.id for epic in epics}
+    for spec in specs:
+        if spec.epic not in known:
+            raise StageError(
+                f"ticket {spec.id} names epic {spec.epic!r}, but no such epic file exists "
+                "under spec/tickets/epics/"
+            )
+    groups = {
+        epic.id: [
+            TicketNode(id=spec.id, depends_on=list(spec.depends_on), blocks=list(spec.blocks))
+            for spec in specs
+            if spec.epic == epic.id
+        ]
+        for epic in epics
+    }
+    return topological_order_grouped(
+        groups, {epic.id: list(epic.depends_on_epics) for epic in epics}
+    )
+
+
+# What change detection ignores (T-700): harness/bookkeeping directories and
+# tool caches. Names in `_ROOT_ONLY_EXCLUDES` match only directly under the
+# watched root (a package called `build` deeper in the tree is real code);
+# the others are ignored at any depth.
+DEFAULT_SNAPSHOT_EXCLUDES = frozenset(
+    {
+        "spec",
+        "journal",
+        ".git",
+        ".venv",
+        "venv",
+        "node_modules",
+        "__pycache__",
+        ".ruff_cache",
+        ".pytest_cache",
+        ".mypy_cache",
+        "dist",
+        "build",
+        "harness.config.yaml",
+    }
+)
+_ROOT_ONLY_EXCLUDES = frozenset({"spec", "journal", "dist", "build", "harness.config.yaml"})
+
+
+def snapshot_tree(
+    root: Path, *, exclude: frozenset[str] = DEFAULT_SNAPSHOT_EXCLUDES
+) -> dict[Path, tuple[int, int]]:
     """path -> (mtime_ns, size) for every file under `root` (T-520) — a
     before/after diff of this is how the reviewer learns exactly which
     files an agent call touched, instead of being told "everything in
     src/ changed" on every ticket regardless of what actually happened.
     Size is included alongside mtime because some filesystems' mtime
     resolution is too coarse to distinguish two writes within the same
-    tick."""
+    tick. Directories in `exclude` are pruned, not walked."""
     if not root.is_dir():
         return {}
-    stats = ((p, p.stat()) for p in root.rglob("*") if p.is_file())
-    return {p: (stat.st_mtime_ns, stat.st_size) for p, stat in stats}
+    snapshot: dict[Path, tuple[int, int]] = {}
+    for directory, subdirs, files in os.walk(root):
+        at_root = Path(directory) == root
+        subdirs[:] = [
+            d for d in subdirs if d not in exclude or (d in _ROOT_ONLY_EXCLUDES and not at_root)
+        ]
+        for name in files:
+            if at_root and name in exclude:
+                continue
+            path = Path(directory) / name
+            stat = path.stat()
+            snapshot[path] = (stat.st_mtime_ns, stat.st_size)
+    return snapshot
 
 
 def diff_changed_paths(
     before: dict[Path, tuple[int, int]], after: dict[Path, tuple[int, int]]
 ) -> list[Path]:
     return sorted(p for p, fingerprint in after.items() if before.get(p) != fingerprint)
+
+
+_FALLBACK_PROPOSALS = (
+    (
+        "Accept the implementer's arguments",
+        "Treat the declined findings as settled in the implementer's favour and pass the unit.",
+        "accept_argument",
+    ),
+    (
+        "Waive the remaining non-blocking findings",
+        "Waive what is left and move on; the findings stay in the journal.",
+        "waive",
+    ),
+    (
+        "Split the ticket",
+        "Split the ticket so the contested part becomes a separate, smaller unit.",
+        "split_ticket",
+    ),
+    (
+        "Retry with a different approach",
+        "Restart the unit with a fresh cap and an explicit instruction to change approach.",
+        "change_approach",
+    ),
+    (
+        "Amend the acceptance criteria",
+        "Correct or clarify the acceptance criteria the dialogue could not agree on.",
+        "amend_criteria",
+    ),
+)
+
+
+@dataclass(frozen=True)
+class RoundContext:
+    """What a unit's round>1 prompt builder receives."""
+
+    round_number: int
+    max_rounds: int
+    ledger: str
+    previous_report: str
+    human_resolution: str | None
+
+
+ReviewCallable = Callable[[int, ReviewFindings | None, str, list[Path]], GateResult]
+
+
+@dataclass(frozen=True)
+class DialogueUnit:
+    """Everything `_run_dialogue` needs about one unit (a ticket, or — T-670
+    — an epic acceptance-test/close unit)."""
+
+    unit_id: str
+    ticket_text: str
+    first_prompt: str
+    round_prompt: Callable[[RoundContext], str]
+    review: ReviewCallable
+    escalation_kind: str = "review_exhausted"
+    # directory whose changes are the unit's changed files (default `src/`)
+    watch_dir: Path | None = None
+    # findings the unit starts with (the epic gate's pre-check ledger)
+    initial_ledger: ReviewFindings | None = None
+
+
+@dataclass(frozen=True)
+class DialogueOutcome:
+    report: ResolutionReport | None
+    summary: str
+    rounds: int
+
+
+def _without_objective(ledger: ReviewFindings | None) -> ReviewFindings | None:
+    """Drop synthetic `F-OBJ-*` findings: they are regenerated from the
+    checks of each round, never carried over."""
+    if ledger is None:
+        return None
+    kept = [f for f in ledger.findings if not f.id.startswith("F-OBJ-")]
+    return ledger.model_copy(update={"findings": kept})
 
 
 @dataclass
@@ -145,11 +385,20 @@ class ImplementStage:
     clock: Clock
     sandbox: Sandbox
     reviewer: ReviewerAdapter
-    retry_budget: int = 2
+    max_review_rounds: int = 3
+    blocking_severities: tuple[Severity, ...] = DEFAULT_BLOCKING_SEVERITIES
+    # read-only agent used to write escalation proposals (T-660); `None` or
+    # a failing/unparseable call falls back to the fixed proposal list
+    proposals_inspector: InspectorAdapter | None = None
     prompt_version: str = DEFAULT_TEMPLATE_VERSION
     template_dir: Path | None = None
     require_tests_green: bool = True
     require_llm_review: bool = True
+    # write each epic's e2e acceptance tests first (T-670)
+    epics_acceptance_tests: bool = True
+    # the guidelines' declared check commands, read from the frozen spec in
+    # `run()` (T-700); `None` keeps the Python defaults
+    _checks: CheckCommands | None = field(default=None, init=False, repr=False)
 
     @property
     def inputs(self) -> list[Path]:
@@ -160,8 +409,10 @@ class ImplementStage:
         return [
             version_dir / "concept.md",
             version_dir / "guidelines.md",
+            version_dir / "requirements-normalised.md",
             self.folder.requirements_md,
             *ticket_paths,
+            *sorted(self.folder.spec_tickets_epics_dir.glob("E*.md")),
         ]
 
     @property
@@ -177,7 +428,16 @@ class ImplementStage:
     def _frozen_version_dir(self) -> Path:
         return self.folder.spec_lock_dir / self.frozen_version
 
-    def _render_bootstrap(self, ticket_id: str, ticket_text: str) -> str:
+    def _epic_file_path(self, epic_id: str) -> str:
+        matches = sorted(self.folder.spec_tickets_epics_dir.glob(f"{epic_id}-*.md"))
+        return str(matches[0]) if matches else f"(no epic file found for {epic_id})"
+
+    def _pending_dir_text(self, epic_id: str) -> str:
+        if not self.epics_acceptance_tests:
+            return "(none — epic acceptance tests are disabled for this project)"
+        return str(self.folder.spec_epic_acceptance_dir(epic_id))
+
+    def _render_bootstrap(self, ticket_id: str, ticket_text: str, epic_id: str) -> str:
         return render_prompt(
             "implement_bootstrap",
             self.prompt_version,
@@ -187,61 +447,80 @@ class ImplementStage:
                 "frozen_concept_path": str(self._frozen_version_dir / "concept.md"),
                 "frozen_guidelines_path": str(self._frozen_version_dir / "guidelines.md"),
                 "overview_path": str(self.folder.spec_tickets_dir / "000-overview.md"),
-                "journal_dir": str(self.folder.journal_dir),
+                "epic_file_path": self._epic_file_path(epic_id),
+                "pending_acceptance_dir": self._pending_dir_text(epic_id),
             },
             template_dir=self.template_dir,
         )
 
-    def _render_retry(self, original_prompt: str, reasons: list[str]) -> str:
-        return render_prompt(
-            "implement_retry",
+    def _render_round(
+        self, unit_id: str, ticket_text: str, context: RoundContext, epic_id: str
+    ) -> str:
+        prompt = render_prompt(
+            "implement_round",
             self.prompt_version,
-            {"original_prompt": original_prompt, "reasons": "; ".join(reasons)},
+            {
+                "ticket_id": unit_id,
+                "ticket_text": ticket_text,
+                "ledger": context.ledger,
+                "previous_report": context.previous_report,
+                "round_number": str(context.round_number),
+                "max_rounds": str(context.max_rounds),
+                "frozen_concept_path": str(self._frozen_version_dir / "concept.md"),
+                "frozen_guidelines_path": str(self._frozen_version_dir / "guidelines.md"),
+                "epic_file_path": self._epic_file_path(epic_id),
+                "pending_acceptance_dir": self._pending_dir_text(epic_id),
+            },
             template_dir=self.template_dir,
         )
+        return self._with_human_resolution(prompt, context.human_resolution)
 
-    def _render_final_acceptance(self, requirements_text: str, frozen_concept: str) -> str:
+    @staticmethod
+    def _with_human_resolution(prompt: str, resolution: str | None) -> str:
+        if resolution is None:
+            return prompt
+        return (
+            f"{prompt}\n\n## Human resolution for a previous escalation on this unit:\n{resolution}"
+        )
+
+    def _render_final_acceptance(
+        self,
+        requirements_text: str,
+        frozen_concept: str,
+        epics: list[EpicSpec],
+        checklist: str = "",
+    ) -> str:
+        epics_text = (
+            "\n".join(f"- {e.id}: {e.goal} ({len(e.scenarios)} scenario(s))" for e in epics)
+            or "(none)"
+        )
         return render_prompt(
             "final_acceptance",
             self.prompt_version,
-            {"requirements": requirements_text, "frozen_concept": frozen_concept},
+            {
+                "requirements": requirements_text,
+                "requirement_checklist": checklist or "(no normalised requirements)",
+                "frozen_concept": frozen_concept,
+                "epics": epics_text,
+            },
             template_dir=self.template_dir,
         )
 
-    def _implement_one_ticket(self, adapter: CodingAgentAdapter, spec: TicketSpec) -> AgentResult:
-        open_escalation = latest_escalation_for(self.folder, spec.id)
-        if open_escalation is not None and open_escalation.resolution is None:
-            # T-530: never silently re-attempt a ticket with an unresolved
-            # escalation — that would thrash the same failure every run.
-            raise EscalationRequired(
-                f"{spec.id} has an open escalation from a previous run; resolve it with "
-                f"`harness resolve --ticket {spec.id} --answer ...` before running again: "
-                f"{open_escalation.context}"
-            )
+    # -- the review dialogue -------------------------------------------------
 
-        prompt = self._render_bootstrap(spec.id, spec.text)
-        if open_escalation is not None and open_escalation.resolution is not None:
-            # a resolved escalation gets a fresh retry budget (below) and
-            # the human's answer folded into the bootstrap prompt
-            prompt += (
-                "\n\n## Human resolution for a previous escalation on this ticket:\n"
-                f"{open_escalation.resolution}"
-            )
-
-        attempt = 0
-        max_attempts = self.retry_budget + 1
-
-        while True:
-            attempt += 1
-            before = snapshot_tree(self.folder.src_dir)
-            agent_result = adapter.run(self.folder.root, prompt, self.sandbox)
-            changed_paths = diff_changed_paths(before, snapshot_tree(self.folder.src_dir))
-            gate_result = asyncio.run(
+    def _ticket_unit(self, spec: TicketSpec, human_resolution: str | None) -> DialogueUnit:
+        def review(
+            round_number: int,
+            prior: ReviewFindings | None,
+            report_md: str,
+            changed: list[Path],
+        ) -> GateResult:
+            return asyncio.run(
                 run_review_gate(
                     ticket_id=spec.id,
                     ticket_text=spec.text,
                     test_paths=spec.test_paths,
-                    changed_paths=changed_paths or [self.folder.src_dir],
+                    changed_paths=changed,
                     sandbox=self.sandbox,
                     adapter=self.reviewer,
                     prompt_version=self.prompt_version,
@@ -250,28 +529,507 @@ class ImplementStage:
                     require_llm_review=self.require_llm_review,
                     concept_path=str(self._frozen_version_dir / "concept.md"),
                     guidelines_path=str(self._frozen_version_dir / "guidelines.md"),
+                    round_number=round_number,
+                    prior_findings=prior,
+                    resolution_report=report_md,
+                    blocking_severities=set(self.blocking_severities),
+                    checks=self._checks,
                 )
             )
-            if gate_result.passed:
-                return agent_result
-            if attempt >= max_attempts:
-                record_escalation(
-                    self.folder,
-                    EscalationRecord(
-                        timestamp=self.clock.now(),
-                        kind="retry_exhausted",
-                        ticket=spec.id,
-                        context=(
-                            f"failed the review gate after {attempt} attempt(s). "
-                            f"Reasons: {gate_result.reasons}"
+
+        first_prompt = self._with_human_resolution(
+            self._render_bootstrap(spec.id, spec.text, spec.epic), human_resolution
+        )
+        return DialogueUnit(
+            unit_id=spec.id,
+            ticket_text=spec.text,
+            first_prompt=first_prompt,
+            round_prompt=lambda ctx: self._render_round(spec.id, spec.text, ctx, spec.epic),
+            review=review,
+        )
+
+    def _escalate_ambiguity(self, unit: DialogueUnit, questions: list[str]) -> None:
+        context = "the implementer raised open question(s) before review: " + "; ".join(questions)
+        record_escalation(
+            self.folder,
+            EscalationRecord(
+                timestamp=self.clock.now(), kind="ambiguity", ticket=unit.unit_id, context=context
+            ),
+        )
+        raise EscalationRequired(
+            f"{unit.unit_id} raised open question(s); answer them with "
+            f"`harness resolve --ticket {unit.unit_id} --answer ...` before running again: "
+            + "; ".join(questions)
+        )
+
+    def _proposals(
+        self, unit: DialogueUnit, ledger: ReviewFindings, last_report: str
+    ) -> list[Proposal]:
+        if self.proposals_inspector is not None:
+            prompt = render_prompt(
+                "review_proposals",
+                self.prompt_version,
+                {
+                    "ticket_text": unit.ticket_text,
+                    "ledger": render_ledger(ledger),
+                    "last_report": last_report or "(no report)",
+                },
+                template_dir=self.template_dir,
+            )
+            result = self.proposals_inspector.inspect(prompt)
+            try:
+                return parse_structured(result.summary, EscalationProposals).proposals
+            except StageError:
+                pass
+        open_ids = [f.id for f in ledger.unresolved()]
+        return [
+            Proposal(id=i, title=title, description=text, action=action, finding_ids=open_ids)  # type: ignore[arg-type]  # fixed literals
+            for i, (title, text, action) in enumerate(_FALLBACK_PROPOSALS, 1)
+        ]
+
+    def _run_dialogue(self, adapter: CodingAgentAdapter, unit: DialogueUnit) -> DialogueOutcome:
+        """Bounded implementer <-> reviewer rounds for one unit (concept
+        §10.3-§10.4): fresh IA and RA processes every round, the round
+        artifacts under `journal/` as the memory; crash-resumable."""
+        escalation = latest_escalation_for(self.folder, unit.unit_id)
+        if escalation is not None and escalation.resolution is None:
+            # T-530: never silently re-attempt a unit with an unresolved escalation
+            raise EscalationRequired(
+                f"{unit.unit_id} has an open escalation from a previous run; resolve it with "
+                f"`harness resolve --ticket {unit.unit_id} --answer ...` (or `--choose N`) "
+                f"before running again: {escalation.context}"
+            )
+        human_resolution = escalation.resolution if escalation is not None else None
+
+        prior: ReviewFindings | None = unit.initial_ledger
+        previous_report: ResolutionReport | None = None
+        round_number = 1
+        done = read_rounds(self.folder, unit.unit_id)
+        if done:
+            last = latest_round(self.folder, unit.unit_id)
+            assert last is not None
+            prior, previous_report, round_number = last.findings, last.report, last.round + 1
+            if last.findings.verdict == "pass":
+                summary = last.report.summary if last.report else last.findings.summary
+                return DialogueOutcome(last.report, summary, last.round)
+
+        agent_summary = ""
+        while round_number <= self.max_review_rounds:
+            if round_number == 1:
+                prompt = unit.first_prompt
+            else:
+                prompt = unit.round_prompt(
+                    RoundContext(
+                        round_number=round_number,
+                        max_rounds=self.max_review_rounds,
+                        ledger=render_ledger(
+                            prior.model_copy(update={"findings": prior.unresolved()})
+                            if prior
+                            else None
                         ),
+                        previous_report=previous_report.render() if previous_report else "(none)",
+                        human_resolution=human_resolution,
+                    )
+                )
+            watched = unit.watch_dir or self.folder.root
+            before = snapshot_tree(watched)
+            agent_result = adapter.run(self.folder.root, prompt, self.sandbox)
+            changed = diff_changed_paths(before, snapshot_tree(watched))
+            agent_summary = agent_result.summary
+
+            report: ResolutionReport | None
+            try:
+                report = parse_structured(agent_result.summary, ResolutionReport).model_copy(
+                    update={"round": round_number}
+                )
+                report = report.validate_against(prior)
+            except StageError:
+                report = None  # no re-ask process for agent output (000-overview §6)
+            if report is not None:
+                for decision in report.decisions:
+                    record_decision(
+                        self.folder,
+                        DecisionRecord(
+                            timestamp=self.clock.now(),
+                            ticket=unit.unit_id,
+                            conflict=decision.conflict,
+                            resolution=decision.resolution,
+                            reasoning=decision.reasoning,
+                        ),
+                    )
+                if report.open_questions:
+                    self._escalate_ambiguity(unit, report.open_questions)
+
+            for_review = _without_objective(prior)
+            rpt_findings: list[Finding] = []
+            if report is None:
+                rpt_findings = [
+                    report_finding(
+                        round_number,
+                        "the implementer produced no valid ResolutionReport this round",
+                    )
+                ]
+                for_review = (
+                    for_review
+                    or ReviewFindings(round=round_number - 1, verdict="changes_requested")
+                ).model_copy(
+                    update={
+                        "findings": [*(for_review.findings if for_review else []), *rpt_findings]
+                    }
+                )
+            gate = unit.review(
+                round_number, for_review, report.render() if report else "(no report)", changed
+            )
+            ledger = gate.findings or ReviewFindings(
+                round=round_number, verdict="pass" if gate.passed else "changes_requested"
+            )
+            if gate.llm_verdict is None and prior is not None and not gate.passed:
+                # objective red, no reviewer turn: keep the prior findings and
+                # attach the fresh synthetic F-OBJ blockers
+                kept = _without_objective(for_review)
+                ledger = ledger.model_copy(
+                    update={"findings": [*(kept.findings if kept else []), *ledger.findings]}
+                )
+            elif rpt_findings and not any(f.id == rpt_findings[0].id for f in ledger.findings):
+                ledger = ledger.model_copy(update={"findings": [*ledger.findings, *rpt_findings]})
+            ledger = ledger.model_copy(update={"round": round_number}).validate_verdict(
+                self.blocking_severities
+            )
+            record_round(self.folder, unit.unit_id, round_number, report, ledger)
+
+            if gate.passed and ledger.verdict == "pass":
+                summary = (report.summary if report else "") or agent_summary
+                return DialogueOutcome(report, summary, round_number)
+            prior, previous_report = ledger, report
+            round_number += 1
+
+        assert prior is not None
+        proposals = self._proposals(
+            unit, prior, previous_report.render() if previous_report else ""
+        )
+        record_escalation(
+            self.folder,
+            EscalationRecord(
+                timestamp=self.clock.now(),
+                kind=unit.escalation_kind,
+                ticket=unit.unit_id,
+                context=(
+                    f"{unit.unit_id} did not pass review within {self.max_review_rounds} "
+                    f"round(s); {len(prior.unresolved())} unresolved finding(s)"
+                ),
+                ledger=prior.unresolved(),
+                proposals=proposals,
+            ),
+        )
+        raise EscalationRequired(
+            f"{unit.unit_id} failed review after {self.max_review_rounds} round(s); escalating "
+            f"to the user. Unresolved: {[f.render() for f in prior.unresolved()]}. "
+            "Pick a proposal with `harness resolve --choose N`."
+        )
+
+    # -- epic units (T-670) --------------------------------------------------
+
+    def _rel(self, path: Path) -> str:
+        return path.relative_to(self.folder.root).as_posix()
+
+    def _review_epic(
+        self,
+        *,
+        mode: str,
+        unit_id: str,
+        epic: EpicSpec,
+        unit_context: str,
+        changed_paths: list[Path],
+        objective: ObjectiveResult,
+        round_number: int,
+        prior: ReviewFindings | None,
+        report_md: str,
+        extra_findings: list[Finding] | None = None,
+    ) -> GateResult:
+        return asyncio.run(
+            run_epic_review(
+                mode=mode,
+                unit_id=unit_id,
+                epic_text=epic.text,
+                unit_context=unit_context,
+                changed_paths=changed_paths,
+                objective=objective,
+                adapter=self.reviewer,
+                prompt_version=self.prompt_version,
+                template_dir=self.template_dir,
+                require_llm_review=self.require_llm_review,
+                concept_path=str(self._frozen_version_dir / "concept.md"),
+                guidelines_path=str(self._frozen_version_dir / "guidelines.md"),
+                round_number=round_number,
+                prior_findings=prior,
+                resolution_report=report_md,
+                blocking_severities=set(self.blocking_severities),
+                extra_findings=extra_findings,
+            )
+        )
+
+    def _acceptance_objective(self, epic: EpicSpec) -> tuple[ObjectiveResult, list[Finding]]:
+        """`ruff check` on the pending tests (syntax/style only — never
+        pyright, never a green run) plus the one baseline run, recorded in
+        the journal. A green baseline is a `major` finding."""
+        pending = self.folder.spec_epic_acceptance_dir(epic.id)
+        files = sorted(pending.rglob("*.py")) if pending.is_dir() else []
+        if not files:
+            missing = f"no acceptance test files were found under {self._rel(pending)}"
+            return (
+                ObjectiveResult(
+                    tests_passed=False,
+                    lint_passed=True,
+                    format_passed=True,
+                    types_passed=True,
+                    output=missing,
+                    details={"tests": missing},
+                ),
+                [],
+            )
+        rel = self._rel(pending)
+        checks = self._checks
+        if checks is None:
+            lint = self.sandbox.run(["ruff", "check", rel])
+            lint_output = f"$ ruff check {rel}\n{lint.stdout}{lint.stderr}"
+            lint_exit = lint.exit_code
+            lint_details = lint.stdout + lint.stderr
+            baseline_command = ["pytest", rel]
+        else:
+            # a declared toolchain has no path-scoped lint command to run
+            lint_output = "(lint of the pending tests: not declared)"
+            lint_exit = 0
+            lint_details = ""
+            baseline_command = [*(checks.e2e_test or checks.test)]
+            if not checks.e2e_test and checks.test_scope_style == "append_paths":
+                baseline_command.append(rel)
+        baseline = self.sandbox.run(baseline_command)
+        expected_red = baseline.exit_code != 0
+        baseline_state = "red, as expected" if expected_red else "GREEN"
+        tail = (baseline.stdout + baseline.stderr)[-1500:]
+        write_acceptance_baseline(
+            self.folder,
+            AcceptanceBaseline(epic=epic.id, expected_red=expected_red, output_tail=tail),
+        )
+        objective = ObjectiveResult(
+            tests_passed=True,
+            lint_passed=lint_exit == 0,
+            format_passed=True,
+            types_passed=True,
+            output=(
+                f"{lint_output}\n$ {' '.join(baseline_command)}  "
+                f"(baseline: {baseline_state})\n{tail}"
+            ),
+            details={"lint": lint_details},
+        )
+        extra: list[Finding] = []
+        if not expected_red:
+            extra.append(
+                Finding(
+                    id="F-OBJ-B1",
+                    severity="major",
+                    category="tests",
+                    location=rel,
+                    description=(
+                        "the acceptance test does not test the epic: it passes before any of "
+                        "the epic's code exists"
                     ),
+                    required_action="make the tests fail until the epic's capability is built",
                 )
-                raise EscalationRequired(
-                    f"{spec.id} failed the review gate after {attempt} attempt(s); "
-                    f"escalating to the user. Reasons: {gate_result.reasons}"
+            )
+        return objective, extra
+
+    def _acceptance_unit(self, epic: EpicSpec, human_resolution: str | None) -> DialogueUnit:
+        pending = self.folder.spec_epic_acceptance_dir(epic.id)
+
+        def review(
+            round_number: int, prior: ReviewFindings | None, report_md: str, changed: list[Path]
+        ) -> GateResult:
+            objective, extra = self._acceptance_objective(epic)
+            context = (
+                f"Pending acceptance tests directory: {self._rel(pending)}\n"
+                f"Scenarios to cover: {len(epic.scenarios)}\n"
+                "Baseline run (the tests must fail before the epic's code exists):\n"
+                f"{objective.output}"
+            )
+            return self._review_epic(
+                mode="acceptance-test",
+                unit_id=acceptance_unit_id(epic.id),
+                epic=epic,
+                unit_context=context,
+                changed_paths=changed or sorted(pending.rglob("*.py")),
+                objective=objective,
+                round_number=round_number,
+                prior=prior,
+                report_md=report_md,
+                extra_findings=extra,
+            )
+
+        first_prompt = render_prompt(
+            "epic_acceptance_test_write",
+            self.prompt_version,
+            {
+                "epic_id": epic.id,
+                "epic_text": epic.text,
+                "pending_dir": str(pending),
+                "project_state_path": str(self._frozen_version_dir / "project-state.md"),
+                "overview_path": str(self.folder.spec_tickets_dir / "000-overview.md"),
+                "frozen_concept_path": str(self._frozen_version_dir / "concept.md"),
+                "frozen_guidelines_path": str(self._frozen_version_dir / "guidelines.md"),
+            },
+            template_dir=self.template_dir,
+        )
+        unit_id = acceptance_unit_id(epic.id)
+        return DialogueUnit(
+            unit_id=unit_id,
+            ticket_text=epic.text,
+            first_prompt=self._with_human_resolution(first_prompt, human_resolution),
+            round_prompt=lambda ctx: self._render_round(unit_id, epic.text, ctx, epic.id),
+            review=review,
+            watch_dir=pending,
+        )
+
+    def _activate_acceptance_tests(self, epic: EpicSpec) -> None:
+        """Move the pending tests into `tests/e2e/<epic>/` (idempotent: a
+        no-op once moved or when the epic has none)."""
+        pending = self.folder.spec_epic_acceptance_dir(epic.id)
+        if not self.epics_acceptance_tests or not pending.is_dir():
+            return
+        target_root = self.folder.tests_e2e_dir(epic.id)
+        for source in sorted(p for p in pending.rglob("*") if p.is_file()):
+            target = target_root / source.relative_to(pending)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(source, target)
+        for directory in sorted((p for p in pending.rglob("*") if p.is_dir()), reverse=True):
+            if not any(directory.iterdir()):
+                directory.rmdir()
+        if not any(pending.iterdir()):
+            pending.rmdir()
+
+    def _epic_ticket_digest(self, epic: EpicSpec) -> tuple[str, list[Path]]:
+        """Tickets with their final resolution summaries, and the union of
+        changed files across the epic's round reports."""
+        summaries = {e.ticket: e.summary for e in read_progress(self.folder)}
+        lines: list[str] = []
+        changed: dict[str, None] = {}
+        for ticket_id in epic.ticket_ids:
+            lines.append(f"- {ticket_id}: {summaries.get(ticket_id, '(no summary recorded)')}")
+            for record in read_rounds(self.folder, ticket_id):
+                for path in record.report.changed_files if record.report else []:
+                    changed[path] = None
+        return "\n".join(lines) or "(no tickets)", [Path(p) for p in changed]
+
+    def _close_check(
+        self,
+        epic: EpicSpec,
+        round_number: int,
+        prior: ReviewFindings | None,
+        report_md: str,
+    ) -> GateResult:
+        e2e = self.folder.tests_e2e_dir(epic.id)
+        if self.require_tests_green:
+            objective = run_epic_gate_checks(
+                self.sandbox,
+                self._rel(e2e) if self.epics_acceptance_tests and e2e.is_dir() else None,
+                self._checks,
+            )
+        else:
+            objective = ObjectiveResult(
+                tests_passed=True,
+                lint_passed=True,
+                format_passed=True,
+                types_passed=True,
+                output="(automated checks skipped: review.require_tests_green=false)",
+            )
+        digest, changed = self._epic_ticket_digest(epic)
+        return self._review_epic(
+            mode="close",
+            unit_id=close_unit_id(epic.id),
+            epic=epic,
+            unit_context=f"Tickets of this epic and their final summaries:\n{digest}",
+            changed_paths=changed,
+            objective=objective,
+            round_number=round_number,
+            prior=prior,
+            report_md=report_md,
+        )
+
+    def _close_unit(
+        self, epic: EpicSpec, human_resolution: str | None, initial: GateResult | None
+    ) -> DialogueUnit:
+        unit_id = close_unit_id(epic.id)
+        initial_ledger = initial.findings if initial is not None else None
+        first_prompt = render_prompt(
+            "epic_close",
+            self.prompt_version,
+            {
+                "epic_id": epic.id,
+                "epic_text": epic.text,
+                "e2e_dir": self._rel(self.folder.tests_e2e_dir(epic.id)),
+                "failing_output": (
+                    initial.objective.output if initial is not None else "(see the ledger)"
+                ),
+                "ledger": render_ledger(initial_ledger),
+                "frozen_concept_path": str(self._frozen_version_dir / "concept.md"),
+                "frozen_guidelines_path": str(self._frozen_version_dir / "guidelines.md"),
+            },
+            template_dir=self.template_dir,
+        )
+        return DialogueUnit(
+            unit_id=unit_id,
+            ticket_text=epic.text,
+            first_prompt=self._with_human_resolution(first_prompt, human_resolution),
+            round_prompt=lambda ctx: self._render_round(unit_id, epic.text, ctx, epic.id),
+            review=lambda n, prior, report_md, _changed: self._close_check(
+                epic, n, prior, report_md
+            ),
+            escalation_kind="epic_gate",
+            initial_ledger=initial_ledger,
+        )
+
+    def _run_epic_gate(self, adapter: CodingAgentAdapter, epic: EpicSpec) -> DialogueOutcome:
+        """The epic gate (concept section 10.7): activate the pending tests,
+        run e2e + full suite + linters, have the RA review the epic as a
+        whole; on failure run the review dialogue on `E0N::close`."""
+        self._activate_acceptance_tests(epic)
+        unit_id = close_unit_id(epic.id)
+        escalation = latest_escalation_for(self.folder, unit_id)
+        resolution = escalation.resolution if escalation is not None else None
+        initial: GateResult | None = None
+        if not read_rounds(self.folder, unit_id) and (
+            escalation is None or escalation.resolution is not None
+        ):
+            initial = self._close_check(epic, 1, None, "")
+            if initial.passed:
+                return DialogueOutcome(
+                    None, "epic gate passed: end-to-end tests, full suite and review green", 0
                 )
-            prompt = self._render_retry(prompt, gate_result.reasons)
+        return self._run_dialogue(adapter, self._close_unit(epic, resolution, initial))
+
+    def _run_acceptance_unit(self, adapter: CodingAgentAdapter, epic: EpicSpec) -> DialogueOutcome:
+        escalation = latest_escalation_for(self.folder, acceptance_unit_id(epic.id))
+        resolution = escalation.resolution if escalation is not None else None
+        return self._run_dialogue(adapter, self._acceptance_unit(epic, resolution))
+
+    def _record_unit(self, unit_id: str, outcome: DialogueOutcome) -> None:
+        record_progress(
+            self.folder,
+            ProgressEntry(
+                timestamp=self.clock.now(),
+                ticket=unit_id,
+                summary=outcome.summary,
+                deviations=outcome.report.deviations if outcome.report else [],
+                frozen_version=self.frozen_version,
+                rounds=outcome.rounds,
+            ),
+        )
+
+    def _implement_one_ticket(
+        self, adapter: CodingAgentAdapter, spec: TicketSpec
+    ) -> DialogueOutcome:
+        escalation = latest_escalation_for(self.folder, spec.id)
+        resolution = escalation.resolution if escalation is not None else None
+        return self._run_dialogue(adapter, self._ticket_unit(spec, resolution))
 
     def run(
         self, folder: ProjectFolder, adapter: CodingAgentAdapter, rendered_prompt: str
@@ -303,6 +1061,7 @@ class ImplementStage:
                 ),
             )
         frozen = read_frozen(folder, self.frozen_version)
+        self._checks = frozen.checks
         requirements_text = guard.read_text(folder.requirements_md) or ""
 
         ticket_paths = sorted(
@@ -312,53 +1071,78 @@ class ImplementStage:
             spec.id: spec
             for spec in (parse_ticket_file(p, guard.read_text(p) or "") for p in ticket_paths)
         }
-        order = plan_build_order(list(specs.values()))
-
-        state = resume_state(
-            folder, all_units=[*order, FINAL_ACCEPTANCE_MARKER], frozen_version=self.frozen_version
-        )
-        completed = set(state.completed)
-
-        implemented_any = False
-        for ticket_id in order:
-            if ticket_id in completed:
-                continue
-            implemented_any = True
-            spec = specs[ticket_id]
-            agent_result = self._implement_one_ticket(adapter, spec)
-            record_progress(
+        epic_specs = [
+            parse_epic_file(p, guard.read_text(p) or "")
+            for p in sorted(folder.spec_tickets_epics_dir.glob("E*.md"))
+        ]
+        grouped_order = plan_build_order(list(specs.values()), epic_specs)
+        units = expand_units(grouped_order, acceptance_tests=self.epics_acceptance_tests)
+        if not self.epics_acceptance_tests:
+            record_decision(
                 folder,
-                ProgressEntry(
+                DecisionRecord(
                     timestamp=self.clock.now(),
-                    ticket=ticket_id,
-                    summary=agent_result.summary,
-                    frozen_version=self.frozen_version,
+                    ticket=None,
+                    conflict="implementation.epics.acceptance_tests is false",
+                    resolution=(
+                        "no epic acceptance-test units are run; each epic gate runs the full "
+                        "suite and the epic close review only"
+                    ),
+                    reasoning=(
+                        "explicit project configuration (T-670) — recorded so the missing "
+                        "end-to-end verification is visible in the audit trail"
+                    ),
                 ),
             )
 
-        if implemented_any and self.require_tests_green:
-            # T-520: each ticket's own gate only ran its declared test scope
-            # (or the full suite, if it declared none) — one full-suite pass
-            # here is the regression net across everything implemented in
-            # this run, run once rather than on every single ticket.
-            full_suite = run_objective_checks(self.sandbox, [])
-            if not full_suite.all_passed:
-                raise StageError(
-                    "final full-suite regression check failed after all tickets passed "
-                    f"their individual gates:\n{full_suite.output}"
+        state = resume_state(
+            folder, all_units=[*units, FINAL_ACCEPTANCE_MARKER], frozen_version=self.frozen_version
+        )
+        completed = set(state.completed)
+        epics_by_id = {epic.id: epic for epic in epic_specs}
+
+        for epic_id, ticket_ids in grouped_order:
+            epic = epics_by_id[epic_id]
+            if self.epics_acceptance_tests and acceptance_unit_id(epic_id) not in completed:
+                self._record_unit(
+                    acceptance_unit_id(epic_id), self._run_acceptance_unit(adapter, epic)
                 )
+            for ticket_id in ticket_ids:
+                if ticket_id in completed:
+                    continue
+                self._record_unit(ticket_id, self._implement_one_ticket(adapter, specs[ticket_id]))
+            if close_unit_id(epic_id) not in completed:
+                self._record_unit(close_unit_id(epic_id), self._run_epic_gate(adapter, epic))
 
         blocking_questions: list[str] = []
         if FINAL_ACCEPTANCE_MARKER not in completed:
-            final_prompt = self._render_final_acceptance(requirements_text, frozen.concept_text)
+            if self.require_tests_green:
+                # T-520/T-670: the increment's regression net, run once —
+                # the activated epic tests are part of the full suite.
+                full_suite = run_objective_checks(self.sandbox, [], self._checks)
+                if not full_suite.all_passed:
+                    raise StageError(
+                        "final full-suite regression check failed after all epics closed:\n"
+                        f"{full_suite.output}"
+                    )
+            checklist = "\n".join(
+                f"- {line.id} ({line.priority}): {line.text}"
+                for line in parse_requirement_lines(frozen.requirements_text)
+            )
+            final_prompt = self._render_final_acceptance(
+                requirements_text, frozen.concept_text, epic_specs, checklist
+            )
             # read-only: validating the assembled implementation is a judgment
             # call, not an edit — uses the reviewer path (T-410), never the
             # write-capable implementer.
             final_verdict = self.reviewer.review(
                 FINAL_ACCEPTANCE_MARKER, [folder.src_dir], frozen.concept_text, "", final_prompt
             )
+            final_ledger = final_verdict.findings.validate_verdict(self.blocking_severities)
             summary = (
-                "; ".join(final_verdict.reasons) if final_verdict.reasons else "no drift found"
+                "; ".join(f.render() for f in final_ledger.unresolved())
+                if final_ledger.unresolved()
+                else "no drift found"
             )
             record_progress(
                 folder,
@@ -369,7 +1153,7 @@ class ImplementStage:
                     frozen_version=self.frozen_version,
                 ),
             )
-            if not final_verdict.passed:
+            if final_ledger.verdict != "pass":
                 record_escalation(
                     folder,
                     EscalationRecord(

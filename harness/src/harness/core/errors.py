@@ -44,6 +44,11 @@ class DagReferenceError(HarnessError):
     not exist in the dependency graph (T-360)."""
 
 
+class EpicClosureError(HarnessError):
+    """Raised when a ticket depends on a ticket of another epic that its own
+    epic does not declare a dependency on (the closure rule, T-640)."""
+
+
 class PromptError(HarnessError):
     """Raised when a named prompt template is missing or rendering it is
     missing a required variable (T-090; see DECISIONS.md)."""

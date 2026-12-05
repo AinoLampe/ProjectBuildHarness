@@ -7,6 +7,10 @@ generated text *and* token usage, which the run log and budget guard need.
 from dataclasses import dataclass
 from typing import Protocol
 
+# The generation ceiling a text stage uses when `models.<stage>.max_tokens`
+# is unset; also the worst-case output the pre-call headroom check assumes.
+DEFAULT_MAX_TOKENS = 4096
+
 
 @dataclass(frozen=True)
 class TokenUsage:

@@ -4,14 +4,16 @@ implement/review stages to the Claude Code agent; the `provider`/`agent` fields
 exist for v1 pluggability but other values are rejected with a clear message.
 """
 
+from collections.abc import Callable
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 from pydantic_core import ErrorDetails
 
 from harness.budget import RATE_TABLE
+from harness.contracts import Severity
 from harness.core.errors import ConfigError
 
 GatePolicy = Literal["interactive", "auto_approve"]
@@ -32,6 +34,12 @@ class ProjectConfig(_Strict):
     root: Path
     requirements: Path
     instructions: Path | None = None
+    # A user-supplied draft concept (R1): interviewed and revised by Stage 1a
+    # instead of writing a concept from scratch (T-630).
+    concept_draft: Path | None = None
+    # `auto` detects greenfield vs existing (T-610); an explicit value overrides
+    # detection and records a decision when it contradicts it.
+    mode: Literal["auto", "greenfield", "existing"] = "auto"
 
 
 class ModelRoute(_Strict):
@@ -49,6 +57,11 @@ class ModelsConfig(_Strict):
     tickets: ModelRoute
     implement: ModelRoute
     review: ModelRoute
+    # Agent route for the Stage 0 project survey; `None` = use the review route.
+    survey: ModelRoute | None = None
+    # Text route for Stage 0a requirements normalisation (T-680); `None` =
+    # use the concept route.
+    requirements: ModelRoute | None = None
 
     @model_validator(mode="after")
     def _check_v0_provider_agent_constraints(self) -> "ModelsConfig":
@@ -69,14 +82,39 @@ class ModelsConfig(_Strict):
                 )
             if route.provider is not None:
                 raise ValueError(f"models.{stage_name} must not set 'provider' (agent stage)")
+        if self.survey is not None:
+            if self.survey.agent != "claude-code":
+                raise ValueError(
+                    f"models.survey.agent must be 'claude-code' in v0, got {self.survey.agent!r}"
+                )
+            if self.survey.provider is not None:
+                raise ValueError("models.survey must not set 'provider' (agent stage)")
+        if self.requirements is not None:
+            if self.requirements.provider != "anthropic":
+                raise ValueError(
+                    "models.requirements.provider must be 'anthropic' in v0, "
+                    f"got {self.requirements.provider!r}"
+                )
+            if self.requirements.agent is not None:
+                raise ValueError("models.requirements must not set 'agent' (text stage)")
         return self
 
 
 class GatesConfig(_Strict):
+    # a rewrite can shift meaning, so the normalised requirements are shown
+    # to the user by default (T-680)
+    requirements: GatePolicy = "interactive"
     concept: GatePolicy = "interactive"
     guidelines: GatePolicy = "interactive"
     tickets: GatePolicy = "interactive"
+    survey: GatePolicy = "interactive"
     phase_boundary: Literal["stop"] = "stop"
+
+
+class RequirementsConfig(_Strict):
+    # `model`: one structuring call; `passthrough`: no model call, one
+    # requirement per sentence/bullet of the original (T-680).
+    mode: Literal["model", "passthrough"] = "model"
 
 
 class BrainstormConfig(_Strict):
@@ -91,14 +129,48 @@ class ReviewPolicy(_Strict):
     require_llm_review: bool = True
 
 
+class EpicsConfig(_Strict):
+    # Write the epic's end-to-end acceptance tests first, into a pending
+    # location, and activate them at the epic gate (T-670, concept §10.7).
+    acceptance_tests: bool = True
+
+
 class ImplementationConfig(_Strict):
     order: Literal["dependency_graph"] = "dependency_graph"
     review: ReviewPolicy = ReviewPolicy()
-    retry_budget: int = 2
+    epics: EpicsConfig = EpicsConfig()
+    # Deprecated alias (T-660): `max_review_rounds = retry_budget + 1`.
+    retry_budget: int | None = None
+    # Implementer/reviewer rounds per unit before escalation (concept §10.3).
+    max_review_rounds: int = 3
+    # Findings of these severities block a `pass` (T-650).
+    blocking_severities: list[Severity] = ["blocker", "major"]
+    # `single` (default): everything in the requirements is in scope now and
+    # the concept may not defer scope. `concept_decides` keeps the v0
+    # phasing behaviour, dormant by default (T-620, concept §6.3).
+    phasing: Literal["single", "concept_decides"] = "single"
     on_exhaust: Literal["escalate_to_user"] = "escalate_to_user"
     # Bounds a single `claude -p` implementer/reviewer invocation (T-380) so
     # a wedged agent process cannot block an unattended run forever.
     agent_timeout_s: float = 1800.0
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_alias_and_replacement_together(cls, data: object) -> object:
+        if isinstance(data, dict):
+            keys = set(cast("dict[str, object]", data))
+            if {"retry_budget", "max_review_rounds"} <= keys:
+                raise ValueError(
+                    "implementation.retry_budget (deprecated) and implementation."
+                    "max_review_rounds are both set — remove retry_budget"
+                )
+        return cast("object", data)
+
+    @model_validator(mode="after")
+    def _apply_deprecated_retry_budget(self) -> "ImplementationConfig":
+        if self.retry_budget is not None:
+            self.max_review_rounds = self.retry_budget + 1
+        return self
 
 
 class SandboxConfig(_Strict):
@@ -110,6 +182,15 @@ class SandboxConfig(_Strict):
     # literal values above; the two fields below are the tunable knobs.
     ephemeral: bool = True
     command_timeout_s: float = 1800.0
+    # The coding agent's network policy (T-740): it must reach its API. Test
+    # commands keep `network` (offline by default). Best-effort until a proxy
+    # or DNS filter enforces the domain list (concept §20).
+    agent_network: list[str] = ["api.anthropic.com"]
+    # Run `claude -p` itself inside the container (opt-in until the image —
+    # which must contain a `claude` binary — is validated).
+    agent_in_container: bool = False
+    # Host environment variables handed to the in-container agent by name.
+    agent_env_passthrough: list[str] = ["ANTHROPIC_API_KEY"]
 
 
 class ModelRateConfig(_Strict):
@@ -145,6 +226,7 @@ class HarnessConfig(_Strict):
     project: ProjectConfig
     models: ModelsConfig
     gates: GatesConfig = GatesConfig()
+    requirements: RequirementsConfig = RequirementsConfig()
     brainstorm: BrainstormConfig = BrainstormConfig()
     implementation: ImplementationConfig = ImplementationConfig()
     sandbox: SandboxConfig = SandboxConfig()
@@ -157,8 +239,11 @@ class HarnessConfig(_Strict):
         # BudgetGuard today (T-370); Stage 3's agent/reviewer spend is
         # self-reported, not rate-table-estimated (DECISIONS.md T-220/T-510).
         known_models = set(RATE_TABLE) | set(self.budget.model_rates)
-        for stage_name in _TEXT_STAGES:
-            model = getattr(self.models, stage_name).model
+        routes = {name: getattr(self.models, name) for name in _TEXT_STAGES}
+        if self.models.requirements is not None:
+            routes["requirements"] = self.models.requirements
+        for stage_name, route in routes.items():
+            model = route.model
             if model not in known_models:
                 raise ValueError(
                     f"models.{stage_name}.model {model!r} has no budget rate — add it to "
@@ -171,7 +256,7 @@ def _field_path(error: ErrorDetails) -> str:
     return ".".join(str(part) for part in error["loc"])
 
 
-def load_config(path: Path) -> HarnessConfig:
+def load_config(path: Path, on_warning: Callable[[str], None] | None = None) -> HarnessConfig:
     """Load and validate `harness.config.yaml`, raising `ConfigError` naming
     the offending field on any failure."""
     try:
@@ -190,6 +275,12 @@ def load_config(path: Path) -> HarnessConfig:
         first = exc.errors()[0]
         field = _field_path(first)
         raise ConfigError(f"{field}: {first['msg']}") from exc
+
+    if config.implementation.retry_budget is not None and on_warning is not None:
+        on_warning(
+            "implementation.retry_budget is deprecated: use implementation.max_review_rounds "
+            f"(treated as {config.implementation.retry_budget + 1} = retry_budget + 1)"
+        )
 
     if not config.prompts.template_dir.is_absolute():
         # Resolved against the config file's own directory (T-400), not the

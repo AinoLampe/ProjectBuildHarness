@@ -5,6 +5,11 @@ import uuid
 from typing import Protocol
 
 
+def format_increment_id(number: int) -> str:
+    """`inc-0001`, `inc-0002`, ... (T-620)."""
+    return f"inc-{number:04d}"
+
+
 class IdGen(Protocol):
     """Anything that can mint a new unique identifier."""
 

@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 from harness.adapters.claude_code import ReviewResult
-from harness.adapters.coding import AgentResult
 from harness.adapters.text import GenerationResult, TokenUsage
 from harness.budget import BudgetGuard
 from harness.config import load_config
@@ -22,12 +21,16 @@ from harness.gates import GateIO, GateResponse
 from harness.journal import read_decisions, read_progress
 from harness.orchestrator import Orchestrator
 from harness.sandbox import CommandResult, Sandbox
-from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun
+from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
+from tests.fakes.fake_guidelines import with_checks
+from tests.fakes.fake_interview import ALL_READY_JSON, NO_BLOCKING_JSON, auto_answers
+from tests.fakes.fake_reviewer import review_result
 from tests.fakes.fake_text import FakeTextAdapter
+from tests.fakes.fake_tickets import single_epic_script
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 
-NO_BLOCKING = "## Decisions needed (blocking)\n"
+NO_BLOCKING = NO_BLOCKING_JSON
 
 READY_CONCEPT = """# Concept
 
@@ -56,23 +59,10 @@ PHASED_CONCEPT = READY_CONCEPT.replace(
     "stop_after_active_phase: true\n```",
 )
 
-GUIDELINES_TEXT = "# Guidelines\n\nTest-first, typed, small modules."
+GUIDELINES_TEXT = with_checks("# Guidelines\n\nTest-first, typed, small modules.")
 CONSOLIDATION_NO_CONFLICT = (
     '{"conflict_found": false, "conflict": null, "resolution": null, "revised_concept": null}'
 )
-
-TICKETS_RESPONSE = """
-## TICKET: 000-overview
-### Goal
-Index ticket: dependency graph and build order.
-
-## TICKET: 010-thing
-### Goal
-Implement the first thing.
-
-### Connections
-- depends on:
-"""
 
 CONFIG_YAML = """
 project:
@@ -88,6 +78,7 @@ models:
   review:     { agent: claude-code,  model: claude-opus-4-8 }
 
 gates:
+  requirements: auto_approve
   concept: auto_approve
   guidelines: auto_approve
   tickets: auto_approve
@@ -96,6 +87,13 @@ gates:
 budget:
   max_usd_per_run: 1000
   warn_at_usd: 900
+
+requirements:
+  mode: passthrough
+
+implementation:
+  epics:
+    acceptance_tests: false
 """
 
 
@@ -116,7 +114,7 @@ class AlwaysPassReviewer:
         objective_results: str,
         prompt: str,
     ) -> ReviewResult:
-        return ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))
+        return review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))
 
 
 def text_script(concept_text: str = READY_CONCEPT) -> list[GenerationResult | Exception]:
@@ -124,24 +122,17 @@ def text_script(concept_text: str = READY_CONCEPT) -> list[GenerationResult | Ex
         GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),  # brainstorm
         GenerationResult(text=concept_text, usage=TokenUsage(10, 10)),  # concept write
         GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),  # self-review
+        GenerationResult(text=ALL_READY_JSON, usage=TokenUsage(10, 10)),  # readiness
         GenerationResult(text=GUIDELINES_TEXT, usage=TokenUsage(10, 10)),  # guidelines
         GenerationResult(text=CONSOLIDATION_NO_CONFLICT, usage=TokenUsage(10, 10)),
-        GenerationResult(text=TICKETS_RESPONSE, usage=TokenUsage(10, 10)),  # tickets
+        *single_epic_script(),  # epic plan + one epic's tickets
     ]
 
 
 def coding_script() -> list[ScriptedRun | Exception]:
     return [
-        ScriptedRun(
-            result=AgentResult(
-                success=True, summary="implemented", usage=TokenUsage(1, 1), cost_usd=0.0
-            )
-        ),
-        ScriptedRun(
-            result=AgentResult(
-                success=True, summary="matches requirements", usage=TokenUsage(1, 1), cost_usd=0.0
-            )
-        ),
+        ScriptedRun(result=agent_ok("implemented")),
+        ScriptedRun(result=agent_ok("matches requirements")),
     ]
 
 
@@ -183,7 +174,7 @@ def build_orchestrator(
         reviewer_adapter=AlwaysPassReviewer(),
         sandbox=FakeSandbox(root=tmp_path),
         gate_io=io,
-        ask_user=lambda _q: "n/a",
+        ask_user=auto_answers,
         budget_guard=budget,
     )
     return orchestrator, folder, text_adapter, coding_agent
@@ -204,8 +195,11 @@ def test_full_pipeline_runs_green_end_to_end_with_no_phasing(tmp_path: Path) -> 
     assert latest_version(folder) is not None
 
     progress = read_progress(folder)
-    assert {e.ticket for e in progress} == {"T-010", "__final_acceptance__"}
-    assert read_decisions(folder) == []  # no concept/guidelines conflict in this run
+    assert {e.ticket for e in progress} == {"T-010", "E01::close", "__final_acceptance__"}
+    # no concept/guidelines conflict in this run — only the configured-off record (T-670)
+    assert [d.conflict for d in read_decisions(folder)] == [
+        "implementation.epics.acceptance_tests is false"
+    ]
 
 
 def test_crash_and_resume_continues_from_first_incomplete_unit(tmp_path: Path) -> None:
@@ -229,7 +223,7 @@ def test_crash_and_resume_continues_from_first_incomplete_unit(tmp_path: Path) -
         reviewer_adapter=AlwaysPassReviewer(),
         sandbox=FakeSandbox(root=tmp_path),
         gate_io=lambda artifact: GateResponse(decision="approve"),
-        ask_user=lambda _q: "n/a",
+        ask_user=auto_answers,
         budget_guard=BudgetGuard(max_usd_per_run=1000, warn_at_usd=900),
     )
     with pytest.raises(Exception):  # noqa: B017, PT011 -- the fake's exhausted-script error
@@ -254,7 +248,7 @@ def test_crash_and_resume_continues_from_first_incomplete_unit(tmp_path: Path) -
         reviewer_adapter=AlwaysPassReviewer(),
         sandbox=FakeSandbox(root=tmp_path),
         gate_io=lambda artifact: GateResponse(decision="approve"),
-        ask_user=lambda _q: "n/a",
+        ask_user=auto_answers,
         budget_guard=BudgetGuard(max_usd_per_run=1000, warn_at_usd=900),
     )
 
@@ -262,7 +256,11 @@ def test_crash_and_resume_continues_from_first_incomplete_unit(tmp_path: Path) -
 
     assert result.halted is False
     assert latest_version(folder) == version_before_resume  # not re-frozen
-    assert {e.ticket for e in read_progress(folder)} == {"T-010", "__final_acceptance__"}
+    assert {e.ticket for e in read_progress(folder)} == {
+        "T-010",
+        "E01::close",
+        "__final_acceptance__",
+    }
 
 
 def test_budget_exceeded_halts_the_pipeline_mid_run(tmp_path: Path) -> None:
@@ -280,7 +278,7 @@ def test_gate_rejection_halts_the_pipeline(tmp_path: Path) -> None:
     # so the concept-stage's three calls (brainstorm/write/self-review) are
     # scripted twice.
     interactive_config = CONFIG_YAML.replace("concept: auto_approve", "concept: interactive")
-    concept_round = text_script()[:3]
+    concept_round = text_script()[:4]
     orchestrator, folder, _text, _coding = build_orchestrator(
         tmp_path,
         config_text=interactive_config,
@@ -325,7 +323,9 @@ def test_phase_stop_halts_after_implementing_the_active_phase(tmp_path: Path) ->
     # concept §6.3/§11: implement the active phase, *then* stop at the
     # boundary — implementation must not be skipped entirely.
     orchestrator, _folder, _text, coding_agent = build_orchestrator(
-        tmp_path, concept_text=PHASED_CONCEPT
+        tmp_path,
+        concept_text=PHASED_CONCEPT,
+        config_text=CONFIG_YAML + "  phasing: concept_decides\n",
     )
 
     result = orchestrator.run()

@@ -19,14 +19,17 @@ from harness.gates import GateResponse
 from harness.journal import GateOutcome, read_progress, read_run_log, record_gate_outcome
 from harness.orchestrator import Orchestrator
 from harness.sandbox import CommandResult, Sandbox
-from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun
+from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
+from tests.fakes.fake_guidelines import with_checks
+from tests.fakes.fake_inspector import FakeInspector, inspect_result
+from tests.fakes.fake_interview import ALL_READY_JSON, NO_BLOCKING_JSON, auto_answers
+from tests.fakes.fake_reviewer import review_result
 from tests.fakes.fake_text import FakeTextAdapter
+from tests.fakes.fake_tickets import single_epic_script
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 
-NO_BLOCKING = """
-## Decisions needed (blocking)
-"""
+NO_BLOCKING = NO_BLOCKING_JSON
 
 READY_CONCEPT = """# Concept
 
@@ -49,23 +52,10 @@ Flow.
 No phasing is needed for this project.
 """
 
-GUIDELINES_TEXT = "# Guidelines\n\nBest practices."
+GUIDELINES_TEXT = with_checks("# Guidelines\n\nBest practices.")
 CONSOLIDATION_NO_CONFLICT = (
     '{"conflict_found": false, "conflict": null, "resolution": null, "revised_concept": null}'
 )
-
-TICKETS_RESPONSE = """
-## TICKET: 000-overview
-### Goal
-Index.
-
-## TICKET: 010-thing
-### Goal
-Do the thing.
-
-### Connections
-- depends on:
-"""
 
 CONFIG_YAML = """
 project:
@@ -81,6 +71,7 @@ models:
   review:     { agent: claude-code,  model: claude-opus-4-8 }
 
 gates:
+  requirements: auto_approve
   concept: auto_approve
   guidelines: auto_approve
   tickets: auto_approve
@@ -89,6 +80,13 @@ gates:
 budget:
   max_usd_per_run: 1000
   warn_at_usd: 900
+
+requirements:
+  mode: passthrough
+
+implementation:
+  epics:
+    acceptance_tests: false
 """
 
 
@@ -110,7 +108,7 @@ class AlwaysPassReviewer:
         prompt: str,
     ) -> ReviewResult:
         self.calls += 1
-        return ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))
+        return review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))
 
 
 def setup_orchestrator(
@@ -127,25 +125,18 @@ def setup_orchestrator(
             GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),  # brainstorm
             GenerationResult(text=concept_text, usage=TokenUsage(10, 10)),  # concept write
             GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),  # self-review
+            GenerationResult(text=ALL_READY_JSON, usage=TokenUsage(10, 10)),  # readiness
             GenerationResult(text=GUIDELINES_TEXT, usage=TokenUsage(10, 10)),  # guidelines
             GenerationResult(
                 text=CONSOLIDATION_NO_CONFLICT, usage=TokenUsage(10, 10)
             ),  # consolidation
-            GenerationResult(text=TICKETS_RESPONSE, usage=TokenUsage(10, 10)),  # tickets
+            *single_epic_script(),  # epic plan + one epic's tickets
         ]
     )
     coding_agent = FakeCodingAgent(
         script=[
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="implemented", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="no drift", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
+            ScriptedRun(result=agent_ok("implemented")),
+            ScriptedRun(result=agent_ok("no drift")),
         ]
     )
     sandbox = ScriptedSandbox(root=tmp_path)
@@ -160,7 +151,7 @@ def setup_orchestrator(
         reviewer_adapter=AlwaysPassReviewer(),
         sandbox=sandbox,
         gate_io=lambda artifact: GateResponse(decision="approve"),
-        ask_user=lambda _q: "n/a",
+        ask_user=auto_answers,
         budget_guard=BudgetGuard(
             max_usd_per_run=config.budget.max_usd_per_run, warn_at_usd=config.budget.warn_at_usd
         ),
@@ -177,7 +168,7 @@ def test_full_sequence_runs_end_to_end_with_fakes(tmp_path: Path) -> None:
     assert folder.spec_concept_md.exists()
     assert folder.spec_guidelines_md.exists()
     assert (folder.spec_tickets_dir / "000-overview.md").exists()
-    assert len(read_progress(folder)) == 2  # one ticket + the final acceptance pass marker
+    assert len(read_progress(folder)) == 3  # ticket + epic close gate + final acceptance marker
     assert result.warnings == []
 
 
@@ -192,10 +183,10 @@ def test_final_acceptance_drift_surfaces_as_a_non_halting_warning(tmp_path: Path
             prompt: str,
         ) -> ReviewResult:
             if ticket == "__final_acceptance__":
-                return ReviewResult(
+                return review_result(
                     passed=False, reasons=["missing a page"], usage=TokenUsage(0, 0)
                 )
-            return ReviewResult(passed=True, reasons=[], usage=TokenUsage(0, 0))
+            return review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))
 
     orchestrator, _folder, _text, _coding = setup_orchestrator(tmp_path)
     orchestrator.reviewer_adapter = DriftDetectingReviewer()
@@ -245,21 +236,13 @@ def test_crash_and_resume_skips_completed_text_stages(tmp_path: Path) -> None:
         script=[
             GenerationResult(text=GUIDELINES_TEXT, usage=TokenUsage(10, 10)),
             GenerationResult(text=CONSOLIDATION_NO_CONFLICT, usage=TokenUsage(10, 10)),
-            GenerationResult(text=TICKETS_RESPONSE, usage=TokenUsage(10, 10)),
+            *single_epic_script(),
         ]
     )
     coding_agent = FakeCodingAgent(
         script=[
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="implemented", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="no drift", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
+            ScriptedRun(result=agent_ok("implemented")),
+            ScriptedRun(result=agent_ok("no drift")),
         ]
     )
     orchestrator = Orchestrator(
@@ -273,13 +256,13 @@ def test_crash_and_resume_skips_completed_text_stages(tmp_path: Path) -> None:
         reviewer_adapter=AlwaysPassReviewer(),
         sandbox=ScriptedSandbox(root=tmp_path),
         gate_io=lambda artifact: GateResponse(decision="approve"),
-        ask_user=lambda _q: "n/a",
+        ask_user=auto_answers,
         budget_guard=BudgetGuard(max_usd_per_run=1000, warn_at_usd=900),
     )
 
     orchestrator.run()
 
-    assert len(text_adapter.calls) == 3  # guidelines + consolidation + tickets — concept skipped
+    assert len(text_adapter.calls) == 4  # guidelines + consolidation + epic plan + tickets
 
 
 def test_budget_halt_before_exceeding_cap(tmp_path: Path) -> None:
@@ -303,6 +286,7 @@ def test_interactive_gate_rejection_halts_the_pipeline(tmp_path: Path) -> None:
         GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),
         GenerationResult(text=READY_CONCEPT, usage=TokenUsage(10, 10)),
         GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),
+        GenerationResult(text=ALL_READY_JSON, usage=TokenUsage(10, 10)),
     ]
     orchestrator, folder, _text, _coding = setup_orchestrator(
         tmp_path, config_text=interactive_config
@@ -340,7 +324,9 @@ def test_phase_boundary_stop_halts_after_implementing_the_active_phase(tmp_path:
         "stop_after_active_phase: true\n```",
     )
     orchestrator, _folder, _text, coding_agent = setup_orchestrator(
-        tmp_path, concept_text=phased_concept
+        tmp_path,
+        concept_text=phased_concept,
+        config_text=CONFIG_YAML + "  phasing: concept_decides\n",
     )
 
     result = orchestrator.run()
@@ -359,6 +345,7 @@ def test_rejection_regenerates_once_with_feedback_then_a_second_rejection_halts(
         GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),
         GenerationResult(text=READY_CONCEPT, usage=TokenUsage(10, 10)),
         GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),
+        GenerationResult(text=ALL_READY_JSON, usage=TokenUsage(10, 10)),
     ]
     orchestrator, _folder, _text, _coding = setup_orchestrator(
         tmp_path, config_text=interactive_config
@@ -376,9 +363,9 @@ def test_rejection_regenerates_once_with_feedback_then_a_second_rejection_halts(
         orchestrator.run()
 
     # regenerated once: both scripted concept rounds were consumed
-    assert len(concept_adapter.calls) == 6
+    assert len(concept_adapter.calls) == 8
     # the second attempt's prompt carried the first rejection's feedback
-    second_attempt_prompts = [prompt for prompt, _files in concept_adapter.calls[3:]]
+    second_attempt_prompts = [prompt for prompt, _files in concept_adapter.calls[4:]]
     assert any("attempt feedback: reject" in p for p in second_attempt_prompts)
 
 
@@ -410,21 +397,11 @@ def test_editing_an_approved_artifact_forces_the_gate_to_run_again(tmp_path: Pat
     # a fresh concept *generation* (apply_gate re-approves the edited text
     # directly; no adapter call is needed for concept itself).
     folder.write_text(folder.spec_concept_md, READY_CONCEPT + "\n## Extra\nedited by hand.\n")
-    orchestrator.tickets_adapter = FakeTextAdapter(
-        script=[GenerationResult(text=TICKETS_RESPONSE, usage=TokenUsage(10, 10))]
-    )
+    orchestrator.tickets_adapter = FakeTextAdapter(script=[*single_epic_script()])
     orchestrator.coding_adapter = FakeCodingAgent(
         script=[
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="reimplemented", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="no drift", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
+            ScriptedRun(result=agent_ok("reimplemented")),
+            ScriptedRun(result=agent_ok("no drift")),
         ]
     )
     gate_calls: list[str] = []
@@ -464,7 +441,7 @@ def test_crash_before_gate_approval_regates_the_existing_artifact_without_regene
         script=[
             GenerationResult(text=GUIDELINES_TEXT, usage=TokenUsage(10, 10)),
             GenerationResult(text=CONSOLIDATION_NO_CONFLICT, usage=TokenUsage(10, 10)),
-            GenerationResult(text=TICKETS_RESPONSE, usage=TokenUsage(10, 10)),
+            *single_epic_script(),
         ]
     )
     gate_calls: list[str] = []
@@ -482,22 +459,14 @@ def test_crash_before_gate_approval_regates_the_existing_artifact_without_regene
         tickets_adapter=text_adapter,
         coding_adapter=FakeCodingAgent(
             script=[
-                ScriptedRun(
-                    result=AgentResult(
-                        success=True, summary="implemented", usage=TokenUsage(1, 1), cost_usd=0.0
-                    )
-                ),
-                ScriptedRun(
-                    result=AgentResult(
-                        success=True, summary="no drift", usage=TokenUsage(1, 1), cost_usd=0.0
-                    )
-                ),
+                ScriptedRun(result=agent_ok("implemented")),
+                ScriptedRun(result=agent_ok("no drift")),
             ]
         ),
         reviewer_adapter=AlwaysPassReviewer(),
         sandbox=ScriptedSandbox(root=tmp_path),
         gate_io=spy_gate_io,
-        ask_user=lambda _q: "n/a",
+        ask_user=auto_answers,
         budget_guard=BudgetGuard(max_usd_per_run=1000, warn_at_usd=900),
     )
 
@@ -506,7 +475,7 @@ def test_crash_before_gate_approval_regates_the_existing_artifact_without_regene
     assert gate_calls  # the gate ran on the pre-existing artifact
     # only guidelines + consolidation + tickets called the shared adapter —
     # concept generation never consumed any of its scripted items
-    assert len(text_adapter.calls) == 3
+    assert len(text_adapter.calls) == 4
 
 
 def test_run_log_has_one_entry_per_text_adapter_call_with_template_identity(
@@ -518,14 +487,16 @@ def test_run_log_has_one_entry_per_text_adapter_call_with_template_identity(
     call_entries = [
         e for e in read_run_log(folder) if e.event is None and e.provider_or_agent == "anthropic"
     ]
-    assert len(call_entries) == len(text_adapter.calls) == 6
+    assert len(call_entries) == len(text_adapter.calls) == 8
     assert [e.prompt_template for e in call_entries] == [
         "brainstorm",
         "concept_write",
         "concept_self_review",
+        "concept_readiness",
         "guidelines",
         "guidelines_consolidation",
-        "tickets",
+        "epic_plan",
+        "epic_tickets",
     ]
     assert all(e.prompt_version == "v1" for e in call_entries)
     assert all(e.wall_time_s >= 0 for e in call_entries)
@@ -538,8 +509,8 @@ def test_run_log_records_stage_3_agent_and_reviewer_calls(tmp_path: Path) -> Non
     agents = [e for e in read_run_log(folder) if e.provider_or_agent == "claude-code"]
     assert {e.prompt_template for e in agents} == {"implement_bootstrap", "review_gate"}
     # one implement call for the ticket + one for the final acceptance pass,
-    # plus one review_gate call for the ticket's gate
-    assert len(agents) == 3
+    # plus the ticket's review_gate call and the epic's close review
+    assert len(agents) == 4
 
 
 def test_run_log_records_stage_artifact_hashes_after_each_text_stage(tmp_path: Path) -> None:
@@ -547,7 +518,13 @@ def test_run_log_records_stage_artifact_hashes_after_each_text_stage(tmp_path: P
     orchestrator.run()
 
     artifact_entries = [e for e in read_run_log(folder) if e.event == "stage_artifacts"]
-    assert {e.stage for e in artifact_entries} == {"concept", "guidelines", "tickets"}
+    assert {e.stage for e in artifact_entries} == {
+        "requirements",
+        "survey",
+        "concept",
+        "guidelines",
+        "tickets",
+    }
     concept_entry = next(e for e in artifact_entries if e.stage == "concept")
     assert "spec/concept.md" in concept_entry.artifact_hashes
 
@@ -599,9 +576,7 @@ def test_editing_concept_after_freeze_reflows_and_invalidates_downstream(tmp_pat
     # editing concept.md re-approves the existing (edited) text directly —
     # no fresh concept generation — but invalidates tickets, so the tickets/
     # implement fakes need a second round's worth of scripted responses.
-    tickets_round: list[GenerationResult | Exception] = [
-        GenerationResult(text=TICKETS_RESPONSE, usage=TokenUsage(10, 10))
-    ]
+    tickets_round: list[GenerationResult | Exception] = [*single_epic_script()]
     orchestrator, folder, _text, _coding = setup_orchestrator(tmp_path)
     orchestrator.run()
     old_version = latest_version(folder)
@@ -613,16 +588,8 @@ def test_editing_concept_after_freeze_reflows_and_invalidates_downstream(tmp_pat
     orchestrator.tickets_adapter = FakeTextAdapter(script=tickets_round)
     orchestrator.coding_adapter = FakeCodingAgent(
         script=[
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="reimplemented", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="no drift", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
+            ScriptedRun(result=agent_ok("reimplemented")),
+            ScriptedRun(result=agent_ok("no drift")),
         ]
     )
     folder.write_text(folder.spec_concept_md, READY_CONCEPT + "\n## Extra\nedited by hand.\n")
@@ -668,9 +635,7 @@ def test_from_tickets_invalidates_tickets_and_regenerates_without_touching_conce
 ) -> None:
     from harness.freeze import latest_version
 
-    tickets_round: list[GenerationResult | Exception] = [
-        GenerationResult(text=TICKETS_RESPONSE, usage=TokenUsage(10, 10))
-    ]
+    tickets_round: list[GenerationResult | Exception] = [*single_epic_script()]
     orchestrator, folder, _text, _coding = setup_orchestrator(tmp_path)
     orchestrator.run()
     version_after_first = latest_version(folder)
@@ -679,16 +644,8 @@ def test_from_tickets_invalidates_tickets_and_regenerates_without_touching_conce
     orchestrator.tickets_adapter = FakeTextAdapter(script=tickets_round)
     orchestrator.coding_adapter = FakeCodingAgent(
         script=[
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="reimplemented", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="no drift", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            ),
+            ScriptedRun(result=agent_ok("reimplemented")),
+            ScriptedRun(result=agent_ok("no drift")),
         ]
     )
     orchestrator.invalidate_from("tickets")
@@ -718,6 +675,9 @@ def test_project_prompt_template_dir_and_version_reach_every_text_stage(tmp_path
         tmp_path, config_text=config_with_override
     )
 
+    orchestrator.inspector_adapter = FakeInspector([inspect_result()])  # custom_prompts/ in the
+    # project folder makes it an existing project, so the survey runs
+
     orchestrator.run()
 
     brainstorm_prompt = text_adapter.calls[0][0]
@@ -728,8 +688,7 @@ def test_require_tests_green_and_require_llm_review_flags_reach_the_review_gate(
     tmp_path: Path,
 ) -> None:
     config_relaxed = (
-        CONFIG_YAML + "\nimplementation:\n  review:\n    require_tests_green: false\n"
-        "    require_llm_review: false\n"
+        CONFIG_YAML + "  review:\n    require_tests_green: false\n    require_llm_review: false\n"
     )
     orchestrator, folder, _text, _coding = setup_orchestrator(tmp_path, config_text=config_relaxed)
     reviewer = AlwaysPassReviewer()
@@ -779,13 +738,7 @@ def test_agent_reported_cost_counts_against_the_same_budget_ledger_as_text_stage
 def test_agent_cost_accumulates_with_text_stage_cost_in_one_total(tmp_path: Path) -> None:
     orchestrator, _folder, _text, _coding = setup_orchestrator(tmp_path)
     orchestrator.coding_adapter = FakeCodingAgent(
-        script=[
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="implemented", usage=TokenUsage(1, 1), cost_usd=3.0
-                )
-            )
-        ]
+        script=[ScriptedRun(result=agent_ok("implemented", cost_usd=3.0))]
     )
 
     orchestrator.run()
@@ -807,21 +760,15 @@ def test_retry_exhaustion_halts_cleanly_instead_of_raising_a_traceback(tmp_path:
             objective_results: str,
             prompt: str,
         ) -> ReviewResult:
-            return ReviewResult(passed=False, reasons=["never good enough"], usage=TokenUsage(0, 0))
+            return review_result(
+                passed=False, reasons=["never good enough"], usage=TokenUsage(0, 0)
+            )
 
-    tight_retry_config = CONFIG_YAML + "\nimplementation:\n  retry_budget: 0\n"
+    tight_retry_config = CONFIG_YAML + "  max_review_rounds: 1\n"
     orchestrator, folder, _text, _coding = setup_orchestrator(
         tmp_path, config_text=tight_retry_config
     )
-    orchestrator.coding_adapter = FakeCodingAgent(
-        script=[
-            ScriptedRun(
-                result=AgentResult(
-                    success=True, summary="tried", usage=TokenUsage(1, 1), cost_usd=0.0
-                )
-            )
-        ]
-    )
+    orchestrator.coding_adapter = FakeCodingAgent(script=[ScriptedRun(result=agent_ok("tried"))])
     orchestrator.reviewer_adapter = AlwaysFailReviewer()
 
     result = orchestrator.run()
@@ -833,4 +780,29 @@ def test_retry_exhaustion_halts_cleanly_instead_of_raising_a_traceback(tmp_path:
 
     escalation = latest_escalation_for(folder, "T-010")
     assert escalation is not None
-    assert escalation.kind == "retry_exhausted"
+    assert escalation.kind == "review_exhausted"
+
+
+def test_reviewer_cost_from_the_envelope_reaches_the_budget_ledger_and_run_log(
+    tmp_path: Path,
+) -> None:
+    orchestrator, folder, _text, _coding = setup_orchestrator(tmp_path)
+
+    class CostlyReviewer:
+        def review(
+            self,
+            ticket: str,
+            diff_paths: list[Path],
+            criteria: str,
+            objective_results: str,
+            prompt: str,
+        ) -> ReviewResult:
+            return review_result(passed=True, cost_usd=0.5)
+
+    orchestrator.reviewer_adapter = CostlyReviewer()
+    orchestrator.inspector_adapter = None
+    orchestrator.run()
+
+    review_entries = [e for e in read_run_log(folder) if e.prompt_template == "review_gate"]
+    assert review_entries and all(e.estimated_cost_usd == 0.5 for e in review_entries)
+    assert orchestrator.budget_guard.total_spent_usd >= 0.5 * len(review_entries)

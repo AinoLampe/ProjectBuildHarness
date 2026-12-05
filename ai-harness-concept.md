@@ -1,6 +1,6 @@
 # AI Harness for Project Initialisation — Technical Concept
 
-*Version 1.0 — implementation-ready specification*
+*Version 1.1 — implementation-ready specification (amended by T-600; see the Changelog at the end)*
 
 This document specifies a system that takes project requirements and drives them
 through to a reviewed, tested implementation, with human checkpoints where they
@@ -12,11 +12,18 @@ against.
 
 ## 1. Goals and principles
 
-**Goal.** The user supplies requirements (a document or inline prompt) plus a
-local project folder. The harness produces an architectural concept, engineering
-guidelines, implementation tickets, and a working implementation of the project
-(scoped to the first phase when the requirements imply phasing) — with the user
-approving the key milestones.
+**Goal.** The user supplies requirements (a document or inline prompt — or a draft
+concept together with requirements) plus a local project folder, which may be empty
+or may already contain a project. The harness produces an architectural concept,
+engineering guidelines, epics and implementation tickets, and a working
+implementation of **everything in the requirements** — with the user approving the
+key milestones.
+
+**Increments.** One run implements one *increment*: one immediate requirements
+document applied to the current project folder. A later version of the requirements
+is a new increment over the (now non-empty) folder; it is identified by the content
+hash of `requirements.md` (T-620). Requirements are never deferred by the harness:
+what is in `requirements.md` is built now.
 
 **Cost principle.** The harness software is free. The only costs are model
 inference (tokens), which depend entirely on the models the user selects.
@@ -52,7 +59,10 @@ billing model for autonomous usage changed in mid-2026.*
 ## 2. Architecture overview
 
 ```
-requirements.md
+requirements.md  +  project folder (empty or existing)
+      │
+      ▼
+ Stage 0a requirements normalisation → Stage 0b project survey
       │
       ▼
 ┌─────────────────────────────────────────────────────────────┐
@@ -71,6 +81,10 @@ requirements.md
    ▼            ▼              ▼                 ▼
  concept.md   guidelines.md  tickets/*.md      src/ + journal/
 ```
+
+Stage 0 (requirements normalisation, then the project survey) precedes Stage 1a. The
+state machine is `requirements → survey → concept → guidelines → freeze → tickets →
+implement`.
 
 The orchestrator is a thin external program (Python or TypeScript CLI). It does
 not "think" — it sequences stages, curates each stage's input context, calls the
@@ -91,21 +105,32 @@ project/
   instructions.md            # optional extra user instructions
   harness.config.yaml        # model/agent routing, gate policy, budgets, sandbox
   spec/
+    requirements-normalised.md / .json  # Stage 0a output (T-680), derived + gated
+    project-state.md / .json            # Stage 0b output — the project survey (T-610)
+    increment.json           # the active increment: id + sha256(requirements.md) (T-620)
     concept.md               # Stage 1a output — architectural source of truth
     guidelines.md            # Stage 1b output — engineering source of truth
+    checks.yaml              # check commands declared by the guidelines (T-700)
     open-questions.md        # Stage 1a brainstorming exchange (human-in-loop)
-    phasing.yaml             # declared phases + active phase (from the concept)
+    phasing.yaml             # declared phases + active phase (single-phase by default)
     tickets/
-      000-overview.md        # index ticket: DAG, build order, conventions
+      000-overview.md        # index ticket: epics, DAG, build order, conventions
+      epics/E0N-<slug>.md    # one file per epic (goal, scenarios, requirement ids)
+      epics/E0N/acceptance/  # pending end-to-end acceptance tests (T-670)
       010-*.md ...           # one ticket per problem
     .lock/                   # frozen, versioned spec snapshots
+    .history/<increment>/    # archived artifacts of earlier increments (never deleted)
+    .invalidated/<version>/  # artifacts moved aside by a re-freeze or `--from`
   journal/
     DECISIONS.md             # human-readable conflict decisions
     decisions.json           # machine-readable mirror
     PROGRESS.md              # human-readable per-ticket progress
     progress.json            # machine-readable mirror (drives resumability)
     run.log                  # every prompt, model, tokens, cost, artifact hash
-  src/                       # the implementation (the only thing the agent writes)
+    tickets/<ticket-id>/     # round-NN-{resolution,review}.{json,md} (T-660)
+    epics/<epic-id>/         # epic-unit rounds and acceptance-baseline.json (T-670)
+  src/, tests/               # the implementation (the only thing the agent writes)
+  tests/e2e/<epic-id>/       # activated epic acceptance tests (T-670)
 ```
 
 A single rule keeps the system honest: **a stage may only read the input files
@@ -122,6 +147,8 @@ project:
   root: ./my-project
   requirements: ./my-project/requirements.md
   instructions: ./my-project/instructions.md   # optional
+  mode: auto                 # auto | greenfield | existing (T-610)
+  concept_draft: null        # optional user-supplied draft concept (T-630)
 
 # Model/agent choice is per stage — choice everywhere.
 models:
@@ -130,11 +157,18 @@ models:
   tickets:    { provider: anthropic, model: claude-opus-4-8 }
   implement:  { agent: claude-code,  model: claude-sonnet-4-6 }
   review:     { agent: claude-code,  model: claude-opus-4-8 }   # stronger reviewer
+  requirements: null         # text route for Stage 0a; defaults to the concept route (T-680)
+  survey:       null         # agent route for Stage 0b; defaults to the review route (T-610)
+
+requirements:
+  mode: model                # model | passthrough (T-680)
 
 gates:                       # all interactive by default (see §11)
   concept:    interactive    # mandatory
   guidelines: interactive    # may be set to auto_approve
   tickets:    interactive    # review tickets before implementation
+  requirements: interactive  # the normalised requirements (T-680)
+  survey:     interactive    # skipped automatically for a greenfield folder (T-610)
   phase_boundary: stop       # stop at the end of a declared phase
 
 brainstorm:
@@ -146,13 +180,22 @@ implementation:
   review:
     require_tests_green: true
     require_llm_review: true
-  retry_budget: 2            # attempts per ticket before escalation
+  phasing: single            # single | concept_decides (T-620) — single is the default
+  max_review_rounds: 3       # implementer/reviewer rounds per unit (T-660); replaces
+                             # retry_budget, which stays a deprecated alias
+                             # (max_review_rounds = retry_budget + 1)
+  blocking_severities: [blocker, major]   # findings that block a pass (T-650)
+  epics:
+    acceptance_tests: true   # write end-to-end epic tests first (T-670)
   on_exhaust: escalate_to_user
 
 sandbox:
   file_confinement: project_root   # agent cannot read/write outside root
   code_execution: container        # untrusted generated code runs in a container
   network: []                      # [] = offline; or allowed domains, e.g. ["pypi.org"]
+  agent_network: [api.anthropic.com]   # network policy for the agent process itself (T-740)
+  agent_in_container: false        # opt-in: run `claude -p` inside the container (T-740)
+  agent_env_passthrough: [ANTHROPIC_API_KEY]   # env names passed to the in-container agent
   container_image: harness/devcontainer:latest
 
 budget:
@@ -185,8 +228,8 @@ stage's own (minimal) interface. Model/agent resolution, prompt rendering, the
 gate, recording, and budget tracking are the **orchestrator's** responsibilities,
 applied *around* each stage rather than implemented inside it.
 
-The orchestrator is a state machine: `concept → guidelines → freeze → tickets →
-implement`. Before running any stage it checks the journal; if the stage's
+The orchestrator is a state machine: `requirements → survey → concept → guidelines →
+freeze → tickets → implement`. Before running any stage it checks the journal; if the stage's
 outputs already exist and are unchanged, it is skipped (idempotency). On crash or
 manual restart, the orchestrator reads `progress.json` and resumes at the first
 incomplete unit of work.
@@ -198,9 +241,44 @@ of Stage 1a never reaches Stage 1b, because Stage 1b's only input is
 
 ---
 
+Stage 0's survey has one declared-input exception: its input is "the project tree",
+read through the inventory walker rather than a fixed file list. The normalised
+requirements and the survey are frozen together with the spec (§8).
+
+## 6.0 Stage 0 — requirements normalisation and project survey
+
+### 6.0.1 Requirements normalisation (Stage 0a, T-680)
+
+**Inputs:** `requirements.md`, optional `instructions.md`, optional draft concept.
+**Outputs:** `spec/requirements-normalised.md` + `.json`. **Gate:** interactive.
+
+The original `requirements.md` is **never modified** and stays the authority. The
+normalised form is a derived, gated, frozen artifact: stable ids (`R-NNN`), one
+verifiable statement per requirement, kind and priority, a **verbatim source quote**
+per item, flagged ambiguities (`AMB-N`) and a coverage report (sentences no item
+quotes; items whose quote is not in the original). The step may **restructure, never
+reinterpret**: it adds no requirement, and anything it cannot classify is shown to
+the user rather than dropped. `requirements.mode: passthrough` skips the model call.
+
+### 6.0.2 Project survey (Stage 0b, T-610)
+
+**Inputs:** the (normalised) requirements and the project tree. **Outputs:**
+`spec/project-state.md` + `.json`. **Gate:** `interactive`, skipped automatically
+for a greenfield folder.
+
+A folder is **greenfield** when it contains nothing but harness-owned files
+(`requirements.md`, `instructions.md`, `harness.config.yaml`, `spec/`, `journal/`);
+anything else is an existing project. A greenfield survey is trivial and free (no
+model call). For an existing project the harness builds a deterministic inventory
+(directories, languages, manifests, test directories, prior increments) and makes
+one read-only agent call that summarises architecture, conventions, entry points,
+commands and risks. The survey is an input of the concept, guidelines and tickets
+stages and is frozen with the spec.
+
 ## 6. Stage 1a — Architectural concept
 
-**Inputs:** `requirements.md`, optional `instructions.md`.
+**Inputs:** normalised requirements, `requirements.md`, optional `instructions.md`,
+`spec/project-state.md`, optional draft concept (`project.concept_draft`).
 **Outputs:** `spec/concept.md`, `spec/open-questions.md`, `spec/phasing.yaml`.
 **Gate:** interactive (mandatory).
 
@@ -220,8 +298,18 @@ rather than free-form chatter. Each item is categorised and severity-tagged:
 - [med] Add rate limiting at the gateway; cheap insurance for a public API.
 ```
 
-The session is **interactive**: the user answers inline and the model
-incorporates the answers. The loop is **bounded** by `brainstorm.max_rounds`
+Every item carries an id (`A-n`, `Q-n`, `S-n`). The session is **interactive** and
+decided **per item**: the user can *answer*, *accept*, *reject* or *defer* it. Accepted
+suggestions and rejected assumptions are recorded as decisions; a rejected assumption
+becomes a blocking question in the next round; `defer` records "deferred to a later
+increment". The concept writer receives question/answer **pairs**, never bare answers.
+Ambiguities flagged by Stage 0a seed the first round.
+
+**Draft-concept input (T-630).** If the user supplies a draft concept, the harness
+skips the from-scratch write: the draft is interviewed (gaps, contradictions, missing
+readiness items) and the answers are folded into it (revise, not rewrite).
+
+The model incorporates the answers. The loop is **bounded** by `brainstorm.max_rounds`
 (default 3). If unresolved blocking items remain after the cap, the harness does
 **not** loop forever — it records explicit assumptions for each open item and
 proceeds (`proceed_with_documented_assumptions`). This guarantees termination.
@@ -235,16 +323,19 @@ proceeds (`proceed_with_documented_assumptions`). This guarantees termination.
    blocking question discovered here re-enters the interactive loop (still
    subject to the round cap).
 3. The concept is "ready" only when it satisfies an explicit readiness checklist
-   (see 6.4).
+   (see 6.4). Readiness is the model's structured self-assessment with evidence
+   (T-720); a failed item becomes a blocking question in the (shared, bounded)
+   interview loop rather than aborting the stage.
 
-### 6.3 Phasing decision (the concept author decides)
+### 6.3 Phasing (single-phase by default)
 
-The concept author evaluates whether the requirements imply phasing — for
-example because the requirements defer scope to a later development stage, or
-because a smaller first version is the sensible deliverable. If so, it:
+Requirements are **immediate**: everything in them is in scope for the increment. The
+default `implementation.phasing: single` forbids the concept author from deferring
+scope — the concept's `## Phasing` section states that no phasing is needed, and a
+concept that declares phases is sent back once for folding and then rejected.
 
-- declares the phases and their scope inside `concept.md`, and
-- writes `spec/phasing.yaml`:
+Phasing remains available, dormant, under `implementation.phasing: concept_decides`.
+Then the concept author may declare phases and write `spec/phasing.yaml`:
 
 ```yaml
 phases:
@@ -259,9 +350,11 @@ phases:
 stop_after_active_phase: true
 ```
 
-When `phasing.yaml` declares phasing, the harness implements only the **active
-phase** and **stops** at the phase boundary, awaiting a go-ahead. If no phasing
-is declared, the run proceeds end-to-end.
+With phasing declared, only the **active phase** is implemented and the harness
+stops at the phase boundary awaiting a go-ahead; deferred-phase tickets are archived
+under `spec/tickets/deferred/<phase>/` and promoted by `harness phase`. In `single`
+mode no deferred tickets exist: later versions of the requirements are new
+increments, which closes the former open item on cross-phase ticket archiving.
 
 ### 6.4 Concept readiness checklist (gate criteria)
 
@@ -269,13 +362,14 @@ The concept is approvable only if it specifies: the component breakdown and thei
 responsibilities; the data model / key entities; external interfaces and
 integrations; the technology stack; the major data and control flows; non-
 functional constraints (performance, security, scale) where the requirements
-imply them; and explicit phasing (or an explicit statement that none is needed).
+imply them; and an explicit phasing decision (in `single` mode: the statement that none is needed).
 
 ---
 
 ## 7. Stage 1b — Engineering guidelines
 
-**Inputs:** `spec/concept.md` **only** (fresh context — no brainstorming history).
+**Inputs:** `spec/concept.md` and `spec/project-state.md` (fresh context — no
+brainstorming history).
 **Outputs:** revised `spec/concept.md` (if consolidation changed it),
 `spec/guidelines.md`.
 **Gate:** interactive, but may be configured to `auto_approve`.
@@ -293,67 +387,82 @@ imply them; and explicit phasing (or an explicit statement that none is needed).
 2. **Consolidation check.** The guidelines and concept are checked for conflicts.
    If any exist, a harmonisation step resolves them — **the concept always wins**
    ("what" outranks "how"). Any change to the concept is recorded.
-3. Both artifacts are emitted for later use and added to the project folder.
+3. The guidelines declare the project's **check commands** (test, lint, format, types,
+   optional e2e) in a fenced YAML `checks:` block, extracted to `spec/checks.yaml`
+   and frozen (T-700). They are seeded from the survey's detected commands.
+4. Both artifacts are emitted for later use and added to the project folder.
 
 ---
 
 ## 8. Spec freeze
 
-After the guidelines gate, the orchestrator snapshots `concept.md` and
-`guidelines.md` into `spec/.lock/<timestamp>/` with content hashes recorded in
+After the guidelines gate, the orchestrator snapshots `concept.md`, `guidelines.md`,
+`project-state.md`, the normalised requirements and `checks.yaml` into `spec/.lock/<timestamp>/` with content hashes recorded in
 `run.log`. Stages 2 and 3 reference the **frozen** spec. This prevents silent
 drift between what the user approved and what gets built. Re-running an earlier
 stage produces a new frozen version and invalidates downstream outputs.
 
 ---
 
-## 9. Stage 2 — Writing implementation tickets
+## 9. Stage 2 — Epics and implementation tickets
 
-**Inputs:** frozen `spec/concept.md`, frozen `spec/guidelines.md`,
-`spec/phasing.yaml`.
-**Outputs:** `spec/tickets/000-overview.md`, `spec/tickets/0NN-*.md`, plus a
-`tickets.zip` added to the project folder.
-**Gate:** interactive (review tickets before implementation).
+**Inputs:** frozen `spec/concept.md`, `spec/guidelines.md`, `spec/project-state.md`,
+the frozen normalised requirements, `spec/phasing.yaml`.
+**Outputs:** `spec/tickets/000-overview.md`, `spec/tickets/epics/E0N-*.md`,
+`spec/tickets/0NN-*.md`, plus a `tickets.zip`.
+**Gate:** interactive (review the plan before implementation).
+
+### 9.0 Two-level generation: epics, then tickets
+
+One `epic_plan` call produces a validated `EpicPlan` (overview prose plus epics);
+then one `epic_tickets` call per epic, in epic order, produces that epic's tickets.
+
+An **epic** is a vertically cohesive slice of the concept delivering one externally
+observable capability (a feature, a bounded context, or a foundation such as
+scaffolding/tooling), verifiable on its own by an end-to-end acceptance test that can
+only pass once all of its tickets are done. An epic has 3–10 tickets; every ticket
+belongs to exactly one epic; **every increment has at least one epic** — a small
+project is one epic. Each epic lists acceptance scenarios (Given/When/Then, observable
+through the public interface) and the requirement ids (`R-NNN`) it delivers; every
+`must` requirement must be covered by at least one epic.
+
+**Epic DAG and closure rule.** Epics may depend on epics (acyclic). A ticket may
+depend on a ticket of another epic **only if its epic declares a dependency on that
+epic**. **Build order** = epics in topological order, then tickets in topological
+order within each epic.
 
 ### 9.1 The overview / index ticket (`000-overview.md`)
 
-Written first. It is the index for everything else and defines:
-
-- the **dependency graph** (which ticket blocks / relates to / depends on which),
-- the **build order** (a valid topological ordering of the graph),
-- the **conventions** every ticket must follow (naming, file locations, testing
-  expectations, definition of done).
+Written first. It defines the **epic order and ticket ids per epic**, the dependency
+graph, the build order and the conventions every ticket must follow.
 
 ### 9.2 Ticket schema
 
 Each ticket is a markdown file with at least:
 
-- **Goal** — the single problem this ticket solves.
-- **Creates / changes** — the module(s) or files it produces.
-- **Acceptance criteria** — objective, testable conditions for "done".
-- **Out of scope** — what this ticket explicitly does not do.
-- **Connections** — blocks / relates to / depends on (referencing ticket IDs).
-- (Optional further sections where useful.)
+- **Goal**, **Creates / changes**, **Acceptance criteria**, **Out of scope**;
+- **Connections** — blocks / relates to / depends on (ticket ids);
+- **Tests** (`### Tests`, mandatory) — the test paths the review gate runs for it;
+- **Epic** (`### Epic`, mandatory) — the id of the epic it belongs to.
 
 ### 9.3 Granularity rule
 
-**One problem, one ticket.** Each ticket must be independently implementable and
-reviewable/testable, sized so it can be completed with **minimal context** — a
-single agent session should be able to implement it from the concept, the
-guidelines, the overview ticket, and the ticket itself. Tickets that are too
-large are split; trivial tickets are merged into their natural neighbour.
+**One problem, one ticket.** Each ticket must be implementable and reviewable with
+**minimal context**: from the concept, the guidelines, the overview, **its epic file**
+and the ticket itself. Tickets that are too large are split; trivial tickets are merged.
 
 ### 9.4 Phase scoping
 
-When phasing is declared, Stage 2 writes tickets for the **active phase only**.
-Later phases are deferred until their phase becomes active.
+Only under `implementation.phasing: concept_decides`: tickets are written for the
+active phase and later phases are archived (§6.3). In `single` mode this does not
+apply.
 
 ---
 
 ## 10. Stage 3 — Implementation
 
-**Inputs:** frozen `spec/concept.md`, frozen `spec/guidelines.md`, all
-`spec/tickets/*.md`.
+**Inputs:** frozen `spec/concept.md`, frozen `spec/guidelines.md`, frozen
+`spec/checks.yaml`, the epic files and all `spec/tickets/*.md`.
 **Writes:** `src/`, `journal/DECISIONS.md` (+`decisions.json`),
 `journal/PROGRESS.md` (+`progress.json`).
 **Agent:** configured coding agent (default: Claude Code via the Agent SDK, run
@@ -370,49 +479,79 @@ between documents are resolved by a reasonable decision **documented in
 
 ### 10.2 Dependency-ordered execution
 
-Tickets are implemented in the **build order** from the overview DAG (topological
-sort), not in arbitrary order. This guarantees dependencies exist before their
+Tickets are implemented in the **build order**: epics in topological order, tickets in
+topological order within each epic — not in arbitrary order. This guarantees dependencies exist before their
 dependents and opens the door to parallelising independent branches later.
 
-### 10.3 Per-ticket review gate (tests + LLM review)
+### 10.3 Per-unit review dialogue (tests + LLM review)
 
-A ticket is **not** complete until it passes both checks:
+A **unit** (a ticket `T-0NN`, `E0N::acceptance-test`, `E0N::close`, or
+`__final_acceptance__`) is complete only when it passes both checks, exchanged in
+**rounds**. A round is one implementer (IA) turn — code plus a `ResolutionReport` —
+followed by the objective checks and, only if they are green, one reviewer (RA) turn
+producing `ReviewFindings`. Both turns are **fresh `claude -p` processes**; the round
+artifacts under `journal/tickets/<id>/round-NN-*` are the memory (principle 1).
 
-1. **Automated checks green (objective).** The ticket's tests must run and pass,
-   along with any other automated quality checks the guidelines define (e.g. lint,
-   type-checking, build). These are the hard signals that make unattended runs
-   trustworthy — for a typed/linted codebase the gate runs them rather than
-   trusting the reviewer to eyeball guideline adherence.
-2. **LLM review (semantic).** A reviewer (a separate agent/subagent, optionally a
-   stronger model) confirms the implementation satisfies the acceptance criteria,
-   respects "out of scope", and adhered to the guidelines throughout.
+1. **Automated checks green (objective).** The unit's tests plus the check commands
+   declared in `spec/checks.yaml` (default: pytest, ruff, pyright). A failure becomes
+   synthetic `F-OBJ-N` blocker findings and the reviewer turn is skipped.
+2. **LLM review (semantic).** A separate read-only reviewer returns the full findings
+   **ledger**: findings with stable ids (`F-NNN`), a severity (`blocker` > `major` >
+   `minor` > `nit`), category, location, required action and a status (`open`,
+   `resolved`, `declined_accepted`, `declined_rejected`). Only findings in
+   `implementation.blocking_severities` block a `pass`; every finding must still be
+   fixed or explicitly declined. A `pass` with an open blocking finding is downgraded.
+3. **Fix or argue.** For every open or declined-rejected finding the IA's
+   `ResolutionReport` carries a response (`fixed`, `partially_fixed`, `declined` +
+   explanation). The reviewer settles each dispute in the next round
+   (`declined_accepted` or `declined_rejected`). A missing or invalid report becomes a
+   synthetic `F-RPT-N` finding.
+4. **Single journal writer.** The implementer no longer writes `DECISIONS.md`; the
+   report's `decisions` are written by the orchestrator. An implementer's open
+   question is an `ambiguity` escalation **before** any review (§10.1: never guess).
 
-Using a separate reviewer with isolated context — rather than the same agent
-grading its own work — is deliberate; the Agent SDK's subagents maintain separate
-context per invocation, which fits this exactly.
+### 10.4 Round cap and escalation with proposals
 
-### 10.4 Retry budget and escalation
-
-If a ticket fails its review gate, the agent retries up to
-`implementation.retry_budget` times (default 2). On exhaustion the harness
-**stops and escalates to the user** (`escalate_to_user`) with the failure
-context, rather than thrashing or shipping a broken ticket.
+At most `implementation.max_review_rounds` (default 3) rounds run per unit. On
+exhaustion the harness **stops and escalates** with the open ledger and a numbered list
+of concrete **proposals** (accept the argument, waive, split, change approach, amend
+the criteria) that the user can pick with `harness resolve --choose N`. A resolved
+escalation restarts the unit at round 1 with a fresh cap. Each completed round is
+persisted, so a crash resumes at the next round.
 
 ### 10.5 Journals (human- and machine-readable)
 
 - **DECISIONS.md / decisions.json** — every conflict and the reasoning, so a
   human can audit and the orchestrator can reason about state.
-- **PROGRESS.md / progress.json** — one entry per ticket: ticket ID, summary of
+- **PROGRESS.md / progress.json** — one entry per unit: unit ID, rounds used, summary of
   what was implemented, and any deviations from the ticket and why.
   `progress.json` is the basis for crash recovery and resumability.
 
 ### 10.6 Final acceptance pass (closing the loop)
 
-After all active-phase tickets pass, a final pass validates the **assembled
-implementation against the original `requirements.md`** — not just against the
-tickets. Tickets can faithfully implement a concept that has drifted from what the
+After all tickets and epic gates pass, a final pass first runs the objective
+regression net (all activated epic tests plus the full suite), then validates the
+**assembled implementation against the original `requirements.md`** — not just against
+the tickets — **per requirement id**: one `drift` finding per unmet id. Tickets can faithfully implement a concept that has drifted from what the
 user actually asked for; this pass catches that. Then a confirmation prompt is
 sent to the user.
+
+### 10.7 Epic gate
+
+R6: every epic is verified by an end-to-end test written **first** (TDD).
+
+- **Acceptance-test unit (`E0N::acceptance-test`).** At epic start an IA turn writes
+  tests for the epic's scenarios into the **pending** location
+  `spec/tickets/epics/E0N/acceptance/` — outside the target's test tree so no ticket
+  gate ever collects them. They are linted, executed once, and the expected red is
+  recorded in `journal/epics/E0N/acceptance-baseline.json` (a *green* baseline is a
+  `major` finding: the test does not test the epic). Then an RA review of the tests
+  runs through the dialogue. Disabled by `implementation.epics.acceptance_tests: false`.
+- **Gate at epic end (`E0N::close`).** The pending tests are activated into
+  `tests/e2e/E0N/`; the e2e tests and the full suite plus linters must be green and an
+  RA reviews the epic as a whole. On failure the §10.3 dialogue runs on the
+  `E0N::close` unit (a weakened or deleted acceptance test is a `blocker`);
+  exhaustion escalates with kind `epic_gate` and proposals.
 
 ---
 
@@ -426,11 +565,14 @@ boundary is itself a gate: `phase_boundary: stop` halts after the active phase.
 
 | Gate            | Default     | Purpose                                            |
 |-----------------|-------------|----------------------------------------------------|
+| Requirements    | interactive | Show the normalised requirements (Stage 0a).       |
+| Survey          | interactive | Show the project survey; skipped when greenfield.  |
 | Concept         | interactive | Mandatory — the spec foundation.                   |
 | Guidelines      | interactive | May be auto-approved.                              |
 | Tickets         | interactive | Review the plan before code is written.            |
-| Phase boundary  | stop        | Pause after the active phase; await go-ahead.      |
-| Escalation      | on demand   | Triggered by retry-budget exhaustion or ambiguity. |
+| Phase boundary  | stop        | Only with `phasing: concept_decides`.              |
+| Epic gate       | automatic   | Epic e2e tests + review at the end of each epic.   |
+| Escalation      | on demand   | Review rounds exhausted or ambiguity; carries numbered proposals (`harness resolve --choose N`). |
 
 ---
 
@@ -448,6 +590,13 @@ therefore execute generated code):
    with the project folder bind-mounted and **network disabled by default** (or
    restricted to an allowlist for dependency installation). The strongest setting
    uses an ephemeral container per run.
+
+The agent process itself needs the Anthropic API, so there are **two network
+policies**: `sandbox.network` (test execution, offline by default) and
+`sandbox.agent_network` (the agent; default `api.anthropic.com`). With
+`sandbox.agent_in_container: true` the agent (`claude -p`) runs inside the container,
+with credentials passed by environment *name* only (`sandbox.agent_env_passthrough`),
+so confinement is enforced by the container rather than by tool deny-lists (T-740).
 
 `sandbox` in the config selects the level. `network: []` means fully offline;
 package installation that needs the registry uses a minimal allowlist.
@@ -506,6 +655,11 @@ be authored as the first implementation ticket of the harness itself.)
 - **Review-gate failure** → retry up to the budget, then escalate to the user.
 - **Crash / interruption** → resume from `progress.json`; completed, unchanged
   units are skipped; the first incomplete unit is re-run.
+- **New increment** → a changed `requirements.md` starts a new increment; the previous
+  spec is archived under `spec/.history/<increment>/`. A new increment is **refused**
+  while any escalation is open.
+- **Round-level crash** → each completed review round is persisted; a restarted run
+  resumes at the next round with the ledger from disk.
 - **Upstream change** → re-running an earlier stage re-freezes the spec and
   invalidates downstream outputs, forcing a clean rebuild from that point.
 
@@ -519,6 +673,10 @@ interactive gates.
 ```
 harness run    --project ./my-project        # run the full pipeline
 harness run    --project ./my-project --from tickets   # resume from a stage
+                                             # (requirements|concept|guidelines|tickets|implement)
+harness run    --project ./my-project --answers-file answers.json   # scripted interview
+harness survey --project ./my-project        # re-run Stage 0b
+harness resolve --project ./my-project --ticket T-010 --choose 2    # pick a proposal
 harness status --project ./my-project        # show journal / progress
 harness gate   --project ./my-project --approve|--edit|--reject
 ```
@@ -549,19 +707,55 @@ each stage. That is a legitimate v0.
 - **v0 — Walking skeleton.** CLI orchestrator; folder-as-state; Claude for all
   text stages and Claude Code for implementation; interactive gates; file
   confinement + container execution; run.log + budget guard. Single provider.
-- **v1 — Pluggability.** Provider adapters (per-stage model choice everywhere);
-  OpenCode as an alternative coding agent; prompt template versioning + A/B.
-- **v2 — Scale and UX.** Parallel implementation of independent DAG branches;
-  optional web UI for gates; richer phase management across multiple phases.
+- **v1 — Increments, epics, review dialogue.** Requirements normalisation and project
+  survey; the increment model; interviews with per-item decisions; epics with
+  end-to-end acceptance tests; the implementer ↔ reviewer dialogue with findings and
+  proposals; declared check commands; agent sandboxing.
+- **v1.x — Pluggability.** Provider adapters beyond Anthropic; OpenCode as an
+  alternative coding agent; prompt template versioning + A/B.
+- **v2 — Scale and UX.** Parallel implementation of independent epics and DAG
+  branches; optional web UI for gates.
 
 ---
 
 ## 20. Open items for future refinement
 
-- Concrete container image / devcontainer definition and the network allowlist
-  for dependency installation.
-- The exact escalation UX (how a stuck ticket is surfaced and handed back).
-- Cross-phase ticket archiving (how deferred-phase tickets are stored and later
-  activated).
+- Concrete container image / devcontainer definition (including a `claude` binary for
+  `agent_in_container`) and non-Python toolchains in the image.
+- Per-domain network allowlist **enforcement** inside the container (a proxy or DNS
+  filter in the image); today a non-empty allowlist falls back to the bridge network.
+- Epic-level parallelism (the epic DAG already exposes independent epics).
 - Optimised first-draft text for each prompt template (best produced as the
   harness's own first ticket).
+
+---
+
+## Changelog
+
+**1.1 (T-600)**
+
+- **§1 Goals** — input is requirements plus the current folder (empty or not); one run
+  = one increment (R1, R2).
+- **§2 Architecture** — Stage 0 precedes Stage 1a; new state machine (R1, T-680).
+- **§3 Layout** — new spec artifacts, history, round journals, `tests/e2e/`.
+- **§4 Config** — project mode/draft, requirements/survey routes and gates, phasing,
+  `max_review_rounds`, blocking severities, epics, agent sandbox knobs.
+- **§5 Stage contract** — the survey's project-tree input; Stage 0 listed.
+- **§6.0 (new)** — requirements normalisation (T-680) and project survey (T-610).
+- **§6.1 Interview** — per-item decisions, draft-concept input, structured readiness (R3).
+- **§6.3 Phasing** — single-phase default, `concept_decides` opt-in; closes the
+  cross-phase archiving item (R2).
+- **§7 Guidelines** — declared check commands; survey as input (T-700, T-610).
+- **§8 Freeze** — also snapshots survey, normalised requirements and checks.
+- **§9 Stage 2** — epics, closure rule, two-level generation, mandatory `### Tests`
+  and `### Epic` (R4).
+- **§10.3–10.4** — review dialogue replaces the retry budget (R5).
+- **§10.6 Final acceptance** — per requirement id, objective regression net first.
+- **§10.7 (new)** — epic gate and acceptance tests (R6).
+- **§11 Gate table** — requirements, survey, epic gate, escalation with proposals.
+- **§12 Sandboxing** — agent network policy and in-container agent (T-740).
+- **§16 Failure handling** — new-increment refusal, round-level resume.
+- **§17 CLI** — `survey`, `resolve --choose`, `--answers-file`, `--from requirements`.
+- **§19 Roadmap** — v1 redefined; pluggability to v1.x; parallel epics to v2.
+- **§20 Open items** — removed cross-phase archiving and escalation UX; added epic
+  parallelism, non-Python toolchains, allowlist enforcement.

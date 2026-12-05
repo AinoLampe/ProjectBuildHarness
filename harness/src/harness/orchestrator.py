@@ -14,29 +14,38 @@ from typing import cast
 
 import yaml
 
-from harness.adapters.coding import AgentResult, CodingAgentAdapter
-from harness.adapters.text import GenerationResult, TextStageAdapter
+from harness.adapters.coding import AgentResult, CodingAgentAdapter, InspectorAdapter
+from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, TextStageAdapter
 from harness.budget import BudgetGuard, estimate_tokens_from_text
-from harness.config import HarnessConfig
+from harness.config import HarnessConfig, ModelRoute
+from harness.contracts import InterviewAnswers, InterviewRound
 from harness.core.clock import Clock
-from harness.core.errors import EscalationRequired, GateRejected
+from harness.core.errors import EscalationRequired, GateRejected, StageError
 from harness.folder import ProjectFolder
 from harness.freeze import freeze_spec, latest_version, read_frozen
 from harness.gates import GateIO, GatePolicy, apply_gate
 from harness.journal import (
     DecisionRecord,
     GateOutcome,
+    IncrementRecord,
     RunLogEntry,
+    active_increment,
     append_run_log,
     latest_gate_outcome,
+    next_increment_id,
+    open_escalations,
+    read_increment,
     record_decision,
     record_gate_outcome,
+    write_increment,
 )
 from harness.sandbox import Sandbox
 from harness.stages.concept import ConceptStage
-from harness.stages.guidelines import GuidelinesStage
+from harness.stages.guidelines import GuidelinesStage, sync_checks_yaml
 from harness.stages.implement import ImplementStage
+from harness.stages.requirements import RequirementsStage
 from harness.stages.review import ReviewerAdapter, ReviewerVerdictLike
+from harness.stages.survey import SurveyStage, read_survey_mode
 from harness.stages.tickets import TicketsStage
 
 
@@ -58,13 +67,6 @@ def _sha256_bytes_file(path: Path) -> str:
     """Hash a file's raw bytes — used for run.log's informational
     stage-artifact record, which may include binary outputs (`tickets.zip`)."""
     return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-# Worst-case output-token ceiling used for the pre-call headroom check
-# (T-370). A placeholder matching AnthropicTextAdapter's own default until
-# T-420 makes max_tokens configurable per stage and threads the real value
-# through here.
-_DEFAULT_MAX_OUTPUT_TOKENS_ESTIMATE = 4096
 
 
 def _sha256_text(text: str) -> str:
@@ -93,6 +95,9 @@ class _RecordingTextAdapter:
     stage: str
     folder: ProjectFolder
     clock: Clock
+    # the stage's configured output ceiling — the worst case the pre-call
+    # headroom check prices (T-370, T-710)
+    max_output_tokens: int = DEFAULT_MAX_TOKENS
     on_warning: Callable[[str], None] = field(default=_no_op_warning)
 
     def generate(
@@ -109,7 +114,7 @@ class _RecordingTextAdapter:
         self.guard.check_headroom(
             self.model,
             est_input_tokens=est_input_tokens,
-            max_output_tokens=_DEFAULT_MAX_OUTPUT_TOKENS_ESTIMATE,
+            max_output_tokens=self.max_output_tokens,
         )
 
         start = time.perf_counter()
@@ -201,10 +206,8 @@ class _RecordingCodingAdapter:
 @dataclass
 class _RecordingReviewerAdapter:
     """Wraps a `ReviewerAdapter` to run-log each `review()` call and route
-    its cost into the same `BudgetGuard` ledger (T-510). The current
-    `ReviewResult` schema carries token usage but no self-reported cost, so
-    the amount routed through the guard is 0.0 today (documented gap,
-    DECISIONS.md T-310) — the plumbing is in place for when it isn't."""
+    its real `cost_usd` (from the CLI envelope, T-650) into the same
+    `BudgetGuard` ledger (T-510)."""
 
     inner: ReviewerAdapter
     model: str
@@ -247,6 +250,51 @@ class _RecordingReviewerAdapter:
 
 
 @dataclass
+class _RecordingInspector:
+    """Wraps an `InspectorAdapter` to run-log each `inspect()` call under
+    stage `survey` and route its self-reported cost into the budget ledger
+    (T-610)."""
+
+    inner: InspectorAdapter
+    model: str
+    folder: ProjectFolder
+    clock: Clock
+    guard: BudgetGuard
+    stage: str = "survey"
+    template: str = "survey_summarise"
+
+    def inspect(self, prompt: str) -> AgentResult:
+        start = time.perf_counter()
+        result = self.inner.inspect(prompt)
+        elapsed = time.perf_counter() - start
+        append_run_log(
+            self.folder,
+            RunLogEntry(
+                timestamp=self.clock.now(),
+                stage=self.stage,
+                provider_or_agent="claude-code",
+                model=self.model,
+                prompt_template=self.template,
+                prompt_version="-",
+                input_tokens=result.usage.input_tokens,
+                output_tokens=result.usage.output_tokens,
+                estimated_cost_usd=result.cost_usd,
+                wall_time_s=elapsed,
+            ),
+        )
+        self.guard.record_direct_cost(self.stage, result.cost_usd)
+        return result
+
+
+class _LazyInspector:
+    def __init__(self, factory: Callable[[], InspectorAdapter]) -> None:
+        self._factory = factory
+
+    def inspect(self, prompt: str) -> AgentResult:
+        return self._factory().inspect(prompt)
+
+
+@dataclass
 class Orchestrator:
     folder: ProjectFolder
     config: HarnessConfig
@@ -258,12 +306,41 @@ class Orchestrator:
     reviewer_adapter: ReviewerAdapter
     sandbox: Sandbox
     gate_io: GateIO
-    ask_user: Callable[[str], str]
+    ask_user: Callable[[InterviewRound], InterviewAnswers]
     budget_guard: BudgetGuard
     on_warning: Callable[[str], None] = field(default=_no_op_warning)
+    # Informational notices (e.g. "starting increment inc-0002"), T-620.
+    on_notice: Callable[[str], None] = field(default=_no_op_warning)
+    # Read-only agent for the Stage 0 survey (T-610); falls back to the
+    # reviewer adapter when it can `inspect()`.
+    inspector_adapter: InspectorAdapter | None = None
+    # Text adapter for Stage 0a when `models.requirements` names its own
+    # route; `None` falls back to the concept adapter.
+    requirements_adapter: TextStageAdapter | None = None
 
     def run(self) -> OrchestratorResult:
         completed: list[str] = []
+
+        try:
+            self._ensure_increment()
+        except EscalationRequired as exc:
+            return OrchestratorResult(
+                completed_stages=completed,
+                halted=True,
+                halt_reason="escalation",
+                warnings=[str(exc)],
+            )
+
+        self._ensure_stage_gated(
+            "requirements",
+            self.folder.spec_requirements_normalised_md,
+            self.config.gates.requirements,
+            self._generate_requirements,
+        )
+        completed.append("requirements")
+
+        self._ensure_survey()
+        completed.append("survey")
 
         self._ensure_stage_gated(
             "concept",
@@ -318,12 +395,87 @@ class Orchestrator:
             completed_stages=completed, halted=False, halt_reason=None, warnings=warnings
         )
 
+    def _ensure_increment(self) -> IncrementRecord:
+        """Every run belongs to exactly one increment, identified by the
+        content hash of `requirements.md` (T-620): none yet -> `inc-0001`;
+        same hash -> continue; changed hash -> archive the previous spec and
+        start the next increment (refused while an escalation is open)."""
+        requirements_hash = _sha256_text(self.folder.read_text(self.folder.requirements_md) or "")
+        current = read_increment(self.folder)
+        if current is None:
+            record = IncrementRecord(
+                id=next_increment_id(self.folder),
+                requirements_sha256=requirements_hash,
+                started_at=self.clock.now(),
+            )
+            write_increment(self.folder, record)
+            self.on_notice(f"starting increment {record.id}")
+            return record
+        if current.requirements_sha256 == requirements_hash:
+            return current
+        return self._start_new_increment(current, requirements_hash)
+
+    def _start_new_increment(self, old: IncrementRecord, new_hash: str) -> IncrementRecord:
+        pending = open_escalations(self.folder)
+        if pending:
+            listing = "; ".join(f"[{e.kind}] {e.ticket or 'run'}" for e in pending)
+            raise EscalationRequired(
+                "requirements.md changed, but open escalation(s) must be resolved before a new "
+                f"increment can start: {listing} (use `harness resolve`)"
+            )
+        archive = self.folder.spec_history_increment_dir(old.id)
+        spec, journal = self.folder.spec_dir, self.folder.journal_dir
+        for path in (
+            spec / "concept.md",
+            spec / "guidelines.md",
+            spec / "open-questions.md",
+            spec / "phasing.yaml",
+            spec / "project-state.md",
+            spec / "project-state.json",
+            spec / "requirements-normalised.md",
+            spec / "requirements-normalised.json",
+            spec / "checks.yaml",
+            self.folder.spec_tickets_dir,
+            self.folder.root / "tickets.zip",
+            self.folder.spec_lock_dir,
+            journal / "PROGRESS.md",
+            journal / "progress.json",
+            journal / "tickets",
+            journal / "epics",
+        ):
+            self._move_into(archive, path, path.relative_to(self.folder.root).as_posix())
+        archived = old.model_copy(update={"status": "archived"})
+        self.folder.write_json_atomic(archive / "increment.json", archived.model_dump(mode="json"))
+        new = IncrementRecord(
+            id=next_increment_id(self.folder),
+            requirements_sha256=new_hash,
+            started_at=self.clock.now(),
+        )
+        write_increment(self.folder, new)
+        record_decision(
+            self.folder,
+            DecisionRecord(
+                timestamp=self.clock.now(),
+                ticket=None,
+                conflict="requirements.md changed since the previous increment",
+                resolution=f"requirements changed: increment {new.id} started, {old.id} archived",
+                reasoning=(
+                    "a changed requirements document is a new increment (concept §1); the "
+                    f"previous spec is archived under spec/.history/{old.id}/ and the project "
+                    "folder (src/, tests/) is the next survey's input"
+                ),
+            ),
+        )
+        self.on_notice(f"starting increment {new.id}")
+        return new
+
     def _ensure_frozen(self) -> str:
         """Freeze the spec if nothing is frozen yet; if a frozen version
         already exists, compare it against the *current* concept/guidelines
         content and re-freeze — invalidating downstream outputs — only if
         they no longer match (T-330, concept §8/§16). An unchanged spec
         reuses the existing version (idempotent)."""
+        sync_checks_yaml(self.folder)  # a hand-edited guidelines gate can change them (T-700)
         current_version = latest_version(self.folder)
         if current_version is None:
             return freeze_spec(self.folder, self.clock).version
@@ -331,9 +483,26 @@ class Orchestrator:
         frozen = read_frozen(self.folder, current_version)
         concept_text = self.folder.read_text(self.folder.spec_concept_md) or ""
         guidelines_text = self.folder.read_text(self.folder.spec_guidelines_md) or ""
+        project_state_text = self.folder.read_text(
+            self.folder.spec_project_state_md, required=False
+        )
+        project_state_hash = (
+            _sha256_text(project_state_text) if project_state_text is not None else None
+        )
+        requirements_text = self.folder.read_text(
+            self.folder.spec_requirements_normalised_md, required=False
+        )
+        requirements_hash = (
+            _sha256_text(requirements_text) if requirements_text is not None else None
+        )
+        checks_text = self.folder.read_text(self.folder.spec_checks_yaml, required=False)
+        checks_hash = _sha256_text(checks_text) if checks_text is not None else None
         unchanged = (
             _sha256_text(concept_text) == frozen.concept_hash
             and _sha256_text(guidelines_text) == frozen.guidelines_hash
+            and project_state_hash == frozen.project_state_hash
+            and requirements_hash == frozen.requirements_hash
+            and checks_hash == frozen.checks_hash
         )
         if unchanged:
             return current_version
@@ -370,11 +539,15 @@ class Orchestrator:
         )
 
     def _move_aside(self, version: str, path: Path, name: str) -> None:
+        self._move_into(self.folder.spec_invalidated_dir / version, path, name)
+
+    def _move_into(self, directory: Path, path: Path, name: str) -> None:
+        """Move `path` to `directory/name` — never delete (concept §16)."""
         if not path.exists():
             return
-        invalidated_dir = self.folder.spec_invalidated_dir / version
-        invalidated_dir.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(path), str(invalidated_dir / name))
+        destination = directory / name
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(path), str(destination))
 
     def invalidate_from(self, stage: str) -> None:
         """Force a full regeneration from `stage` onward, for `harness run
@@ -384,7 +557,20 @@ class Orchestrator:
         own downstream invalidation) happens automatically once the concept/
         guidelines content actually changes."""
         version = f"manual-{self.clock.now().strftime('%Y%m%dT%H%M%SZ')}"
-        if stage == "concept":
+        if stage == "requirements":
+            self._move_aside(
+                version,
+                self.folder.spec_requirements_normalised_md,
+                "requirements-normalised.md",
+            )
+            self._move_aside(
+                version,
+                self.folder.spec_requirements_normalised_json,
+                "requirements-normalised.json",
+            )
+            self._move_aside(version, self.folder.spec_project_state_md, "project-state.md")
+            self._move_aside(version, self.folder.spec_project_state_json, "project-state.json")
+        if stage in ("requirements", "concept"):
             self._move_aside(version, self.folder.spec_concept_md, "concept.md")
             self._move_aside(version, self.folder.spec_open_questions_md, "open-questions.md")
             self._move_aside(version, self.folder.spec_phasing_yaml, "phasing.yaml")
@@ -403,6 +589,8 @@ class Orchestrator:
             self._move_aside(version, self.folder.journal_progress_json, "progress.json")
 
     def _should_stop_at_phase_boundary(self) -> bool:
+        if self.config.implementation.phasing == "single":
+            return False  # no phase boundary exists in single-phase mode (T-620)
         if self.config.gates.phase_boundary != "stop":
             return False
         phasing_text = self.folder.read_text(self.folder.spec_phasing_yaml, required=False)
@@ -415,15 +603,20 @@ class Orchestrator:
         return parsed.get("stop_after_active_phase") is True
 
     def _wrap_text_adapter(
-        self, inner: TextStageAdapter, *, stage: str, model: str
+        self, inner: TextStageAdapter, *, stage: str, route: ModelRoute
     ) -> TextStageAdapter:
+        """Budget-track and run-log `inner`. The headroom check prices the
+        route's real `max_tokens` (default `DEFAULT_MAX_TOKENS`). The survey
+        and reviewer paths are agent calls with self-reported cost and stay
+        outside this check (T-510, T-710)."""
         return _RecordingTextAdapter(
             inner,
             self.budget_guard,
-            model,
+            route.model,
             stage,
             self.folder,
             self.clock,
+            max_output_tokens=route.max_tokens or DEFAULT_MAX_TOKENS,
             on_warning=self.on_warning,
         )
 
@@ -461,6 +654,8 @@ class Orchestrator:
         outcome = latest_gate_outcome(self.folder, stage)
         if outcome is None or outcome.decision == "reject":
             return False
+        if outcome.increment is not None and outcome.increment != active_increment(self.folder):
+            return False  # approved for an earlier increment (T-620)
         return outcome.artifact_hash == _sha256_text_file(path)
 
     def _record_gate_outcome(
@@ -496,7 +691,7 @@ class Orchestrator:
         self,
         stage: str,
         path: Path,
-        policy: GatePolicy,
+        policy: GatePolicy | Callable[[], GatePolicy],
         generate: Callable[[str | None], None],
     ) -> None:
         """Ensure `stage`'s artifact exists, generating it if not (T-320). If
@@ -509,15 +704,94 @@ class Orchestrator:
             generate(None)
         if self._stage_is_approved(stage, path):
             return
+        # a callable policy is resolved *after* generation (the survey's
+        # gate depends on what the survey found)
+        resolve = policy if callable(policy) else (lambda: policy)
         try:
-            self._apply_gate_to_file(stage, path, policy)
+            self._apply_gate_to_file(stage, path, resolve())
         except GateRejected as exc:
             generate(str(exc))
-            self._apply_gate_to_file(stage, path, policy)
+            self._apply_gate_to_file(stage, path, resolve())
+
+    def _survey_policy(self) -> GatePolicy:
+        """The survey gate is skipped for a greenfield folder (T-610)."""
+        if read_survey_mode(self.folder) == "greenfield":
+            return "auto_approve"
+        return self.config.gates.survey
+
+    def _ensure_survey(self) -> None:
+        self._ensure_stage_gated(
+            "survey",
+            self.folder.spec_project_state_md,
+            self._survey_policy,
+            self._generate_survey,
+        )
+
+    def rerun_survey(self) -> None:
+        """`harness survey`: move the previous survey aside (never delete)
+        and run Stage 0 again."""
+        version = f"manual-{self.clock.now().strftime('%Y%m%dT%H%M%SZ')}"
+        self._move_aside(version, self.folder.spec_project_state_md, "project-state.md")
+        self._move_aside(version, self.folder.spec_project_state_json, "project-state.json")
+        self._ensure_survey()
+
+    def _resolve_inspector(self) -> InspectorAdapter:
+        if self.inspector_adapter is not None:
+            return self.inspector_adapter
+        if isinstance(self.reviewer_adapter, InspectorAdapter):
+            return self.reviewer_adapter
+        raise StageError(
+            "the project survey needs a read-only agent: configure `inspector_adapter` "
+            "(an existing project cannot be surveyed without one)"
+        )
+
+    def _generate_survey(self, feedback: str | None) -> None:
+        model = (self.config.models.survey or self.config.models.review).model
+        stage = SurveyStage(
+            folder=self.folder,
+            clock=self.clock,
+            mode=self.config.project.mode,
+            prompt_version=self.config.prompts.version,
+            template_dir=self.config.prompts.template_dir,
+        )
+        # the inspector is only resolved (and so only required) when the
+        # survey actually has to call a model
+        inspector = _LazyInspector(
+            lambda: _RecordingInspector(
+                self._resolve_inspector(),
+                model,
+                self.folder,
+                self.clock,
+                self.budget_guard,
+            )
+        )
+        stage.run(self.folder, inspector, rendered_prompt="")
+        self._record_stage_artifacts("survey", stage.outputs)
+
+    def _generate_requirements(self, feedback: str | None) -> None:
+        route = self.config.models.requirements or self.config.models.concept
+        adapter = self._wrap_text_adapter(
+            self.requirements_adapter or self.concept_adapter, stage="requirements", route=route
+        )
+        stage = RequirementsStage(
+            folder=self.folder,
+            clock=self.clock,
+            mode=self.config.requirements.mode,
+            prompt_version=self.config.prompts.version,
+            template_dir=self.config.prompts.template_dir,
+            regeneration_feedback=feedback,
+            concept_draft=(
+                self.folder.resolve_project_path(self.config.project.concept_draft)
+                if self.config.project.concept_draft is not None
+                else None
+            ),
+        )
+        stage.run(self.folder, adapter, rendered_prompt="")
+        self._record_stage_artifacts("requirements", stage.outputs)
 
     def _generate_concept(self, feedback: str | None) -> None:
         adapter = self._wrap_text_adapter(
-            self.concept_adapter, stage="concept", model=self.config.models.concept.model
+            self.concept_adapter, stage="concept", route=self.config.models.concept
         )
         stage = ConceptStage(
             folder=self.folder,
@@ -526,13 +800,20 @@ class Orchestrator:
             regeneration_feedback=feedback,
             prompt_version=self.config.prompts.version,
             template_dir=self.config.prompts.template_dir,
+            phasing_policy=self.config.implementation.phasing,
+            clock=self.clock,
+            concept_draft=(
+                self.folder.resolve_project_path(self.config.project.concept_draft)
+                if self.config.project.concept_draft is not None
+                else None
+            ),
         )
         stage.run(self.folder, adapter, rendered_prompt="")
         self._record_stage_artifacts("concept", stage.outputs)
 
     def _generate_guidelines(self, feedback: str | None) -> None:
         adapter = self._wrap_text_adapter(
-            self.guidelines_adapter, stage="guidelines", model=self.config.models.guidelines.model
+            self.guidelines_adapter, stage="guidelines", route=self.config.models.guidelines
         )
         stage = GuidelinesStage(
             folder=self.folder,
@@ -546,7 +827,7 @@ class Orchestrator:
 
     def _generate_tickets(self, feedback: str | None, frozen_version: str) -> None:
         adapter = self._wrap_text_adapter(
-            self.tickets_adapter, stage="tickets", model=self.config.models.tickets.model
+            self.tickets_adapter, stage="tickets", route=self.config.models.tickets
         )
         stage = TicketsStage(
             folder=self.folder,
@@ -574,17 +855,31 @@ class Orchestrator:
             self.clock,
             self.budget_guard,
         )
+        proposals_inspector: InspectorAdapter | None = None
+        if isinstance(self.reviewer_adapter, InspectorAdapter):
+            proposals_inspector = _RecordingInspector(
+                self.reviewer_adapter,
+                self.config.models.review.model,
+                self.folder,
+                self.clock,
+                self.budget_guard,
+                stage="implement",
+                template="review_proposals",
+            )
         stage = ImplementStage(
             folder=self.folder,
             frozen_version=frozen_version,
             clock=self.clock,
             sandbox=self.sandbox,
             reviewer=reviewer_adapter,
-            retry_budget=self.config.implementation.retry_budget,
+            max_review_rounds=self.config.implementation.max_review_rounds,
+            blocking_severities=tuple(self.config.implementation.blocking_severities),
+            proposals_inspector=proposals_inspector,
             prompt_version=self.config.prompts.version,
             template_dir=self.config.prompts.template_dir,
             require_tests_green=self.config.implementation.review.require_tests_green,
             require_llm_review=self.config.implementation.review.require_llm_review,
+            epics_acceptance_tests=self.config.implementation.epics.acceptance_tests,
         )
         result = stage.run(self.folder, coding_adapter, rendered_prompt="")
         return result.blocking_questions

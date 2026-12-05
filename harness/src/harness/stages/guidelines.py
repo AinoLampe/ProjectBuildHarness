@@ -3,13 +3,19 @@ the concept in a fresh context (no brainstorming history — the stage's only
 input is `concept.md`), then consolidate, with the concept winning any
 conflict."""
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
+
+import yaml
+from pydantic import ValidationError
 
 from harness.adapters.text import TextStageAdapter
-from harness.contracts import ConsolidationVerdict, parse_structured
+from harness.contracts import CheckCommands, ConsolidationVerdict, parse_structured
 from harness.core.clock import Clock
+from harness.core.errors import StageError
 from harness.folder import ProjectFolder
 from harness.journal import DecisionRecord, record_decision
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
@@ -28,6 +34,50 @@ def parse_consolidation(
     return parse_structured(text, ConsolidationVerdict, re_ask=re_ask)
 
 
+_YAML_FENCE_RE = re.compile(r"```ya?ml\s*\n(.*?)```", re.DOTALL)
+
+
+def extract_check_commands(guidelines_md: str) -> CheckCommands:
+    """The `checks:` block of the guidelines as a validated `CheckCommands`
+    (T-700). Pure; `StageError` when the block is missing or invalid."""
+    for match in _YAML_FENCE_RE.finditer(guidelines_md):
+        try:
+            loaded: object = yaml.safe_load(match.group(1))
+        except yaml.YAMLError as exc:
+            raise StageError(f"the guidelines' YAML block is not valid YAML: {exc}") from exc
+        if isinstance(loaded, dict) and "checks" in loaded:
+            checks: object = cast("dict[str, object]", loaded)["checks"]
+            try:
+                return CheckCommands.model_validate(checks)
+            except ValidationError as exc:
+                raise StageError(f"the guidelines' `checks:` block is invalid: {exc}") from exc
+    raise StageError("the guidelines contain no fenced YAML block with a `checks:` key")
+
+
+def render_checks_yaml(checks: CheckCommands) -> str:
+    return yaml.safe_dump(checks.model_dump(), sort_keys=False)
+
+
+def sync_checks_yaml(folder: ProjectFolder) -> CheckCommands | None:
+    """Re-derive `spec/checks.yaml` from the current `guidelines.md`, which
+    may have been hand-edited at the gate. A guidelines file with no
+    `checks:` block (a pre-T-700 project) leaves things alone and returns
+    `None`; an invalid block raises."""
+    text = folder.read_text(folder.spec_guidelines_md, required=False)
+    if text is None:
+        return None
+    try:
+        checks = extract_check_commands(text)
+    except StageError as exc:
+        if "contain no fenced YAML block" in str(exc):
+            return None
+        raise
+    rendered = render_checks_yaml(checks)
+    if folder.read_text(folder.spec_checks_yaml, required=False) != rendered:
+        folder.write_text(folder.spec_checks_yaml, rendered)
+    return checks
+
+
 @dataclass
 class GuidelinesStage:
     folder: ProjectFolder
@@ -38,12 +88,13 @@ class GuidelinesStage:
 
     @property
     def inputs(self) -> list[Path]:
-        return [self.folder.spec_concept_md]
+        return [self.folder.spec_concept_md, self.folder.spec_project_state_md]
 
     @property
     def outputs(self) -> list[Path]:
         return [
             self.folder.spec_guidelines_md,
+            self.folder.spec_checks_yaml,
             self.folder.spec_concept_md,
             self.folder.journal_decisions_md,
             self.folder.journal_decisions_json,
@@ -52,25 +103,56 @@ class GuidelinesStage:
     def _render(self, name: str, variables: dict[str, str]) -> str:
         return render_prompt(name, self.prompt_version, variables, template_dir=self.template_dir)
 
+    def _with_checks(
+        self,
+        adapter: TextStageAdapter,
+        prompt: str,
+        files: dict[str, str],
+        guidelines_text: str,
+    ) -> tuple[str, CheckCommands]:
+        """The guidelines with a valid `checks:` block: one bounded re-ask
+        when it is missing or invalid, then `StageError` (T-700)."""
+        try:
+            return guidelines_text, extract_check_commands(guidelines_text)
+        except StageError as exc:
+            problem = str(exc)
+        retry = adapter.generate(
+            f"{prompt}\n\nYour previous guidelines were rejected: {problem}. Respond with the "
+            "complete guidelines again, ending with the fenced YAML `checks:` block "
+            "(`test` is required and non-empty; every value is a list of arguments).",
+            files,
+            template_name="guidelines",
+            template_version=self.prompt_version,
+        ).text
+        return retry, extract_check_commands(retry)
+
     def run(
         self, folder: ProjectFolder, adapter: TextStageAdapter, rendered_prompt: str
     ) -> StageResult:
         guard = declared_io_for(self, folder)
         concept_text = guard.read_text(folder.spec_concept_md) or ""
+        project_state = guard.read_text(folder.spec_project_state_md) or ""
 
-        guidelines_prompt = self._render("guidelines", {"concept": concept_text})
+        guidelines_prompt = self._render(
+            "guidelines", {"concept": concept_text, "project_state": project_state}
+        )
         if self.regeneration_feedback is not None:
             guidelines_prompt += (
                 "\n\n## Human feedback from a rejected prior attempt — address it:\n"
                 f"{self.regeneration_feedback}"
             )
+        guidelines_files = {"concept.md": concept_text, "project-state.md": project_state}
         guidelines_text = adapter.generate(
             guidelines_prompt,
-            {"concept.md": concept_text},
+            guidelines_files,
             template_name="guidelines",
             template_version=self.prompt_version,
         ).text
+        guidelines_text, checks = self._with_checks(
+            adapter, guidelines_prompt, guidelines_files, guidelines_text
+        )
         guard.write_text(folder.spec_guidelines_md, guidelines_text)
+        guard.write_text(folder.spec_checks_yaml, render_checks_yaml(checks))
 
         consolidation_prompt = self._render(
             "guidelines_consolidation", {"concept": concept_text, "guidelines": guidelines_text}
@@ -93,7 +175,7 @@ class GuidelinesStage:
 
         outcome = parse_consolidation(consolidation_text, re_ask=_re_ask)
 
-        outputs_written = [folder.spec_guidelines_md]
+        outputs_written = [folder.spec_guidelines_md, folder.spec_checks_yaml]
 
         if outcome.conflict_found:
             record_decision(

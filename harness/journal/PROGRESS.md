@@ -866,3 +866,68 @@ phase-stop path (a concept declaring `stop_after_active_phase: true` halts
 before any coding-agent call).
 
 No deviations.
+
+## T-600 — T-600
+Amended ai-harness-concept.md to v1.1: increments, Stage 0 (normalisation + survey), single-phase default, epics and closure rule, review dialogue, epic gate, new gates/config/CLI/sandbox sections, roadmap, open items, and a Changelog. All section citations in tickets-v1 (6xx/7xx) resolve (checked by grep).
+
+Deviations: Approval recorded in DECISIONS.md as the user's instruction to implement the batch (see decision), not an interactive gate.
+
+## T-610 — T-610
+Stage 0b project survey: SurveyStage (is_greenfield, deterministic build_inventory, render_project_state_md), ProjectSurvey/Inventory/SurveySummary contracts, InspectorAdapter + ClaudeCodeAdapter.inspect(), survey gate (auto-skipped for greenfield), run-log/budget wrapper, project-state.md as declared input of the concept/guidelines/tickets stages, freeze snapshot + hash (old manifests load), 'harness survey' command and status line, survey_summarise template and {{project_state}} in five templates.
+
+Deviations: Greenfield detection also ignores .git and tickets.zip (harness-owned/VCS metadata) — a freshly git-init'ed folder is still empty.; freeze_spec reads project-state.md optionally (old projects); TicketsStage requires the frozen copy, so a freeze without a survey fails loudly there.
+
+## T-620 — T-620
+Increment model: IncrementRecord + spec/increment.json, id inc-NNNN, sha256(requirements.md); Orchestrator._ensure_increment/_start_new_increment (archive list moved into spec/.history/<id>/ never deleted, refusal with open escalations, exit 5 path, decision journaled); every record (run.log, decisions, progress, gates, escalations) stamped with the active increment, old journals still load; gate approvals from an earlier increment no longer count; implementation.phasing single|concept_decides (single default) with {{phasing_instruction}} and one bounded fold re-ask then StageError; harness phase refuses in single mode; status shows increment + archived list.
+
+Deviations: Added journal.open_escalations() (latest record per ticket) and switched 'harness status' / phase to it: the old 'resolution is None' filter kept listing resolved escalations as open because resolving appends a new record.
+
+## T-650 — T-650
+Structured review: Finding/ReviewFindings(validate_verdict downgrade)/Proposal/EscalationProposals/synthetic_objective_findings contracts; ClaudeCodeAdapter.review() now delegates to inspect(), parses a ReviewFindings ledger (unparseable -> F-RPT-1 blocker, no re-ask process), ReviewResult carries findings + real cost_usd with derived passed/reasons; run_review_gate gained round_number/prior_findings/resolution_report/blocking_severities and returns the ledger (objective red -> F-OBJ-N, no reviewer call); review_gate/final_acceptance templates rewritten, review_proposals.md added; reviewer cost now reaches BudgetGuard and run.log. Test-side review_result()/finding()/ledger() builders.
+
+Deviations: ObjectiveResult gained a 'details' per-check output map so synthetic findings quote the failing check's own tail. The final acceptance pass still reads verdict/reasons (derived from the ledger); applying blocking-severity validation there lands with the config knob in T-660.
+
+## T-660 — T-660
+Review dialogue: per-round resolution reports and findings ledger persisted under journal/<unit>/round-NN-*; objective-red rounds yield F-OBJ findings without calling the reviewer; missing reports yield F-RPT-1; exhaustion escalates with numbered proposals (reviewer-generated, fixed fallback); resolve --choose N records the choice and restarts the unit; crash-resume from round files.
+
+Deviations: Pre-existing test_sandbox docker test fails (no docker daemon), unrelated
+
+## T-640 — T-640
+Stage 2 is now two-level: one epic_plan call then one epic_tickets call per epic, both validated contracts (EpicPlan, TicketSet with mandatory epic/tests). The harness renders overview (with epic order and tickets per epic), epics/E0N-slug.md and ticket files with Epic/Tests/Connections sections. Closure rule, epic DAG and ticket DAG validated; Stage 3 reads epic files and orders epics then tickets via topological_order_grouped; status lists epics with done/pending counts; tickets.md template retired.
+
+Deviations: A ticket's Epic section is mandatory in parse_ticket_file (StageError otherwise); dependent test fixtures updated accordingly
+
+## T-670 — T-670
+Epic gate: per-epic acceptance-test unit (tests written first into spec/tickets/epics/E0N/acceptance/, ruff-checked, baseline recorded as journal/epics/E0N/acceptance-baseline.json, RA-reviewed via the T-660 dialogue), activation into tests/e2e/E0N/ at the close gate, run_epic_gate_checks (e2e then full suite), epic_review close, E0N::close dialogue with epic_gate escalation and proposals, unit expansion for resume, regression net run once in the final pass, EpicsConfig off-switch, status per-epic states, three new templates and extended ones.
+
+Deviations: Final-pass regression net now runs whenever the final marker is pending (previously only when tickets were implemented in the run)
+
+## T-630 — T-630
+Structured interview: ids, answer/accept/reject/defer decisions, suggestion tracking, draft-concept mode, --answers-file and editor-backed CLI input
+
+Deviations: editor.py instead of click.edit (see DECISIONS)
+
+## T-680 — T-680
+Stage 0a requirements normalisation: coverage logic, gated artifacts, freeze, consumers, epic coverage, per-requirement final acceptance, --from requirements, status
+
+No deviations.
+
+## T-720 — T-720
+Structured ReadinessSelfCheck (with evidence) wired into Stage 1a: gaps re-enter the bounded interview, at most two readiness calls; keyword table and missing_readiness_items removed
+
+No deviations.
+
+## T-700 — T-700
+Guidelines-declared check commands (spec/checks.yaml, frozen) executed by the review and epic gates; root-wide change detection with exclusions; status shows the commands
+
+No deviations.
+
+## T-710 — T-710
+Each text stage's configured max_tokens (default DEFAULT_MAX_TOKENS, now in adapters/text.py and re-exported) feeds the pre-call headroom check; placeholder constant deleted; requirements route gets its own adapter
+
+Deviations: also fixes the T-680 models.requirements adapter wiring (see DECISIONS)
+
+## T-740 — T-740
+Agent network policy (sandbox.agent_network), opt-in in-container claude -p (agent_in_container) with by-name credential passthrough, deny-list kept, status prints the sandbox mode
+
+Deviations: gated in-container smoke test not run: no Docker daemon in this environment
