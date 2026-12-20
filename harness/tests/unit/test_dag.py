@@ -6,8 +6,12 @@ from harness.core.errors import DagCycleError, DagReferenceError
 from harness.dag import (
     TicketNode,
     normalise_ticket_id,
+    parallel_batches,
+    parallel_batches_grouped,
+    ready_nodes,
     topological_order,
     topological_order_grouped,
+    transitive_dependents,
 )
 
 
@@ -148,3 +152,109 @@ def test_topological_order_grouped_raises_at_either_level() -> None:
         topological_order_grouped(
             {"A": [TicketNode(id="1", depends_on=["2"]), TicketNode(id="2", depends_on=["1"])]}, {}
         )
+
+
+# ---- PBH-5: parallel batches / ready set ---------------------------------
+
+
+def _n(id_: str, deps: list[str] | None = None, blocks: list[str] | None = None) -> TicketNode:
+    return TicketNode(id=id_, depends_on=deps or [], blocks=blocks or [])
+
+
+def test_batches_chain_is_one_ticket_per_batch() -> None:
+    nodes = [_n("003", ["002"]), _n("002", ["001"]), _n("001")]
+    assert parallel_batches(nodes) == [["001"], ["002"], ["003"]]
+
+
+def test_batches_diamond_runs_the_middle_in_parallel() -> None:
+    nodes = [_n("001"), _n("002", ["001"]), _n("003", ["001"]), _n("004", ["002", "003"])]
+    assert parallel_batches(nodes) == [["001"], ["002", "003"], ["004"]]
+
+
+def test_batches_independent_tickets_are_one_sorted_batch() -> None:
+    assert parallel_batches([_n("003"), _n("001"), _n("002")]) == [["001", "002", "003"]]
+
+
+def test_batches_blocks_edge_counts_like_depends_on() -> None:
+    nodes = [_n("001", blocks=["002"]), _n("002")]
+    assert parallel_batches(nodes) == [["001"], ["002"]]
+
+
+def test_batches_flatten_to_a_valid_topological_order() -> None:
+    nodes = [
+        _n("005", ["003", "004"]),
+        _n("004", ["001"]),
+        _n("003", ["002"]),
+        _n("002"),
+        _n("001"),
+    ]
+    flat = [i for batch in parallel_batches(nodes) for i in batch]
+    position = {i: k for k, i in enumerate(flat)}
+    assert sorted(flat) == ["001", "002", "003", "004", "005"]
+    for node in nodes:
+        for dep in node.depends_on:
+            assert position[dep] < position[node.id]
+
+
+def test_batches_empty_graph() -> None:
+    assert parallel_batches([]) == []
+
+
+def test_batches_cycle_raises() -> None:
+    with pytest.raises(DagCycleError):
+        parallel_batches([_n("001", ["002"]), _n("002", ["001"])])
+
+
+def test_batches_unknown_reference_raises() -> None:
+    with pytest.raises(DagReferenceError):
+        parallel_batches([_n("001", ["999"])])
+
+
+def test_ready_nodes_follow_the_done_set() -> None:
+    nodes = [_n("001"), _n("002", ["001"]), _n("003", ["001"]), _n("004", ["002", "003"])]
+    assert ready_nodes(nodes, set()) == ["001"]
+    assert ready_nodes(nodes, {"001"}) == ["002", "003"]
+    assert ready_nodes(nodes, {"001", "002"}) == ["003"]
+    assert ready_nodes(nodes, {"001", "002", "003"}) == ["004"]
+    assert ready_nodes(nodes, {"001", "002", "003", "004"}) == []
+
+
+def test_ready_nodes_excludes_running_units() -> None:
+    nodes = [_n("001"), _n("002")]
+    assert ready_nodes(nodes, set(), excluded={"001"}) == ["002"]
+
+
+def test_ready_nodes_rejects_unknown_done_ids() -> None:
+    with pytest.raises(DagReferenceError):
+        ready_nodes([_n("001")], {"zzz"})
+
+
+def test_transitive_dependents() -> None:
+    nodes = [_n("001"), _n("002", ["001"]), _n("003", ["002"]), _n("004")]
+    assert transitive_dependents(nodes, "001") == {"002", "003"}
+    assert transitive_dependents(nodes, "004") == set()
+    with pytest.raises(DagReferenceError):
+        transitive_dependents(nodes, "nope")
+
+
+def test_grouped_batches_respect_epic_order_and_ignore_cross_epic_edges() -> None:
+    groups = {
+        "E01": [_n("001"), _n("002"), _n("003", ["001", "002"])],
+        "E02": [_n("010", ["001"]), _n("011")],
+    }
+    result = parallel_batches_grouped(groups, {"E02": ["E01"]})
+    assert result == [
+        ("E01", [["001", "002"], ["003"]]),
+        ("E02", [["010", "011"]]),
+    ]
+
+
+def test_grouped_batches_multiple_independent_epics_are_deterministic() -> None:
+    groups = {"E02": [_n("020")], "E01": [_n("010")]}
+    assert [g for g, _ in parallel_batches_grouped(groups, {})] == ["E01", "E02"]
+
+
+def test_grouped_batches_epic_cycle_raises() -> None:
+    groups = {"E01": [_n("001")], "E02": [_n("002")]}
+    with pytest.raises(DagCycleError):
+        parallel_batches_grouped(groups, {"E01": ["E02"], "E02": ["E01"]})
