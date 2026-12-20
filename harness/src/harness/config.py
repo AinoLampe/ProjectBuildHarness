@@ -21,6 +21,10 @@ GatePolicy = Literal["interactive", "auto_approve"]
 _TEXT_STAGES = ("concept", "guidelines", "tickets")
 _AGENT_STAGES = ("implement", "review")
 
+# Sanity ceiling for `implementation.max_parallel_sessions`: more concurrent
+# agent sessions than this only burns budget and rate limits.
+MAX_PARALLEL_SESSIONS_LIMIT = 16
+
 
 class _Strict(BaseModel):
     """Base model rejecting unknown fields, so a typo or stale key is a hard
@@ -153,6 +157,12 @@ class ImplementationConfig(_Strict):
     # Bounds a single `claude -p` implementer/reviewer invocation (T-380) so
     # a wedged agent process cannot block an unattended run forever.
     agent_timeout_s: float = 1800.0
+    # Implement independent tickets concurrently, each in its own git worktree
+    # (PBH-2). Off — or `max_parallel_sessions: 1` — keeps today's strictly
+    # sequential behaviour.
+    parallel_implementation_enabled: bool = False
+    # Upper bound of concurrent implementation sessions.
+    max_parallel_sessions: int = 2
 
     @model_validator(mode="before")
     @classmethod
@@ -165,6 +175,20 @@ class ImplementationConfig(_Strict):
                     "max_review_rounds are both set — remove retry_budget"
                 )
         return cast("object", data)
+
+    @model_validator(mode="after")
+    def _check_parallel_sessions_range(self) -> "ImplementationConfig":
+        if not 1 <= self.max_parallel_sessions <= MAX_PARALLEL_SESSIONS_LIMIT:
+            raise ValueError(
+                f"implementation.max_parallel_sessions must be between 1 and "
+                f"{MAX_PARALLEL_SESSIONS_LIMIT}, got {self.max_parallel_sessions}"
+            )
+        return self
+
+    @property
+    def parallel_active(self) -> bool:
+        """True only when the switch is on and more than one session is allowed."""
+        return self.parallel_implementation_enabled and self.max_parallel_sessions > 1
 
     @model_validator(mode="after")
     def _apply_deprecated_retry_budget(self) -> "ImplementationConfig":

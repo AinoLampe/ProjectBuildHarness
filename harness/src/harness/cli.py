@@ -328,6 +328,7 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     )
     typer.echo(f"Archived increments: {', '.join(archived) or '(none)'}")
     typer.echo(_sandbox_summary(config))
+    typer.echo(_parallel_summary(config))
     typer.echo(f"Project survey: {read_survey_mode(folder) or '(not run yet)'}")
     frozen_version = latest_version(folder)
     typer.echo(f"Frozen spec version: {frozen_version or '(none frozen yet)'}")
@@ -372,6 +373,17 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     typer.echo(f"Decisions: {len(decisions)} entries")
     for decision in decisions:
         typer.echo(f"  - {decision.ticket or 'unscoped'}: {decision.resolution}")
+
+
+def _parallel_summary(config: HarnessConfig) -> str:
+    """One status line: whether tickets are implemented concurrently (PBH-4)."""
+    implementation = config.implementation
+    if implementation.parallel_active:
+        sessions = implementation.max_parallel_sessions
+        return f"Parallel implementation: on (up to {sessions} sessions)"
+    if implementation.parallel_implementation_enabled:
+        return "Parallel implementation: off (max_parallel_sessions is 1 — sequential)"
+    return "Parallel implementation: off"
 
 
 def _sandbox_summary(config: HarnessConfig) -> str:

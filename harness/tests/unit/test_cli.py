@@ -500,3 +500,27 @@ def test_status_shows_the_active_and_archived_increments(tmp_path: Path) -> None
     assert result.exit_code == 0
     assert "Increment: inc-0002 (requirements sha256 aaaaaaaaaaaa)" in result.output
     assert "Archived increments: inc-0001" in result.output
+
+
+def test_status_shows_parallel_implementation_setting(tmp_path: Path) -> None:
+    folder = seed_project(tmp_path)
+    result = runner.invoke(app, ["status", "--project", str(tmp_path)])
+    assert "Parallel implementation: off" in result.stdout
+
+    config_path = folder.harness_config_yaml
+    base = config_path.read_text(encoding="utf-8")
+    config_path.write_text(
+        base + "\nimplementation:\n  parallel_implementation_enabled: true\n"
+        "  max_parallel_sessions: 3\n",
+        encoding="utf-8",
+    )
+    result = runner.invoke(app, ["status", "--project", str(tmp_path)])
+    assert "Parallel implementation: on (up to 3 sessions)" in result.stdout
+
+    config_path.write_text(
+        base + "\nimplementation:\n  parallel_implementation_enabled: true\n"
+        "  max_parallel_sessions: 1\n",
+        encoding="utf-8",
+    )
+    result = runner.invoke(app, ["status", "--project", str(tmp_path)])
+    assert "sequential" in result.stdout

@@ -396,9 +396,16 @@ class ImplementStage:
     require_llm_review: bool = True
     # write each epic's e2e acceptance tests first (T-670)
     epics_acceptance_tests: bool = True
+    # concurrent implementation in git worktrees (PBH-2); off or 1 = sequential
+    parallel_implementation_enabled: bool = False
+    max_parallel_sessions: int = 1
     # the guidelines' declared check commands, read from the frozen spec in
     # `run()` (T-700); `None` keeps the Python defaults
     _checks: CheckCommands | None = field(default=None, init=False, repr=False)
+
+    @property
+    def parallel_active(self) -> bool:
+        return self.parallel_implementation_enabled and self.max_parallel_sessions > 1
 
     @property
     def inputs(self) -> list[Path]:
@@ -1057,6 +1064,24 @@ class ImplementStage:
                     reasoning=(
                         "explicit project configuration (T-400) — recorded here so the gap "
                         "is visible in the audit trail rather than silent"
+                    ),
+                ),
+            )
+        if self.parallel_active:
+            record_decision(
+                folder,
+                DecisionRecord(
+                    timestamp=self.clock.now(),
+                    ticket=None,
+                    conflict="implementation.parallel_implementation_enabled is true",
+                    resolution=(
+                        f"independent tickets are implemented concurrently, up to "
+                        f"{self.max_parallel_sessions} sessions, each in its own git worktree; "
+                        "finished units are merged into an integration branch one at a time"
+                    ),
+                    reasoning=(
+                        "explicit project configuration (PBH-4) — recorded because parallel "
+                        "sessions spend budget faster and can cause merge conflicts"
                     ),
                 ),
             )

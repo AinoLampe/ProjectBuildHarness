@@ -390,3 +390,38 @@ def test_resolving_an_escalation_injects_the_answer_and_gets_a_fresh_retry_budge
     # answer folded into its bootstrap prompt
     first_ticket_prompt = coding_agent.calls[0][1]
     assert "use library X instead" in first_ticket_prompt
+
+
+def test_parallel_mode_records_a_journal_decision(tmp_path: Path) -> None:
+    from harness.journal import read_decisions
+
+    folder, version = setup_project(tmp_path)
+    stage = make_stage(folder, version)
+    stage.parallel_implementation_enabled = True
+    stage.max_parallel_sessions = 3
+    assert stage.parallel_active is True
+    stage.reviewer = FakeReviewerAdapter(
+        verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
+    )
+    coding_agent = FakeCodingAgent(
+        script=[ScriptedRun(result=make_agent_result()) for _ in range(3)]
+    )
+    stage.run(folder, coding_agent, rendered_prompt="")
+    conflicts = [d.conflict for d in read_decisions(folder)]
+    assert any("parallel_implementation_enabled" in c for c in conflicts)
+
+
+def test_sequential_mode_records_no_parallel_decision(tmp_path: Path) -> None:
+    from harness.journal import read_decisions
+
+    folder, version = setup_project(tmp_path)
+    stage = make_stage(folder, version)
+    assert stage.parallel_active is False
+    stage.reviewer = FakeReviewerAdapter(
+        verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
+    )
+    coding_agent = FakeCodingAgent(
+        script=[ScriptedRun(result=make_agent_result()) for _ in range(3)]
+    )
+    stage.run(folder, coding_agent, rendered_prompt="")
+    assert not any("parallel" in d.conflict for d in read_decisions(folder))
