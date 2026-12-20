@@ -411,3 +411,10 @@ def test_text_stage_with_agent_is_rejected_in_both_modes(tmp_path: Path) -> None
     )
     with pytest.raises(ConfigError, match="must not set 'agent'"):
         load_config(write(tmp_path, broken))
+
+
+def test_shipped_subscription_example_config_is_valid() -> None:
+    example = Path(__file__).parents[2] / "examples" / "harness.config.subscription.yaml"
+    config = load_config(example)
+    assert config.subscription_mode
+    assert config.models.text_routes()["concept"].model == "opus"

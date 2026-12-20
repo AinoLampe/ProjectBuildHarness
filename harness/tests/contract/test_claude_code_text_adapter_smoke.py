@@ -1,0 +1,36 @@
+"""Opt-in smoke test: a real `claude -p` text call on the subscription
+(PBH-16). Skipped unless `claude` is installed *and* logged in; never needs
+`ANTHROPIC_API_KEY` (the adapter scrubs it)."""
+
+import shutil
+
+import pytest
+
+from harness.adapters.claude_cli import preflight_subscription
+from harness.adapters.claude_code_text import ClaudeCodeTextAdapter
+from harness.core.errors import AdapterError
+
+
+def _logged_in() -> bool:
+    if shutil.which("claude") is None:
+        return False
+    try:
+        preflight_subscription()
+    except AdapterError:
+        return False
+    return True
+
+
+pytestmark = pytest.mark.skipif(
+    not _logged_in(), reason="requires a logged-in `claude` CLI for a live smoke test"
+)
+
+
+def test_real_text_generation_returns_text_and_usage() -> None:
+    adapter = ClaudeCodeTextAdapter("haiku", max_tokens=200)
+    result = adapter.generate(
+        "Reply with exactly the word: pong", {"note.md": "The user wants a connectivity check."}
+    )
+    assert "pong" in result.text.lower()
+    assert result.usage.output_tokens > 0
+    assert result.cost_usd is not None
