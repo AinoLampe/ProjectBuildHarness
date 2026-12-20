@@ -189,6 +189,7 @@ implementation:
     acceptance_tests: true   # write end-to-end epic tests first (T-670)
   parallel_implementation_enabled: false   # implement independent tickets concurrently (PBH-2, §10.8)
   max_parallel_sessions: 2   # upper bound of concurrent sessions, 1..16; 1 = sequential
+  parallel_link_paths: [.venv, node_modules]   # untracked dirs symlinked into each worktree
   on_exhaust: escalate_to_user
 
 sandbox:
@@ -592,9 +593,12 @@ one described above, unchanged. Turning it on is recorded as a decision.
 - **Prerequisites and limits.** The first parallel run turns the project root into a git
   repository on `harness/integration` and commits everything uncommitted (except `journal/`
   and caches) as a baseline; an existing repository's HEAD is kept as history, but its
-  original branch is not restored. Dependency directories that are not versioned (`.venv`,
-  `node_modules`) are absent in the worktrees, so the test image must install what the checks
-  need. A unit that could not be integrated keeps its work on `harness/escalated-<unit>`.
+  original branch is not restored. Unversioned dependency directories are symlinked
+  from the project root into every worktree (`implementation.parallel_link_paths`, default
+  `.venv` and `node_modules`; entries that do not exist are skipped, paths must be relative
+  and inside the project). All sessions therefore share one environment: a unit that
+  installs packages changes it for the others. Anything not listed is absent in the
+  worktrees, so the test image must provide it. A unit that could not be integrated keeps its work on `harness/escalated-<unit>`.
   Merge order among units that finish at the same moment is by ticket id; otherwise it
   follows completion order, so which of two overlapping units meets the conflict can vary.
 - **Cost and limits.** Parallel sessions spend the budget — and, with a subscription,

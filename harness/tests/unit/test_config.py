@@ -301,3 +301,19 @@ def test_session_reserve_default_and_validation(tmp_path: Path) -> None:
     bad = write(tmp_path, MINIMAL_YAML + "\nbudget:\n  session_reserve_usd: 0\n")
     with pytest.raises(ConfigError, match="session_reserve_usd"):
         load_config(bad)
+
+
+def test_parallel_link_paths_default_and_override(tmp_path: Path) -> None:
+    default = load_config(write(tmp_path, MINIMAL_YAML))
+    assert default.implementation.parallel_link_paths == [".venv", "node_modules"]
+    custom = load_config(_with_impl_block(tmp_path, "  parallel_link_paths: [vendor, .tox]\n"))
+    assert custom.implementation.parallel_link_paths == ["vendor", ".tox"]
+    none = load_config(_with_impl_block(tmp_path, "  parallel_link_paths: []\n"))
+    assert none.implementation.parallel_link_paths == []
+
+
+@pytest.mark.parametrize("entry", ["/abs/path", "../outside", "a/../../b", ".git", ""])
+def test_unsafe_parallel_link_paths_are_rejected(tmp_path: Path, entry: str) -> None:
+    path = _with_impl_block(tmp_path, f"  parallel_link_paths: ['{entry}']\n")
+    with pytest.raises(ConfigError, match="parallel_link_paths"):
+        load_config(path)

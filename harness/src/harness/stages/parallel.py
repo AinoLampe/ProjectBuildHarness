@@ -355,7 +355,7 @@ def run_epics_parallel(
     (open escalations, skipped epics); raises `BudgetExceeded` if the budget
     stopped the run before everything was done."""
     folder = stage.folder
-    ws = Workspace(folder.root)
+    ws = Workspace(folder.root, link_paths=stage.parallel_link_paths)
     ws.ensure_repo()
     ws.cleanup_stale()  # resume: units that were started but not merged restart
     for ticket in specs:

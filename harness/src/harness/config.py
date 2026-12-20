@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 import yaml
-from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from pydantic_core import ErrorDetails
 
 from harness.budget import RATE_TABLE
@@ -163,6 +163,10 @@ class ImplementationConfig(_Strict):
     parallel_implementation_enabled: bool = False
     # Upper bound of concurrent implementation sessions.
     max_parallel_sessions: int = 2
+    # Untracked project paths (dependency environments) that every parallel
+    # session's worktree gets as a symlink to the project root's copy, so tests
+    # that need them also run there. Entries that do not exist are skipped.
+    parallel_link_paths: list[str] = Field(default_factory=lambda: [".venv", "node_modules"])
 
     @model_validator(mode="before")
     @classmethod
@@ -183,6 +187,17 @@ class ImplementationConfig(_Strict):
                 f"implementation.max_parallel_sessions must be between 1 and "
                 f"{MAX_PARALLEL_SESSIONS_LIMIT}, got {self.max_parallel_sessions}"
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_parallel_link_paths(self) -> "ImplementationConfig":
+        for entry in self.parallel_link_paths:
+            parts = Path(entry).parts
+            if not entry or Path(entry).is_absolute() or ".." in parts or ".git" in parts:
+                raise ValueError(
+                    f"implementation.parallel_link_paths entries must be relative paths "
+                    f"inside the project (no '..', no '.git'), got {entry!r}"
+                )
         return self
 
     @property

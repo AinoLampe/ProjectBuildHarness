@@ -241,3 +241,42 @@ def test_recording_reviewer_with_root_rebinds_inner_when_supported(root: Path) -
     assert isinstance(moved.inner, Inner) and moved.inner.where == root.parent
     shared = _RecordingReviewerAdapter(Plain(), "m", folder, clock, guard)  # type: ignore[arg-type]
     assert shared.with_root(root.parent).inner is shared.inner
+
+
+def test_session_links_dependency_directories_from_root(root: Path) -> None:
+    (root / ".venv" / "bin").mkdir(parents=True)
+    (root / ".venv" / "bin" / "python").write_text("py", encoding="utf-8")
+    ws = Workspace(root, link_paths=[".venv", "node_modules"])  # node_modules absent
+    ws.ensure_repo()
+    session = ws.create_session("T-001")
+    link = session.path / ".venv"
+    assert link.is_symlink()
+    assert (link / "bin" / "python").read_text(encoding="utf-8") == "py"
+    assert not (session.path / "node_modules").exists()
+
+
+def test_linked_paths_are_never_committed(root: Path) -> None:
+    (root / ".venv").mkdir()
+    (root / ".venv" / "f").write_text("x", encoding="utf-8")
+    ws = Workspace(root, link_paths=[".venv"])
+    ws.ensure_repo()
+    session = ws.create_session("T-001")
+    (session.path / "src" / "b.py").write_text("B = 2\n", encoding="utf-8")
+    ws.commit_session(session, "work")
+    tracked = _git(session.path, "ls-files").split()
+    assert "src/b.py" in tracked
+    assert not any(name.startswith(".venv") for name in tracked)
+
+
+def test_link_does_not_replace_tracked_content(root: Path) -> None:
+    (root / "vendor").mkdir()
+    (root / "vendor" / "lib.py").write_text("L\n", encoding="utf-8")
+    ws = Workspace(root, link_paths=["vendor"])
+    ws.ensure_repo()  # `vendor` ends up excluded, so it is not tracked
+    session = ws.create_session("T-001")
+    assert (session.path / "vendor").is_symlink()
+    # a path the worktree already has (tracked) is left alone
+    ws2 = Workspace(root, link_paths=["src"])
+    other = ws2.create_session("T-002")
+    assert not (other.path / "src").is_symlink()
+    assert (other.path / "src" / "a.py").exists()

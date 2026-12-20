@@ -13,6 +13,7 @@ Requires the `git` binary. Sequential mode never touches this module.
 
 import re
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -55,8 +56,16 @@ class Session:
 class Workspace:
     """Git plumbing for the integration branch and per-unit worktrees."""
 
-    def __init__(self, root: Path, *, worktrees_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        worktrees_dir: Path | None = None,
+        link_paths: Sequence[str] = (),
+    ) -> None:
         self.root = root.resolve()
+        # untracked paths (dependency environments) symlinked into each worktree
+        self.link_paths = tuple(link_paths)
         # outside the project root, so snapshots and the root's own git
         # status never see the worktrees
         self.worktrees_dir = (
@@ -112,7 +121,9 @@ class Workspace:
         exclude = self.root / ".git" / "info" / "exclude"
         exclude.parent.mkdir(parents=True, exist_ok=True)
         present = exclude.read_text(encoding="utf-8").splitlines() if exclude.exists() else []
-        missing = [line for line in _EXCLUDED if line not in present]
+        # no trailing slash for linked paths: a directory pattern does not match a symlink
+        wanted = [*_EXCLUDED, *self.link_paths]
+        missing = [line for line in wanted if line not in present]
         if missing:
             with exclude.open("a", encoding="utf-8") as handle:
                 handle.write("".join(f"{line}\n" for line in missing))
@@ -154,7 +165,20 @@ class Workspace:
         self.worktrees_dir.mkdir(parents=True, exist_ok=True)
         base = self.head()
         self.git("worktree", "add", "-q", "-b", branch, str(path), base)
+        self._link_paths(path)
         return Session(unit_id=unit_id, path=path, branch=branch, base_commit=base)
+
+    def _link_paths(self, worktree: Path) -> None:
+        """Symlink the configured untracked paths (e.g. `.venv`) from the project
+        root into a fresh worktree. Missing sources and paths that the worktree
+        already has (tracked content) are left alone."""
+        for entry in self.link_paths:
+            source = self.root / entry
+            target = worktree / entry
+            if not source.exists() or target.exists() or target.is_symlink():
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(source, target_is_directory=source.is_dir())
 
     def commit_session(self, session: Session, message: str) -> str:
         """Commit the session's work on its branch; returns its HEAD."""

@@ -430,6 +430,7 @@ class ImplementStage:
     # concurrent implementation in git worktrees (PBH-2); off or 1 = sequential
     parallel_implementation_enabled: bool = False
     max_parallel_sessions: int = 1
+    parallel_link_paths: tuple[str, ...] = ()
     # parallel mode: the run's budget guard (sessions reserve headroom before
     # they start) and the worst-case cost reserved per session (PBH-7)
     budget: BudgetGuard | None = None

@@ -892,6 +892,7 @@ class Orchestrator:
                 self.config.implementation.parallel_implementation_enabled
             ),
             max_parallel_sessions=self.config.implementation.max_parallel_sessions,
+            parallel_link_paths=tuple(self.config.implementation.parallel_link_paths),
             budget=self.budget_guard,
             session_reserve_usd=self.config.budget.session_reserve_usd,
         )
