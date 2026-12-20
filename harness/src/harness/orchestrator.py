@@ -8,7 +8,7 @@ import hashlib
 import shutil
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
 
@@ -214,6 +214,14 @@ class _RecordingReviewerAdapter:
     folder: ProjectFolder
     clock: Clock
     guard: BudgetGuard
+
+    def with_root(self, root: Path) -> "_RecordingReviewerAdapter":
+        """The same recording, reviewing inside another root (a parallel
+        session's worktree, PBH-6). An inner adapter without `with_root`
+        is shared as is."""
+        rooted = getattr(self.inner, "with_root", None)
+        inner = cast("ReviewerAdapter", rooted(root)) if callable(rooted) else self.inner
+        return replace(self, inner=inner)
 
     def review(
         self,

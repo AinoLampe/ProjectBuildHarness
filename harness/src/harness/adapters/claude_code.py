@@ -21,7 +21,7 @@ binary (the `harness/devcontainer` image, concept §20 image item).
 import json
 import subprocess
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
 
@@ -168,6 +168,16 @@ class ClaudeCodeAdapter:
             raise AdapterError("agent_in_container needs the sandbox whose container runs claude")
         if self.process_runner is None:
             self.process_runner = _make_default_process_runner(self.command_timeout_s)
+
+    def with_root(self, root: Path) -> "ClaudeCodeAdapter":
+        """A copy of this adapter working in `root` (PBH-6): `review()` /
+        `inspect()` run there, and the in-container agent mounts a sandbox
+        rooted there — one per parallel session's git worktree."""
+        return replace(
+            self,
+            project_root=root,
+            sandbox=self.sandbox.for_root(root) if self.sandbox is not None else None,
+        )
 
     def run(self, workdir: Path, prompt: str, sandbox: Sandbox) -> AgentResult:
         sandbox.confine(workdir)
