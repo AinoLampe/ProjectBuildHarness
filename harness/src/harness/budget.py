@@ -6,6 +6,7 @@ changed mid-2026 (concept §1); `RATE_TABLE` below is a placeholder snapshot,
 not a guarantee of current pricing.
 """
 
+import threading
 from dataclasses import dataclass
 
 from harness.core.errors import BudgetExceeded, ConfigError
@@ -81,16 +82,64 @@ class BudgetGuard:
         self._rate_table = rate_table if rate_table is not None else RATE_TABLE
         self._total_spent_usd = 0.0
         self._has_warned = False
+        # Parallel sessions (PBH-7): every public method is atomic under this
+        # lock, and in-flight sessions hold reservations (a worst-case
+        # estimate each) that count against the cap until they are released.
+        self._lock = threading.RLock()
+        self._reservations: dict[str, float] = {}
 
     @property
     def total_spent_usd(self) -> float:
-        return self._total_spent_usd
+        with self._lock:
+            return self._total_spent_usd
+
+    @property
+    def reserved_usd(self) -> float:
+        """Sum of the reservations of sessions currently in flight."""
+        with self._lock:
+            return sum(self._reservations.values())
+
+    def reserve(self, key: str, estimate_usd: float) -> None:
+        """Hold `estimate_usd` of headroom for one in-flight session (PBH-7).
+        Raises `BudgetExceeded` — reserving nothing — if spend so far plus
+        everything already reserved plus this estimate would pass the cap, so
+        N parallel sessions together can never overshoot `max_usd_per_run`.
+        Reserving a key twice replaces its earlier reservation."""
+        with self._lock:
+            held = sum(v for k, v in self._reservations.items() if k != key)
+            projected = self._total_spent_usd + held + estimate_usd
+            if projected > self._max_usd_per_run:
+                raise BudgetExceeded(
+                    f"cannot start {key}: reserving ${estimate_usd:.4f} on top of "
+                    f"${self._total_spent_usd:.4f} spent and ${held:.4f} reserved by running "
+                    f"sessions would exceed max_usd_per_run=${self._max_usd_per_run:.4f}"
+                )
+            self._reservations[key] = estimate_usd
+
+    def release(self, key: str) -> None:
+        """Drop a session's reservation (its real cost is already recorded)."""
+        with self._lock:
+            self._reservations.pop(key, None)
+
+    def check_headroom(self, model: str, *, est_input_tokens: int, max_output_tokens: int) -> None:
+        with self._lock:
+            self._check_headroom(
+                model, est_input_tokens=est_input_tokens, max_output_tokens=max_output_tokens
+            )
+
+    def record_usage(self, model: str, *, input_tokens: int, output_tokens: int) -> UsageResult:
+        with self._lock:
+            return self._record_usage(model, input_tokens=input_tokens, output_tokens=output_tokens)
+
+    def record_direct_cost(self, source: str, cost_usd: float) -> UsageResult:
+        with self._lock:
+            return self._record_direct_cost(source, cost_usd)
 
     @property
     def max_usd_per_run(self) -> float:
         return self._max_usd_per_run
 
-    def check_headroom(self, model: str, *, est_input_tokens: int, max_output_tokens: int) -> None:
+    def _check_headroom(self, model: str, *, est_input_tokens: int, max_output_tokens: int) -> None:
         """Raise `BudgetExceeded` *before* a call is made if its worst-case
         cost — the estimated input plus the call's `max_tokens` output
         ceiling — would breach the cap (T-370). This is stricter than
@@ -110,7 +159,7 @@ class BudgetGuard:
                 f"max_usd_per_run=${self._max_usd_per_run:.4f} — call not made"
             )
 
-    def record_usage(self, model: str, *, input_tokens: int, output_tokens: int) -> UsageResult:
+    def _record_usage(self, model: str, *, input_tokens: int, output_tokens: int) -> UsageResult:
         cost = estimate_cost_usd(
             model,
             input_tokens=input_tokens,
@@ -134,7 +183,7 @@ class BudgetGuard:
             cost_usd=cost, total_spent_usd=self._total_spent_usd, warned=warned_this_call
         )
 
-    def record_direct_cost(self, source: str, cost_usd: float) -> UsageResult:
+    def _record_direct_cost(self, source: str, cost_usd: float) -> UsageResult:
         """Add an already-known, self-reported dollar cost to the same
         ledger `record_usage` uses (T-510) — for Stage 3's agent/reviewer
         calls, whose cost is reported by the agent itself rather than
