@@ -96,6 +96,19 @@ def test_detect_usage_limit_extracts_the_reset_time() -> None:
     assert none.resets_at is None
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "added a rate limiter to the API",
+        "listening on port 4290",
+        "memory limit reached in the container",
+        "rate limiting middleware tests failed",
+    ],
+)
+def test_detect_usage_limit_ignores_ordinary_failures_mentioning_limits(text: str) -> None:
+    assert detect_usage_limit(text) is None
+
+
 def test_detect_usage_limit_ignores_unrelated_and_empty_output() -> None:
     assert detect_usage_limit("") is None
     assert detect_usage_limit("   ", "") is None
@@ -301,6 +314,24 @@ def test_run_command_reports_a_pause_with_its_own_exit_code(
     assert "Paused" in outcome.output
     assert "resets 3pm" in outcome.output
     assert "run --project" in outcome.output
+
+
+def test_survey_command_pauses_with_exit_6_on_a_usage_limit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seed_project(tmp_path)
+
+    class Limited:
+        def rerun_survey(self) -> None:
+            raise UsageLimitReached("limit hit; resets 3pm", kind="usage")
+
+    def build(*_args: object, **_kwargs: object) -> Limited:
+        return Limited()
+
+    monkeypatch.setattr(cli_module, "build_orchestrator", build)
+    outcome = CliRunner().invoke(app, ["survey", "--project", str(tmp_path)])
+    assert outcome.exit_code == 6
+    assert "resets 3pm" in outcome.output
 
 
 def test_status_shows_usage_as_informational_in_subscription_mode(tmp_path: Path) -> None:

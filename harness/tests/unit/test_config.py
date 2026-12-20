@@ -418,3 +418,15 @@ def test_shipped_subscription_example_config_is_valid() -> None:
     config = load_config(example)
     assert config.subscription_mode
     assert config.models.text_routes()["concept"].model == "opus"
+
+
+def test_subscription_mode_rejects_any_api_credential_passthrough_in_container(
+    tmp_path: Path,
+) -> None:
+    text = (
+        SUBSCRIPTION_YAML
+        + "\nsandbox:\n  agent_in_container: true\n"
+        + "  agent_env_passthrough: [ANTHROPIC_AUTH_TOKEN]\n"
+    )
+    with pytest.raises(ConfigError, match="ANTHROPIC_AUTH_TOKEN"):
+        load_config(write(tmp_path, text))

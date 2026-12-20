@@ -12,6 +12,7 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from pydantic_core import ErrorDetails
 
+from harness.adapters.claude_cli import API_CREDENTIAL_ENV_VARS
 from harness.budget import RATE_TABLE
 from harness.contracts import Severity
 from harness.core.errors import ConfigError
@@ -359,10 +360,14 @@ class HarnessConfig(_Strict):
             self.subscription_mode
             and self.sandbox.agent_in_container
             and explicit
-            and "ANTHROPIC_API_KEY" in self.sandbox.agent_env_passthrough
+            and (
+                forbidden := [
+                    n for n in self.sandbox.agent_env_passthrough if n in API_CREDENTIAL_ENV_VARS
+                ]
+            )
         ):
             raise ValueError(
-                "sandbox.agent_env_passthrough must not contain ANTHROPIC_API_KEY with "
+                f"sandbox.agent_env_passthrough must not contain {', '.join(forbidden)} with "
                 "runtime.backend 'claude_subscription' — the API key would take precedence "
                 "over the subscription login; pass CLAUDE_CODE_OAUTH_TOKEN instead"
             )

@@ -46,8 +46,18 @@ export CLAUDE_CODE_OAUTH_TOKEN=<the printed token>
 In subscription mode `sandbox.agent_env_passthrough` defaults to
 `[CLAUDE_CODE_OAUTH_TOKEN]`; the container is started with `-e CLAUDE_CODE_OAUTH_TOKEN`
 (the *name* only — the value never appears in argv or logs). Listing
-`ANTHROPIC_API_KEY` there is a config error in this mode. The preflight fails if the
+an API credential (e.g. `ANTHROPIC_API_KEY`) there explicitly is a config error in this mode. The preflight fails if the
 variable is not set on the host.
+
+Limitations: the scrubbing covers the process environment. An `apiKeyHelper` or `env`
+block in your own `~/.claude/settings.json` can still inject an API key into the
+implementer/reviewer/survey runs (they load your settings); keep those out of the
+settings when using the subscription. The preflight accepts any logged-in,
+non-API-key `claude auth status`; it cannot distinguish a subscription from a
+Console-billed login, so check that `claude login` used your Claude.ai account.
+
+The chosen backend is journaled as a decision whenever it changes from the previously
+recorded one (the implicit default is `api`), and shown by `harness status`.
 
 ## What is different from api mode
 
@@ -82,5 +92,5 @@ as above; unfinished units are retried on resume. Start with `max_parallel_sessi
 ## Tests
 
 CI runs the subscription tests without credentials (fake process runners). An opt-in
-smoke test talks to a real, logged-in `claude`; it is skipped when there is no login
-(`tests/contract/test_claude_code_text_adapter_smoke.py`).
+smoke test talks to a real, logged-in `claude`; it is skipped unless enabled
+(`tests/contract/test_claude_code_text_adapter_smoke.py`, enabled with `HARNESS_LIVE_CLAUDE=1`). Text-stage retries after repeated timeouts can take up to 3 × 600 s.

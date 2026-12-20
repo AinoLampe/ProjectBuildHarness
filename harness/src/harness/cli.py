@@ -14,7 +14,7 @@ import typer
 import yaml
 
 from harness.adapters.anthropic_text import AnthropicTextAdapter
-from harness.adapters.claude_cli import preflight_subscription
+from harness.adapters.claude_cli import UsageLimitReached, preflight_subscription
 from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.adapters.claude_code_text import ClaudeCodeTextAdapter
 from harness.adapters.text import DEFAULT_MAX_TOKENS, TextStageAdapter
@@ -614,7 +614,11 @@ def survey_command(
     config = load_config(folder.harness_config_yaml)
     preflight_backend(config)
     orchestrator = build_orchestrator(folder, config, SystemClock())
-    orchestrator.rerun_survey()
+    try:
+        orchestrator.rerun_survey()
+    except UsageLimitReached as limit:
+        typer.echo(f"Paused — the Claude subscription limit was reached: {limit}", err=True)
+        raise typer.Exit(code=6) from limit
     typer.echo(folder.read_text(folder.spec_project_state_md) or "")
 
 

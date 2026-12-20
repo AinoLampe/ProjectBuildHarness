@@ -248,3 +248,30 @@ def test_default_runner_passes_stdin_cwd_and_env(
     assert isinstance(env, dict)
     assert "ANTHROPIC_API_KEY" not in env
     assert env["X"] == "1"
+
+
+def test_environment_disables_claude_md_memory() -> None:
+    runner = FakeRunner(completed(envelope()))
+    make(runner).generate("hi", {})
+    assert runner.calls[0][3]["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] == "1"
+
+
+def test_envelope_without_stop_reason_at_the_output_ceiling_is_treated_as_truncated() -> None:
+    body = json.dumps(
+        {"is_error": False, "result": "cut", "usage": {"input_tokens": 1, "output_tokens": 50}}
+    )
+    with pytest.raises(AdapterError, match="truncated"):
+        make(FakeRunner(completed(body)), max_tokens=50).generate("hi", {})
+
+
+def test_explicit_end_turn_at_the_ceiling_is_complete() -> None:
+    body = envelope(usage={"input_tokens": 1, "output_tokens": 50})
+    assert make(FakeRunner(completed(body)), max_tokens=50).generate("hi", {}).text
+
+
+@pytest.mark.parametrize("reason", ["API Error: 503 service unavailable", "Connection error"])
+def test_server_and_connection_error_envelopes_are_retried(reason: str) -> None:
+    runner = FakeRunner(completed(envelope(is_error=True, result=reason), code=1))
+    with pytest.raises(AdapterError, match="3 attempts"):
+        make(runner).generate("hi", {})
+    assert len(runner.calls) == 3

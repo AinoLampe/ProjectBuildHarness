@@ -30,6 +30,15 @@ API_CREDENTIAL_ENV_VARS = (
     "CLAUDE_CODE_USE_VERTEX",
     "CLAUDE_CODE_USE_FOUNDRY",
     "AWS_BEARER_TOKEN_BEDROCK",
+    "ANTHROPIC_FOUNDRY_API_KEY",
+    "ANTHROPIC_BEDROCK_BASE_URL",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    # model overrides would silently beat the per-stage `--model` routing
+    "ANTHROPIC_MODEL",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "ANTHROPIC_SMALL_FAST_MODEL",
 )
 
 # The oldest `claude` major version whose `-p --output-format json` envelope and
@@ -61,13 +70,16 @@ class UsageLimitReached(AdapterError):  # noqa: N818 -- name fixed by the ticket
         self.resets_at = resets_at
 
 
+# Anchored on the CLI's own wording so ordinary failures that merely mention
+# "rate limiting" or "memory limit reached" are not mistaken for a limit.
 _USAGE_LIMIT_RE = re.compile(
-    r"usage limit|(?:5-hour|five-hour|weekly|session|monthly|opus) limit"
-    r"|hit your (?:\w+ )?limit|limit reached|out of (?:extra )?usage",
+    r"usage limit reached|(?:5-hour|five-hour|weekly|session|monthly|opus) limit reached"
+    r"|hit your (?:\w+ )?limit|out of (?:extra )?usage",
     re.IGNORECASE,
 )
 _RATE_LIMIT_RE = re.compile(
-    r"rate[ _-]?limit|too many requests|\b429\b|overloaded|\b529\b", re.IGNORECASE
+    r"rate_limit_error|API Error: (?:429|529)|overloaded_error|too many requests",
+    re.IGNORECASE,
 )
 _EPOCH_RE = re.compile(r"\|\s*(\d{9,13})\b")
 _RESETS_RE = re.compile(r"resets?\s*(?:at\s*)?([^\n.|]{1,40})", re.IGNORECASE)

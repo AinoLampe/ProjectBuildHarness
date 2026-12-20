@@ -14,6 +14,7 @@ complete.
 """
 
 import json
+import re
 import subprocess
 import tempfile
 import time
@@ -39,6 +40,9 @@ TextProcessRunner = Callable[
 
 _MAX_ATTEMPTS = 3
 _BACKOFF_BASE_S = 1.0
+_TRANSIENT_RE = re.compile(
+    r"API Error: 5\d\d|connection error|ECONNRESET|ETIMEDOUT|socket hang up", re.IGNORECASE
+)
 _TRUNCATION_MARKERS = ("max_tokens", "max_output")
 
 
@@ -101,7 +105,7 @@ class ClaudeCodeTextAdapter:
         message = self._compose_message(prompt, files)
         envelope = self._call_with_retry(message)
 
-        if self._is_truncated(envelope):
+        if self._is_truncated(envelope) or self._hit_output_ceiling(envelope):
             raise AdapterError(
                 f"response truncated at max_tokens={self._max_tokens} output tokens "
                 "(stop_reason='max_tokens'); the harness never treats truncated text as "
@@ -134,6 +138,8 @@ class ClaudeCodeTextAdapter:
     def _env(self) -> dict[str, str]:
         env = scrubbed_env(self._environ)
         env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(self._max_tokens)
+        # no user/project CLAUDE.md memory: only the prompt + declared files
+        env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
         return env
 
     def _call_with_retry(self, message: str) -> dict[str, object]:
@@ -181,6 +187,8 @@ class ClaudeCodeTextAdapter:
             limit = detect_usage_limit(reason, completed.stderr)
             if limit is not None:
                 raise limit
+            if _TRANSIENT_RE.search(reason):
+                raise _Transient(reason[:300])
             raise AdapterError(f"claude -p reported an error: {reason[:500]}")
         return envelope
 
@@ -196,6 +204,13 @@ class ClaudeCodeTextAdapter:
     def _is_truncated(envelope: dict[str, object]) -> bool:
         markers = (str(envelope.get("stop_reason") or ""), str(envelope.get("subtype") or ""))
         return any(marker in value for value in markers for marker in _TRUNCATION_MARKERS)
+
+    def _hit_output_ceiling(self, envelope: dict[str, object]) -> bool:
+        """Fail closed: an envelope that does not state why generation stopped
+        and whose output reached the ceiling may have been cut off."""
+        if envelope.get("stop_reason"):
+            return False
+        return usage_from_envelope(envelope).output_tokens >= self._max_tokens
 
     @staticmethod
     def _compose_message(prompt: str, files: dict[str, str]) -> str:
