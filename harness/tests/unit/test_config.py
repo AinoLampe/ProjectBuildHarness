@@ -317,3 +317,97 @@ def test_unsafe_parallel_link_paths_are_rejected(tmp_path: Path, entry: str) -> 
     path = _with_impl_block(tmp_path, f"  parallel_link_paths: ['{entry}']\n")
     with pytest.raises(ConfigError, match="parallel_link_paths"):
         load_config(path)
+
+
+# -- runtime.backend (PBH-11) ------------------------------------------------
+
+SUBSCRIPTION_YAML = """
+project:
+  name: my-project
+  root: ./my-project
+  requirements: ./my-project/requirements.md
+
+runtime:
+  backend: claude_subscription
+
+models:
+  concept:    { model: opus }
+  guidelines: { provider: claude-code, model: sonnet }
+  tickets:    { model: claude-opus-4-8 }
+  requirements: { model: haiku }
+  implement:  { agent: claude-code, model: sonnet }
+  review:     { agent: claude-code, model: opus }
+"""
+
+
+def test_backend_defaults_to_api_and_existing_configs_stay_valid(tmp_path: Path) -> None:
+    config = load_config(write(tmp_path, MINIMAL_YAML))
+    assert config.runtime.backend == "api"
+    assert config.subscription_mode is False
+    assert config.agent_env_passthrough == ["ANTHROPIC_API_KEY"]
+
+
+def test_subscription_mode_allows_aliases_without_rates_and_derived_provider(
+    tmp_path: Path,
+) -> None:
+    config = load_config(write(tmp_path, SUBSCRIPTION_YAML))
+    assert config.subscription_mode is True
+    assert config.models.concept.model == "opus"
+    assert config.models.concept.provider is None
+    assert config.models.guidelines.provider == "claude-code"
+    assert config.models.text_routes()["requirements"].model == "haiku"
+
+
+def test_api_mode_still_requires_a_rate_for_aliases(tmp_path: Path) -> None:
+    broken = MINIMAL_YAML.replace("claude-opus-4-8 }\n  guid", "opus }\n  guid")
+    with pytest.raises(ConfigError, match="models.concept.model"):
+        load_config(write(tmp_path, broken))
+
+
+def test_api_mode_rejects_claude_code_provider_with_hint(tmp_path: Path) -> None:
+    broken = MINIMAL_YAML.replace(
+        "concept:    { provider: anthropic,", "concept:    { provider: claude-code,"
+    )
+    with pytest.raises(ConfigError, match="runtime.backend: claude_subscription"):
+        load_config(write(tmp_path, broken))
+
+
+def test_subscription_mode_rejects_anthropic_provider(tmp_path: Path) -> None:
+    broken = SUBSCRIPTION_YAML.replace(
+        "concept:    { model: opus }", "concept: { provider: anthropic, model: opus }"
+    )
+    with pytest.raises(ConfigError, match="does not fit runtime.backend"):
+        load_config(write(tmp_path, broken))
+
+
+def test_unknown_backend_is_rejected(tmp_path: Path) -> None:
+    broken = MINIMAL_YAML + "\nruntime:\n  backend: openai\n"
+    with pytest.raises(ConfigError, match="runtime.backend"):
+        load_config(write(tmp_path, broken))
+
+
+def test_subscription_mode_defaults_container_passthrough_to_oauth_token(tmp_path: Path) -> None:
+    config = load_config(write(tmp_path, SUBSCRIPTION_YAML))
+    assert config.agent_env_passthrough == ["CLAUDE_CODE_OAUTH_TOKEN"]
+
+
+def test_subscription_mode_explicit_passthrough_is_kept(tmp_path: Path) -> None:
+    text = SUBSCRIPTION_YAML + "\nsandbox:\n  agent_env_passthrough: [MY_TOKEN]\n"
+    assert load_config(write(tmp_path, text)).agent_env_passthrough == ["MY_TOKEN"]
+
+
+def test_subscription_mode_rejects_api_key_passthrough_in_container(tmp_path: Path) -> None:
+    text = (
+        SUBSCRIPTION_YAML
+        + "\nsandbox:\n  agent_in_container: true\n  agent_env_passthrough: [ANTHROPIC_API_KEY]\n"
+    )
+    with pytest.raises(ConfigError, match="CLAUDE_CODE_OAUTH_TOKEN"):
+        load_config(write(tmp_path, text))
+
+
+def test_text_stage_with_agent_is_rejected_in_both_modes(tmp_path: Path) -> None:
+    broken = SUBSCRIPTION_YAML.replace(
+        "concept:    { model: opus }", "concept: { agent: claude-code, model: opus }"
+    )
+    with pytest.raises(ConfigError, match="must not set 'agent'"):
+        load_config(write(tmp_path, broken))

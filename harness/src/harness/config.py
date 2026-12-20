@@ -17,6 +17,15 @@ from harness.contracts import Severity
 from harness.core.errors import ConfigError
 
 GatePolicy = Literal["interactive", "auto_approve"]
+# `api`: text stages call the Anthropic API (API key, USD-budgeted) — today's
+# behaviour. `claude_subscription`: every stage runs through the `claude` CLI
+# on the user's Claude subscription login (PBH-3).
+Backend = Literal["api", "claude_subscription"]
+
+# The provider value a text route carries per backend; in subscription mode the
+# provider may also be omitted (it is derived from the backend).
+_API_PROVIDER = "anthropic"
+_SUBSCRIPTION_PROVIDER = "claude-code"
 
 _TEXT_STAGES = ("concept", "guidelines", "tickets")
 _AGENT_STAGES = ("implement", "review")
@@ -68,14 +77,10 @@ class ModelsConfig(_Strict):
     requirements: ModelRoute | None = None
 
     @model_validator(mode="after")
-    def _check_v0_provider_agent_constraints(self) -> "ModelsConfig":
-        for stage_name in _TEXT_STAGES:
-            route = getattr(self, stage_name)
-            if route.provider != "anthropic":
-                raise ValueError(
-                    f"models.{stage_name}.provider must be 'anthropic' in v0, "
-                    f"got {route.provider!r}"
-                )
+    def _check_agent_constraints(self) -> "ModelsConfig":
+        # Provider checks for text stages depend on `runtime.backend`, so they
+        # live in `HarnessConfig`; here only backend-independent shape rules.
+        for stage_name, route in self.text_routes().items():
             if route.agent is not None:
                 raise ValueError(f"models.{stage_name} must not set 'agent' (text stage)")
         for stage_name in _AGENT_STAGES:
@@ -93,15 +98,21 @@ class ModelsConfig(_Strict):
                 )
             if self.survey.provider is not None:
                 raise ValueError("models.survey must not set 'provider' (agent stage)")
-        if self.requirements is not None:
-            if self.requirements.provider != "anthropic":
-                raise ValueError(
-                    "models.requirements.provider must be 'anthropic' in v0, "
-                    f"got {self.requirements.provider!r}"
-                )
-            if self.requirements.agent is not None:
-                raise ValueError("models.requirements must not set 'agent' (text stage)")
         return self
+
+    def text_routes(self) -> dict[str, ModelRoute]:
+        """The text-stage routes by stage name (requirements only when set)."""
+        routes = {name: getattr(self, name) for name in _TEXT_STAGES}
+        if self.requirements is not None:
+            routes["requirements"] = self.requirements
+        return routes
+
+
+class RuntimeConfig(_Strict):
+    """How the harness reaches the model (PBH-3). Per-stage model choice stays
+    in `models.<stage>`; this only selects the transport and billing."""
+
+    backend: Backend = "api"
 
 
 class GatesConfig(_Strict):
@@ -229,6 +240,9 @@ class SandboxConfig(_Strict):
     # which must contain a `claude` binary — is validated).
     agent_in_container: bool = False
     # Host environment variables handed to the in-container agent by name.
+    # When not set explicitly, the default depends on the backend:
+    # ANTHROPIC_API_KEY for `api`, CLAUDE_CODE_OAUTH_TOKEN for
+    # `claude_subscription` (see `HarnessConfig.agent_env_passthrough`).
     agent_env_passthrough: list[str] = ["ANTHROPIC_API_KEY"]
 
 
@@ -276,6 +290,7 @@ class PromptsConfig(_Strict):
 class HarnessConfig(_Strict):
     project: ProjectConfig
     models: ModelsConfig
+    runtime: RuntimeConfig = RuntimeConfig()
     gates: GatesConfig = GatesConfig()
     requirements: RequirementsConfig = RequirementsConfig()
     brainstorm: BrainstormConfig = BrainstormConfig()
@@ -284,22 +299,73 @@ class HarnessConfig(_Strict):
     budget: BudgetConfig = BudgetConfig()
     prompts: PromptsConfig = PromptsConfig()
 
+    @property
+    def agent_env_passthrough(self) -> list[str]:
+        """The env var names handed to the in-container agent (PBH-3)."""
+        if self.subscription_mode and "agent_env_passthrough" not in self.sandbox.model_fields_set:
+            return ["CLAUDE_CODE_OAUTH_TOKEN"]
+        return list(self.sandbox.agent_env_passthrough)
+
+    @property
+    def subscription_mode(self) -> bool:
+        """True when every stage runs through the `claude` CLI on a subscription."""
+        return self.runtime.backend == "claude_subscription"
+
+    @model_validator(mode="after")
+    def _check_text_stage_providers(self) -> "HarnessConfig":
+        for stage_name, route in self.models.text_routes().items():
+            if self.subscription_mode:
+                if route.provider not in (None, _SUBSCRIPTION_PROVIDER):
+                    raise ValueError(
+                        f"models.{stage_name}.provider {route.provider!r} does not fit "
+                        "runtime.backend 'claude_subscription' — omit it or use "
+                        f"'{_SUBSCRIPTION_PROVIDER}'"
+                    )
+            elif route.provider != _API_PROVIDER:
+                hint = (
+                    " (use runtime.backend: claude_subscription to route text stages through "
+                    "Claude Code)"
+                    if route.provider == _SUBSCRIPTION_PROVIDER
+                    else ""
+                )
+                raise ValueError(
+                    f"models.{stage_name}.provider must be '{_API_PROVIDER}' in v0 "
+                    f"(runtime.backend 'api'), got {route.provider!r}{hint}"
+                )
+        return self
+
     @model_validator(mode="after")
     def _check_text_stage_models_have_budget_rates(self) -> "HarnessConfig":
+        # Subscription mode is not billed per token: no USD rate is required
+        # (PBH-3), and model aliases such as `opus` are fine.
+        if self.subscription_mode:
+            return self
         # only the text stages (concept/guidelines/tickets) route through
         # BudgetGuard today (T-370); Stage 3's agent/reviewer spend is
         # self-reported, not rate-table-estimated (DECISIONS.md T-220/T-510).
         known_models = set(RATE_TABLE) | set(self.budget.model_rates)
-        routes = {name: getattr(self.models, name) for name in _TEXT_STAGES}
-        if self.models.requirements is not None:
-            routes["requirements"] = self.models.requirements
-        for stage_name, route in routes.items():
-            model = route.model
-            if model not in known_models:
+        for stage_name, route in self.models.text_routes().items():
+            if route.model not in known_models:
                 raise ValueError(
-                    f"models.{stage_name}.model {model!r} has no budget rate — add it to "
+                    f"models.{stage_name}.model {route.model!r} has no budget rate — add it to "
                     "budget.model_rates or use a model already in the default rate table"
                 )
+        return self
+
+    @model_validator(mode="after")
+    def _check_subscription_sandbox(self) -> "HarnessConfig":
+        explicit = "agent_env_passthrough" in self.sandbox.model_fields_set
+        if (
+            self.subscription_mode
+            and self.sandbox.agent_in_container
+            and explicit
+            and "ANTHROPIC_API_KEY" in self.sandbox.agent_env_passthrough
+        ):
+            raise ValueError(
+                "sandbox.agent_env_passthrough must not contain ANTHROPIC_API_KEY with "
+                "runtime.backend 'claude_subscription' — the API key would take precedence "
+                "over the subscription login; pass CLAUDE_CODE_OAUTH_TOKEN instead"
+            )
         return self
 
 

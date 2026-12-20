@@ -196,7 +196,7 @@ def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Cloc
         command_timeout_s=config.implementation.agent_timeout_s,
         sandbox=sandbox,
         agent_in_container=config.sandbox.agent_in_container,
-        agent_env_passthrough=list(config.sandbox.agent_env_passthrough),
+        agent_env_passthrough=config.agent_env_passthrough,
     )
     budget_guard = BudgetGuard(
         max_usd_per_run=config.budget.max_usd_per_run,
@@ -212,7 +212,7 @@ def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Cloc
             command_timeout_s=config.implementation.agent_timeout_s,
             sandbox=sandbox,
             agent_in_container=config.sandbox.agent_in_container,
-            agent_env_passthrough=list(config.sandbox.agent_env_passthrough),
+            agent_env_passthrough=config.agent_env_passthrough,
         )
         if survey_route is not None
         else coding_adapter
