@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from harness.contracts import Finding, Proposal, ResolutionReport, ReviewFindings
 from harness.core.ids import format_increment_id
+from harness.core.session import current_session
 from harness.folder import ProjectFolder
 
 # Parallel implementation sessions write the journal concurrently (PBH-7).
@@ -56,6 +57,8 @@ class RunLogEntry(BaseModel):
     artifact_hashes: dict[str, str] = {}
     event: str | None = None
     increment: str | None = None
+    # the parallel session (unit id) that made the call, `None` when sequential (PBH-10)
+    session: str | None = None
 
 
 class DecisionRecord(BaseModel):
@@ -147,9 +150,16 @@ def _stamped[T: (RunLogEntry, DecisionRecord, ProgressEntry, GateOutcome, Escala
 ) -> T:
     """Tag `record` with the active increment unless the caller already
     supplied one (T-620)."""
-    if record.increment is not None:
-        return record
-    return record.model_copy(update={"increment": active_increment(folder)})
+    stamped = (
+        record
+        if record.increment is not None
+        else record.model_copy(update={"increment": active_increment(folder)})
+    )
+    if isinstance(stamped, RunLogEntry) and stamped.session is None:
+        session = current_session.get()
+        if session is not None:
+            stamped = stamped.model_copy(update={"session": session})
+    return stamped
 
 
 @_serialised

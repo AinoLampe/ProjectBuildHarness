@@ -190,6 +190,7 @@ class Integrator:
             review=view._gate_review(unit_id, spec.text, []),  # pyright: ignore[reportPrivateUsage]
             escalation_kind="merge_conflict",
         )
+        token = current_session.set(unit_id)
         try:
             view._run_dialogue(self.adapter, unit)  # pyright: ignore[reportPrivateUsage]
         except EscalationRequired:
@@ -201,6 +202,8 @@ class Integrator:
                 stage.clock.now(),
             )
             return False
+        finally:
+            current_session.reset(token)
         return not self.ws.leftover_markers(merge_session, conflicts)
 
     def _reimplement(self, spec: TicketSpec, reason: str) -> tuple[Session, DialogueOutcome]:

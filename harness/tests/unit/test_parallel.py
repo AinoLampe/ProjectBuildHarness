@@ -1,10 +1,7 @@
 """Parallel scheduler and merge handling with fake agents and real temporary
 git repos (PBH-8, PBH-9)."""
 
-import re
 import subprocess
-import threading
-import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from harness.adapters.claude_code import ReviewResult
-from harness.adapters.coding import AgentResult
 from harness.budget import BudgetGuard
 from harness.contracts import Epic
 from harness.core.clock import FrozenClock
@@ -29,102 +25,14 @@ from harness.journal import (
     read_sessions,
     record_progress,
 )
-from harness.sandbox import CommandResult, Sandbox
 from harness.stages.implement import ImplementStage
 from harness.stages.tickets import render_epic_md
 from harness.workspace import Workspace
-from tests.fakes.fake_coding import agent_ok
+from tests.fakes.fake_parallel import ParallelAgent, RootSandbox, UnitReviewer
 from tests.fakes.fake_reviewer import review_result
 from tests.fakes.fake_tickets import epic_json
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
-_TICKET_RE = re.compile(r"T-\d{3}")
-
-
-class RootSandbox(Sandbox):
-    """Test commands never touch docker; `red` decides, per root, if the
-    suite is red (used to simulate a regression on the merged tree)."""
-
-    def __init__(self, root: Path, red: Callable[[Path], bool] | None = None) -> None:
-        super().__init__(root=root)
-        self._red = red
-
-    def for_root(self, root: Path) -> "RootSandbox":
-        return RootSandbox(root, self._red)
-
-    def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:
-        code = 1 if self._red is not None and self._red(self.root) else 0
-        return CommandResult(exit_code=code, stdout="ok", stderr="")
-
-
-class ParallelAgent:
-    """Thread-safe fake coding agent. `files[(kind, ticket)]` is a list of
-    file maps, one per call (the last one repeats)."""
-
-    def __init__(
-        self,
-        files: dict[tuple[str, str], list[dict[str, str]]],
-        delay: dict[str, float] | None = None,
-        fail: dict[str, Exception] | None = None,
-        cost: float = 0.0,
-        guard: BudgetGuard | None = None,
-    ) -> None:
-        self.files = files
-        self.delay = delay or {}
-        self.fail = fail or {}
-        self.cost = cost
-        self.guard = guard
-        self.lock = threading.Lock()
-        self.active = 0
-        self.max_active = 0
-        self.calls: list[tuple[str, str, Path, str]] = []
-        self._counts: dict[tuple[str, str], int] = {}
-
-    def run(self, workdir: Path, prompt: str, sandbox: Sandbox) -> AgentResult:
-        ticket = _TICKET_RE.search(prompt)
-        assert ticket is not None, prompt
-        unit = ticket.group(0)
-        kind = "resolve" if "resolving a git merge conflict" in prompt else "implement"
-        with self.lock:
-            attempt = self._counts.get((kind, unit), 0)
-            self._counts[(kind, unit)] = attempt + 1
-            self.calls.append((kind, unit, workdir, prompt))
-            self.active += 1
-            self.max_active = max(self.max_active, self.active)
-        try:
-            time.sleep(self.delay.get(unit, 0.05) if kind == "implement" else 0)
-            if unit in self.fail and kind == "implement":
-                raise self.fail[unit]
-            attempts = self.files.get((kind, unit), [{}])
-            for rel, content in attempts[min(attempt, len(attempts) - 1)].items():
-                target = sandbox.confine(workdir / rel)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(content, encoding="utf-8")
-            if self.guard is not None and kind == "implement":
-                self.guard.record_direct_cost(unit, self.cost)
-            return agent_ok(f"did {unit}")
-        finally:
-            with self.lock:
-                self.active -= 1
-
-
-class UnitReviewer:
-    """Passes everything except the units in `failing`."""
-
-    def __init__(self, failing: set[str] | None = None) -> None:
-        self.failing = failing or set()
-
-    def review(
-        self,
-        ticket: str,
-        diff_paths: list[Path],
-        criteria: str,
-        objective_results: str,
-        prompt: str,
-    ) -> ReviewResult:
-        if ticket in self.failing:
-            return review_result(passed=False, reasons=["not good enough"])
-        return review_result(passed=True)
 
 
 def ticket_md(number: int, depends: list[int] | None = None, epic: str = "E01") -> str:

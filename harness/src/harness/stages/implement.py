@@ -26,7 +26,12 @@ from harness.contracts import (
 )
 from harness.core.clock import Clock
 from harness.core.errors import EscalationRequired, StageError
-from harness.dag import TicketNode, normalise_ticket_id, topological_order_grouped
+from harness.dag import (
+    TicketNode,
+    normalise_ticket_id,
+    parallel_batches_grouped,
+    topological_order_grouped,
+)
 from harness.folder import ProjectFolder
 from harness.freeze import is_stale, read_frozen
 from harness.journal import (
@@ -242,6 +247,31 @@ def plan_build_order(specs: list[TicketSpec], epics: list[EpicSpec]) -> list[tup
         for epic in epics
     }
     return topological_order_grouped(
+        groups, {epic.id: list(epic.depends_on_epics) for epic in epics}
+    )
+
+
+def plan_parallel_batches(
+    specs: list[TicketSpec], epics: list[EpicSpec]
+) -> list[tuple[str, list[list[str]]]]:
+    """Per epic (in `plan_build_order`'s epic order), the waves of tickets that
+    can run concurrently (PBH-5). Same errors as `plan_build_order`."""
+    known = {epic.id for epic in epics}
+    for spec in specs:
+        if spec.epic not in known:
+            raise StageError(
+                f"ticket {spec.id} names epic {spec.epic!r}, but no such epic file exists "
+                "under spec/tickets/epics/"
+            )
+    groups = {
+        epic.id: [
+            TicketNode(id=spec.id, depends_on=list(spec.depends_on), blocks=list(spec.blocks))
+            for spec in specs
+            if spec.epic == epic.id
+        ]
+        for epic in epics
+    }
+    return parallel_batches_grouped(
         groups, {epic.id: list(epic.depends_on_epics) for epic in epics}
     )
 

@@ -187,6 +187,8 @@ implementation:
   blocking_severities: [blocker, major]   # findings that block a pass (T-650)
   epics:
     acceptance_tests: true   # write end-to-end epic tests first (T-670)
+  parallel_implementation_enabled: false   # implement independent tickets concurrently (PBH-2, §10.8)
+  max_parallel_sessions: 2   # upper bound of concurrent sessions, 1..16; 1 = sequential
   on_exhaust: escalate_to_user
 
 sandbox:
@@ -201,6 +203,7 @@ sandbox:
 budget:
   max_usd_per_run: 25
   warn_at_usd: 15
+  session_reserve_usd: 2     # parallel mode: headroom reserved per in-flight session (PBH-7)
 
 prompts:
   template_dir: ./harness/prompts  # versioned, optimised prompt templates
@@ -553,6 +556,43 @@ R6: every epic is verified by an end-to-end test written **first** (TDD).
   `E0N::close` unit (a weakened or deleted acceptance test is a `blocker`);
   exhaustion escalates with kind `epic_gate` and proposals.
 
+### 10.8 Parallel implementation (PBH-2)
+
+Off by default. With `implementation.parallel_implementation_enabled: true` and
+`implementation.max_parallel_sessions` above 1, independent tickets are implemented
+concurrently; with the switch off, or with a limit of 1, the run is the sequential
+one described above, unchanged. Turning it on is recorded as a decision.
+
+- **Batches.** `dag.py` derives waves of tickets whose dependencies are done (shown by
+  `harness status` as *planned batches*). The scheduler does not wait for a whole wave:
+  a ticket starts as soon as everything it depends on has been **merged**. Epics never
+  overlap: the acceptance-test unit runs first and the close gate last, both as barriers
+  on the integrated tree; the final full-suite check and acceptance pass stay at the end.
+- **Isolation.** The project root becomes a git repository whose checked-out branch is
+  the integration branch `harness/integration` (a baseline commit is made; `journal/`
+  is never versioned). Every session works in its own git worktree on `harness/unit-<id>`,
+  created from the current integration commit, with its own sandbox and container mount.
+  Worktrees live next to the project in `.<project>-harness-worktrees/`. `git` is required.
+- **Shared state.** Journal, run log and budget guard are guarded by locks. Before a
+  session starts, `budget.session_reserve_usd` is reserved against `max_usd_per_run`, so
+  N sessions together cannot overshoot the cap; when nothing more can be reserved, no new
+  session starts and running ones finish. Run-log entries carry the session (unit id).
+- **Integration.** A finished unit is merged in a separate merge worktree, one at a time;
+  the full suite runs on the merged tree and only then is the integration branch advanced.
+  On a conflict: (1) a resolver agent (`merge_resolve` prompt) resolves the markers and the
+  normal checks plus reviewer rounds judge the resolution (unit `T-010::merge`); (2) if that
+  fails — or the merged tree is red — the unit is re-implemented on the updated integration
+  branch with a note; (3) if that fails too, an escalation of kind `merge_conflict` with
+  proposals is raised. Outcomes (clean / resolved / reimplemented / escalated) are in
+  `journal/merges.json` and `harness status`.
+- **Failure isolation and resume.** An escalated unit blocks only its transitive dependents
+  (and later epics depending on its epic); independent work continues and all open
+  escalations are returned as blocking questions at the end. On resume, merged units are
+  skipped and leftover worktrees and unit branches are removed, so unmerged units start over.
+- **Cost and limits.** Parallel sessions spend the budget — and, with a subscription,
+  the usage limits (PBH-3) — faster; they do not make the run cheaper. Conflict handling
+  adds agent calls. Raise `max_parallel_sessions` only when tickets are really independent.
+
 ---
 
 ## 11. Human-in-the-loop gates
@@ -731,6 +771,9 @@ each stage. That is a legitimate v0.
 ---
 
 ## Changelog
+
+**PBH-2** — §4 config (`parallel_implementation_enabled`, `max_parallel_sessions`,
+`budget.session_reserve_usd`); new §10.8 parallel implementation.
 
 **1.1 (T-600)**
 
