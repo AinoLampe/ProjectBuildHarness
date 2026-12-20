@@ -294,3 +294,10 @@ def test_non_boolean_parallel_switch_names_the_field(tmp_path: Path) -> None:
     path = _with_impl_block(tmp_path, "  parallel_implementation_enabled: maybe\n")
     with pytest.raises(ConfigError, match="parallel_implementation_enabled"):
         load_config(path)
+
+
+def test_session_reserve_default_and_validation(tmp_path: Path) -> None:
+    assert load_config(write(tmp_path, MINIMAL_YAML)).budget.session_reserve_usd == 2.0
+    bad = write(tmp_path, MINIMAL_YAML + "\nbudget:\n  session_reserve_usd: 0\n")
+    with pytest.raises(ConfigError, match="session_reserve_usd"):
+        load_config(bad)

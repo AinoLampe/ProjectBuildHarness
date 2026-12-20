@@ -538,3 +538,69 @@ def resume_state(
     completed = [unit for unit in all_units if unit in done]
     incomplete = [unit for unit in all_units if unit not in done]
     return ResumeState(completed=completed, incomplete=incomplete)
+
+
+# -- parallel implementation (PBH-9, PBH-10) ---------------------------------
+
+MergeStatus = Literal["clean", "resolved", "reimplemented", "escalated"]
+
+
+class MergeRecord(BaseModel):
+    """How one finished unit was integrated: merged cleanly, conflict
+    resolved by the resolver agent, re-implemented on the updated integration
+    branch, or escalated (PBH-9)."""
+
+    timestamp: datetime
+    unit: str
+    status: MergeStatus
+    conflicts: list[str] = []
+    detail: str = ""
+    increment: str | None = None
+
+
+@_serialised
+def record_merge(folder: ProjectFolder, record: MergeRecord) -> None:
+    record = record.model_copy(update={"increment": active_increment(folder)})
+    merges = read_merges(folder)
+    merges.append(record)
+    folder.write_json_atomic(
+        folder.journal_merges_json, [m.model_dump(mode="json") for m in merges]
+    )
+
+
+def read_merges(folder: ProjectFolder) -> list[MergeRecord]:
+    raw = folder.read_json(folder.journal_merges_json, required=False)
+    if not raw:
+        return []
+    return [MergeRecord.model_validate(item) for item in raw]
+
+
+class SessionRecord(BaseModel):
+    """One parallel session as `harness status` shows it (PBH-10)."""
+
+    unit: str
+    worktree: str
+    state: Literal["running", "failed", "merged"]
+    started: datetime
+
+
+@_serialised
+def update_session(folder: ProjectFolder, record: SessionRecord) -> None:
+    """Insert or replace the session record of `record.unit`."""
+    sessions = [s for s in read_sessions(folder) if s.unit != record.unit]
+    sessions.append(record)
+    folder.write_json_atomic(
+        folder.journal_sessions_json, [s.model_dump(mode="json") for s in sessions]
+    )
+
+
+@_serialised
+def clear_sessions(folder: ProjectFolder) -> None:
+    folder.write_json_atomic(folder.journal_sessions_json, [])
+
+
+def read_sessions(folder: ProjectFolder) -> list[SessionRecord]:
+    raw = folder.read_json(folder.journal_sessions_json, required=False)
+    if not raw:
+        return []
+    return [SessionRecord.model_validate(item) for item in raw]

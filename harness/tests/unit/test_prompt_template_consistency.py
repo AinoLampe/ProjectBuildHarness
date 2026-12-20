@@ -98,6 +98,14 @@ EXPECTED_VARIABLES: dict[str, set[str]] = {
         "frozen_concept_path",
         "frozen_guidelines_path",
     },
+    "merge_resolve": {
+        "ticket_id",
+        "ticket_text",
+        "conflicted_files",
+        "integration_summary",
+        "frozen_concept_path",
+        "frozen_guidelines_path",
+    },
     "epic_review": {
         "mode",
         "epic_text",

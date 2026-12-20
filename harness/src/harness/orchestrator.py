@@ -892,6 +892,8 @@ class Orchestrator:
                 self.config.implementation.parallel_implementation_enabled
             ),
             max_parallel_sessions=self.config.implementation.max_parallel_sessions,
+            budget=self.budget_guard,
+            session_reserve_usd=self.config.budget.session_reserve_usd,
         )
         result = stage.run(self.folder, coding_adapter, rendered_prompt="")
         return result.blocking_questions

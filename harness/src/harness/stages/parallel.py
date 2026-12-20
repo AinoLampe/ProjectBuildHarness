@@ -1,0 +1,534 @@
+"""Parallel scheduling and integration for Stage 3 (PBH-8, PBH-9).
+
+Used only when `implementation.parallel_implementation_enabled` is on and
+more than one session is allowed. Per epic, in order:
+
+1. the acceptance-test unit runs as a barrier on the project root;
+2. tickets are dispatched from the dependency graph's ready set to a bounded
+   worker pool — each in its own git worktree — as soon as all their
+   dependencies are *merged* into the integration branch;
+3. every finished unit is integrated (merged) one at a time, in the main
+   thread, in deterministic order; conflicts go through a resolver agent,
+   then re-implementation, then escalation;
+4. the epic close gate runs as a barrier on the integrated tree.
+
+An escalated or failed unit blocks only its own transitive dependents.
+"""
+
+from collections.abc import Callable
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from dataclasses import dataclass, replace
+
+from harness.adapters.coding import CodingAgentAdapter
+from harness.budget import BudgetGuard
+from harness.contracts import Proposal
+from harness.core.errors import BudgetExceeded, EscalationRequired
+from harness.core.session import current_session
+from harness.dag import TicketNode, ready_nodes, transitive_dependents
+from harness.journal import (
+    DecisionRecord,
+    EscalationRecord,
+    MergeRecord,
+    MergeStatus,
+    SessionRecord,
+    archive_rounds,
+    clear_sessions,
+    latest_escalation_for,
+    open_escalations,
+    read_progress,
+    record_decision,
+    record_escalation,
+    record_merge,
+    resolve_escalation,
+    update_session,
+)
+from harness.prompts import render_prompt
+from harness.stages.implement import (
+    DialogueOutcome,
+    DialogueUnit,
+    EpicSpec,
+    ImplementStage,
+    TicketSpec,
+    acceptance_unit_id,
+    close_unit_id,
+)
+from harness.stages.review import run_objective_checks
+from harness.workspace import Session, Workspace
+
+
+def merge_unit_id(ticket_id: str) -> str:
+    return f"{ticket_id}::merge"
+
+
+@dataclass(frozen=True)
+class _Attempt:
+    """The result of one try to merge a unit into the integration branch."""
+
+    status: MergeStatus | None  # None = not integrated
+    conflicts: list[str]
+    detail: str = ""
+
+
+class Integrator:
+    """The merge queue: serial integration of finished units."""
+
+    def __init__(
+        self,
+        stage: ImplementStage,
+        adapter: CodingAgentAdapter,
+        workspace: Workspace,
+        specs: dict[str, TicketSpec],
+    ) -> None:
+        self.stage = stage
+        self.adapter = adapter
+        self.ws = workspace
+        self.specs = specs
+        self.merged: list[str] = []  # tickets integrated so far, in order
+
+    # -- public ----------------------------------------------------------------
+
+    def integrate(self, session: Session, outcome: DialogueOutcome) -> DialogueOutcome | None:
+        """Merge `session`'s branch into the integration branch. Returns the
+        outcome to record as progress (possibly from a re-implementation), or
+        `None` if the unit is escalated and must block its dependents."""
+        ticket = session.unit_id
+        spec = self.specs[ticket]
+        pending = latest_escalation_for(self.stage.folder, merge_unit_id(ticket))
+        if pending is not None and pending.resolution is None:
+            return None  # an unanswered merge escalation from an earlier run
+
+        first = self._attempt(session, spec, resolver_allowed=True)
+        if first.status is not None:
+            self._note(ticket, first)
+            self.ws.remove_session(session)
+            return outcome
+
+        # step 2: re-implement on top of the updated integration branch
+        reason = first.detail or "merge conflict"
+        self.ws.remove_session(session)
+        try:
+            fresh_session, fresh_outcome = self._reimplement(spec, reason)
+        except EscalationRequired:
+            self._escalate(ticket, first, "the re-implementation did not pass review either")
+            return None
+        second = self._attempt(fresh_session, spec, resolver_allowed=False)
+        self.ws.remove_session(fresh_session)
+        if second.status is not None:
+            self._note(ticket, _Attempt("reimplemented", first.conflicts, reason))
+            return fresh_outcome
+
+        # step 3: the user decides
+        self._escalate(ticket, second, second.detail or reason)
+        return None
+
+    # -- one merge attempt -------------------------------------------------------
+
+    def _attempt(self, session: Session, spec: TicketSpec, *, resolver_allowed: bool) -> _Attempt:
+        ticket = spec.id
+        merge_session = self.ws.create_session(f"merge-{ticket}")
+        try:
+            conflicts = self.ws.start_merge(merge_session, session.branch)
+            view = self.stage.session_view(merge_session.path)
+            status: MergeStatus = "clean"
+            if conflicts:
+                if not resolver_allowed:
+                    return _Attempt(None, conflicts, f"conflict in {', '.join(conflicts)}")
+                if not self._resolve(view, merge_session, spec, conflicts):
+                    return _Attempt(None, conflicts, f"conflict in {', '.join(conflicts)}")
+                status = "resolved"
+            self.ws.commit_merge(merge_session, f"{ticket}: merge into integration branch")
+            if self.stage.require_tests_green:
+                checks = run_objective_checks(view.sandbox, [], self.stage._checks)  # pyright: ignore[reportPrivateUsage]
+                if not checks.all_passed:
+                    return _Attempt(
+                        None,
+                        conflicts,
+                        f"regression on the integrated tree after merging {ticket}:\n"
+                        f"{checks.output[-1500:]}",
+                    )
+            self.ws.fast_forward_integration(merge_session)
+            self.merged.append(ticket)
+            return _Attempt(status, conflicts)
+        finally:
+            self.ws.remove_session(merge_session)
+
+    def _resolve(
+        self, view: ImplementStage, merge_session: Session, spec: TicketSpec, conflicts: list[str]
+    ) -> bool:
+        """Step 1: a resolver agent resolves the conflict markers, then the
+        normal checks + reviewer rounds judge the resolution."""
+        stage = self.stage
+        unit_id = merge_unit_id(spec.id)
+        escalation = latest_escalation_for(stage.folder, unit_id)
+        human = escalation.resolution if escalation is not None else None
+        integration_summary = (
+            "\n".join(
+                f"- {t}: {self._summary(t)}\n{self.specs[t].text.strip()[:1200]}"
+                for t in self.merged
+                if t in self.specs
+            )
+            or "(no other ticket has been merged since this one started)"
+        )
+        prompt = render_prompt(
+            "merge_resolve",
+            stage.prompt_version,
+            {
+                "ticket_id": spec.id,
+                "ticket_text": spec.text,
+                "conflicted_files": "\n".join(f"- {c}" for c in conflicts),
+                "integration_summary": integration_summary,
+                "frozen_concept_path": str(stage._frozen_version_dir / "concept.md"),  # pyright: ignore[reportPrivateUsage]
+                "frozen_guidelines_path": str(stage._frozen_version_dir / "guidelines.md"),  # pyright: ignore[reportPrivateUsage]
+            },
+            template_dir=stage.template_dir,
+        )
+        unit = DialogueUnit(
+            unit_id=unit_id,
+            ticket_text=spec.text,
+            first_prompt=stage._with_human_resolution(prompt, human),  # pyright: ignore[reportPrivateUsage]
+            round_prompt=lambda ctx: view._render_round(unit_id, spec.text, ctx, spec.epic),  # pyright: ignore[reportPrivateUsage]
+            review=view._gate_review(unit_id, spec.text, []),  # pyright: ignore[reportPrivateUsage]
+            escalation_kind="merge_conflict",
+        )
+        try:
+            view._run_dialogue(self.adapter, unit)  # pyright: ignore[reportPrivateUsage]
+        except EscalationRequired:
+            # the resolver did not get there; the next step supersedes this
+            resolve_escalation(
+                stage.folder,
+                unit_id,
+                "superseded: the unit is re-implemented on the updated integration branch",
+                stage.clock.now(),
+            )
+            return False
+        return not self.ws.leftover_markers(merge_session, conflicts)
+
+    def _reimplement(self, spec: TicketSpec, reason: str) -> tuple[Session, DialogueOutcome]:
+        """Step 2: forget the unit's first attempt and implement it again on
+        the current integration branch, with a note about what went wrong."""
+        stage = self.stage
+        archive_rounds(stage.folder, spec.id)
+        record_decision(
+            stage.folder,
+            DecisionRecord(
+                timestamp=stage.clock.now(),
+                ticket=spec.id,
+                conflict=reason,
+                resolution="the unit is implemented again on the updated integration branch",
+                reasoning="the resolver agent could not integrate the first attempt (PBH-9)",
+            ),
+        )
+        session = self.ws.create_session(spec.id)
+        view = stage.session_view(session.path)
+        unit = view._ticket_unit(spec, None)  # pyright: ignore[reportPrivateUsage]
+        note = (
+            "\n\n## Integration note\nA first implementation of this ticket could not be merged "
+            "into the integration branch other tickets have been merged into in the meantime "
+            f"({reason}). Implement it again on the current state of the code and build on, "
+            "do not overwrite, what is already there."
+        )
+        unit = replace(unit, first_prompt=unit.first_prompt + note)
+        token = current_session.set(spec.id)
+        try:
+            outcome = view._run_dialogue(self.adapter, unit)  # pyright: ignore[reportPrivateUsage]
+        finally:
+            current_session.reset(token)
+        self.ws.commit_session(session, f"{spec.id}: {outcome.summary[:70]}")
+        return session, outcome
+
+    # -- bookkeeping ---------------------------------------------------------------
+
+    def _summary(self, ticket: str) -> str:
+        for entry in read_progress(self.stage.folder):
+            if entry.ticket == ticket:
+                return entry.summary
+        return "(merged in this run)"
+
+    def _note(self, ticket: str, attempt: _Attempt) -> None:
+        status = attempt.status
+        assert status is not None
+        stage = self.stage
+        record_merge(
+            stage.folder,
+            MergeRecord(
+                timestamp=stage.clock.now(),
+                unit=ticket,
+                status=status,
+                conflicts=attempt.conflicts,
+                detail=attempt.detail,
+            ),
+        )
+        if status != "clean":
+            record_decision(
+                stage.folder,
+                DecisionRecord(
+                    timestamp=stage.clock.now(),
+                    ticket=ticket,
+                    conflict=f"merge conflict in {', '.join(attempt.conflicts) or 'the tree'}",
+                    resolution=(
+                        "resolved by the resolver agent and approved in review"
+                        if status == "resolved"
+                        else "the unit was re-implemented on the updated integration branch"
+                    ),
+                    reasoning="parallel implementation merge handling (PBH-9)",
+                ),
+            )
+
+    def _escalate(self, ticket: str, attempt: _Attempt, detail: str) -> None:
+        stage = self.stage
+        record_merge(
+            stage.folder,
+            MergeRecord(
+                timestamp=stage.clock.now(),
+                unit=ticket,
+                status="escalated",
+                conflicts=attempt.conflicts,
+                detail=detail,
+            ),
+        )
+        if latest_open(stage, ticket):
+            return  # the re-implementation's own review escalation already stands
+        record_escalation(
+            stage.folder,
+            EscalationRecord(
+                timestamp=stage.clock.now(),
+                kind="merge_conflict",
+                ticket=ticket,
+                context=(
+                    f"{ticket} could not be merged into the integration branch: {detail}. "
+                    "The resolver agent and a re-implementation both failed."
+                ),
+                proposals=[
+                    Proposal(
+                        id=1,
+                        title="Retry with a different approach",
+                        description=(
+                            "Implement the ticket again with an explicit instruction to avoid "
+                            "the files that conflict."
+                        ),
+                        action="change_approach",
+                    ),
+                    Proposal(
+                        id=2,
+                        title="Split the ticket",
+                        description="Split the ticket so the overlapping part is its own unit.",
+                        action="split_ticket",
+                    ),
+                    Proposal(
+                        id=3,
+                        title="Resolve the conflict by hand",
+                        description=(
+                            "Merge the unit's branch yourself, then record the answer here."
+                        ),
+                        action="other",
+                    ),
+                ],
+            ),
+        )
+
+
+def latest_open(stage: ImplementStage, ticket: str) -> bool:
+    record = latest_escalation_for(stage.folder, ticket)
+    return record is not None and record.resolution is None
+
+
+# -- the scheduler ------------------------------------------------------------------
+
+
+def run_epics_parallel(
+    stage: ImplementStage,
+    adapter: CodingAgentAdapter,
+    specs: dict[str, TicketSpec],
+    epics_by_id: dict[str, EpicSpec],
+    grouped_order: list[tuple[str, list[str]]],
+    completed: set[str],
+) -> list[str]:
+    """Run all epics in parallel mode. Returns the blocking questions
+    (open escalations, skipped epics); raises `BudgetExceeded` if the budget
+    stopped the run before everything was done."""
+    folder = stage.folder
+    ws = Workspace(folder.root)
+    ws.ensure_repo()
+    ws.cleanup_stale()  # resume: units that were started but not merged restart
+    clear_sessions(folder)
+    integrator = Integrator(stage, adapter, ws, specs)
+    blocked_epics: set[str] = set()
+    notes: list[str] = []
+
+    def barrier(unit_id: str, run: Callable[[], DialogueOutcome]) -> bool:
+        if unit_id in completed:
+            return True
+        try:
+            stage._record_unit(unit_id, run())  # pyright: ignore[reportPrivateUsage]
+        except EscalationRequired:
+            return False
+        ws.commit_root(f"{unit_id}: barrier unit finished")
+        return True
+
+    for epic_id, ticket_ids in grouped_order:
+        epic = epics_by_id[epic_id]
+        waiting_on = sorted(set(epic.depends_on_epics) & blocked_epics)
+        if waiting_on:
+            blocked_epics.add(epic_id)
+            notes.append(f"{epic_id} was not started: blocked by {', '.join(waiting_on)}")
+            continue
+        if stage.epics_acceptance_tests and not barrier(
+            acceptance_unit_id(epic_id),
+            lambda epic=epic: stage._run_acceptance_unit(adapter, epic),  # pyright: ignore[reportPrivateUsage]
+        ):
+            blocked_epics.add(epic_id)
+            continue
+        scheduler = _TicketScheduler(stage, adapter, ws, integrator, specs, completed)
+        failed = scheduler.run(ticket_ids)
+        if failed:
+            blocked_epics.add(epic_id)
+            notes.append(
+                f"{epic_id} cannot close: {', '.join(sorted(failed))} blocked "
+                "(escalated or dependent on an escalated unit)"
+            )
+            continue
+        if not barrier(
+            close_unit_id(epic_id),
+            lambda epic=epic: stage._run_epic_gate(adapter, epic),  # pyright: ignore[reportPrivateUsage]
+        ):
+            blocked_epics.add(epic_id)
+
+    questions = [f"[{e.kind}] {e.ticket or 'run'}: {e.context}" for e in open_escalations(folder)]
+    return [*questions, *notes] if blocked_epics else []
+
+
+class _TicketScheduler:
+    """Bounded worker pool over the ready set of one epic's tickets."""
+
+    def __init__(
+        self,
+        stage: ImplementStage,
+        adapter: CodingAgentAdapter,
+        ws: Workspace,
+        integrator: Integrator,
+        specs: dict[str, TicketSpec],
+        completed: set[str],
+    ) -> None:
+        self.stage = stage
+        self.adapter = adapter
+        self.ws = ws
+        self.integrator = integrator
+        self.specs = specs
+        self.completed = completed
+
+    def _worker(self, session: Session, spec: TicketSpec) -> DialogueOutcome:
+        token = current_session.set(spec.id)
+        try:
+            view = self.stage.session_view(session.path)
+            outcome = view._implement_one_ticket(self.adapter, spec)  # pyright: ignore[reportPrivateUsage]
+            self.ws.commit_session(session, f"{spec.id}: {outcome.summary[:70]}")
+            return outcome
+        finally:
+            current_session.reset(token)
+
+    def run(self, ticket_ids: list[str]) -> set[str]:
+        """Implement and integrate the epic's tickets; returns the ids that
+        could not be completed because a unit escalated."""
+        stage = self.stage
+        members = set(ticket_ids)
+        nodes = [
+            TicketNode(
+                id=t,
+                depends_on=[d for d in self.specs[t].depends_on if d in members],
+                blocks=[b for b in self.specs[t].blocks if b in members],
+            )
+            for t in ticket_ids
+        ]
+        done = {t for t in ticket_ids if t in self.completed}
+        failed: set[str] = set()
+        blocked: set[str] = set()
+        running: dict[Future[DialogueOutcome], tuple[str, Session]] = {}
+        budget_halted = False
+        fatal: BaseException | None = None
+        budget: BudgetGuard | None = stage.budget
+
+        def ticket_of(future: Future[DialogueOutcome]) -> str:
+            return running[future][0]
+
+        def fail(ticket: str) -> None:
+            failed.add(ticket)
+            blocked.update(transitive_dependents(nodes, ticket))
+
+        with ThreadPoolExecutor(max_workers=stage.max_parallel_sessions) as pool:
+            while True:
+                if not budget_halted and fatal is None:
+                    ready = ready_nodes(
+                        nodes,
+                        done,
+                        excluded={t for t, _ in running.values()} | failed | blocked,
+                    )
+                    for ticket in ready:
+                        if len(running) >= stage.max_parallel_sessions:
+                            break
+                        if budget is not None:
+                            try:
+                                budget.reserve(ticket, stage.session_reserve_usd)
+                            except BudgetExceeded:
+                                if not running:
+                                    budget_halted = True  # really exhausted: stop for good
+                                break  # else wait for a running session to free its reservation
+                        session = self.ws.create_session(ticket)
+                        update_session(
+                            stage.folder,
+                            SessionRecord(
+                                unit=ticket,
+                                worktree=str(session.path),
+                                state="running",
+                                started=stage.clock.now(),
+                            ),
+                        )
+                        future = pool.submit(self._worker, session, self.specs[ticket])
+                        running[future] = (ticket, session)
+                if not running:
+                    break
+                finished: set[Future[DialogueOutcome]]
+                finished, _pending = wait(list(running), return_when=FIRST_COMPLETED)
+                for future in sorted(finished, key=ticket_of):
+                    ticket, session = running.pop(future)
+                    if budget is not None:
+                        budget.release(ticket)
+                    error = future.exception()
+                    if error is None:
+                        outcome = self.integrator.integrate(session, future.result())
+                        if outcome is None:
+                            self._mark(ticket, session, "failed")
+                            fail(ticket)
+                        else:
+                            stage._record_unit(ticket, outcome)  # pyright: ignore[reportPrivateUsage]
+                            self._mark(ticket, session, "merged")
+                            done.add(ticket)
+                    elif isinstance(error, EscalationRequired):
+                        self._mark(ticket, session, "failed")
+                        fail(ticket)
+                    elif isinstance(error, BudgetExceeded):
+                        budget_halted = True
+                        self._mark(ticket, session, "failed")
+                    else:
+                        self._mark(ticket, session, "failed")
+                        fatal = fatal or error
+        if fatal is not None:
+            raise fatal
+        remaining = set(ticket_ids) - done - failed - blocked
+        if budget_halted and remaining:
+            raise BudgetExceeded(
+                f"the budget is exhausted: {len(remaining)} unit(s) not started or unfinished "
+                f"({', '.join(sorted(remaining))})"
+            )
+        return failed | blocked
+
+    def _mark(self, ticket: str, session: Session, state: str) -> None:
+        stage = self.stage
+        update_session(
+            stage.folder,
+            SessionRecord(
+                unit=ticket,
+                worktree=str(session.path),
+                state=state,  # type: ignore[arg-type]
+                started=stage.clock.now(),
+            ),
+        )

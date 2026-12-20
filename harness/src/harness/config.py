@@ -230,6 +230,18 @@ class BudgetConfig(_Strict):
     max_usd_per_run: float = 25
     warn_at_usd: float = 15
     model_rates: dict[str, ModelRateConfig] = {}
+    # Parallel implementation (PBH-7): the worst-case cost reserved for each
+    # in-flight session before it starts, so N concurrent sessions together
+    # cannot overshoot `max_usd_per_run`.
+    session_reserve_usd: float = 2.0
+
+    @model_validator(mode="after")
+    def _check_session_reserve_positive(self) -> "BudgetConfig":
+        if self.session_reserve_usd <= 0:
+            raise ValueError(
+                f"budget.session_reserve_usd must be greater than 0, got {self.session_reserve_usd}"
+            )
+        return self
 
     @model_validator(mode="after")
     def _check_warn_at_or_below_max(self) -> "BudgetConfig":

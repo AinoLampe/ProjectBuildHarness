@@ -171,6 +171,65 @@ class Workspace:
         if self._git_ok("rev-parse", "--verify", "-q", branch):
             self.git("branch", "-D", branch)
 
+    # -- merging -------------------------------------------------------------
+
+    def start_merge(self, merge_session: Session, unit_branch: str) -> list[str]:
+        """Merge `unit_branch` into the (integration-based) merge worktree
+        without committing; returns the conflicted paths (empty = clean). The
+        project root and the integration branch are not touched."""
+        completed = subprocess.run(  # noqa: S603
+            [
+                "git",
+                *_GIT_IDENTITY,
+                "merge",
+                "--no-commit",
+                "--no-ff",
+                "-q",
+                unit_branch,
+            ],
+            cwd=merge_session.path,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        conflicts = self.conflicted_files(merge_session)
+        if completed.returncode != 0 and not conflicts:
+            raise WorkspaceError(
+                f"git merge {unit_branch} failed: {(completed.stderr or completed.stdout).strip()}"
+            )
+        return conflicts
+
+    def conflicted_files(self, session: Session) -> list[str]:
+        out = self.git("diff", "--name-only", "--diff-filter=U", cwd=session.path)
+        return sorted(line for line in out.splitlines() if line)
+
+    def leftover_markers(self, session: Session, paths: list[str]) -> list[str]:
+        """Of `paths`, those still containing conflict markers."""
+        bad: list[str] = []
+        for rel in paths:
+            file = session.path / rel
+            if not file.is_file():
+                continue
+            text = file.read_text(encoding="utf-8", errors="replace")
+            if any(
+                line.startswith(("<<<<<<< ", ">>>>>>> ")) or line == "======="
+                for line in text.splitlines()
+            ):
+                bad.append(rel)
+        return bad
+
+    def commit_merge(self, merge_session: Session, message: str) -> str:
+        """Conclude the merge in the merge worktree (`git add -A`, commit)."""
+        return self._commit(merge_session.path, message)
+
+    def fast_forward_integration(self, merge_session: Session) -> str:
+        """Advance the integration branch (checked out at the project root)
+        to the merge worktree's commit. Only a fast-forward is allowed: the
+        merge was built on the current integration HEAD, and merges are
+        serialised, so anything else is a bug and raises `WorkspaceError`."""
+        self.git("merge", "--ff-only", "-q", merge_session.branch)
+        return self.head()
+
     def cleanup_stale(self) -> list[str]:
         """Remove every leftover session worktree and unit branch (after a
         crash or on resume): merged units are already in the integration
