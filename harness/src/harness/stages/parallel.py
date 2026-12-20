@@ -53,7 +53,7 @@ from harness.stages.implement import (
     close_unit_id,
 )
 from harness.stages.review import run_objective_checks
-from harness.workspace import Session, Workspace
+from harness.workspace import Session, Workspace, WorkspaceError
 
 
 def merge_unit_id(ticket_id: str) -> str:
@@ -105,20 +105,22 @@ class Integrator:
 
         # step 2: re-implement on top of the updated integration branch
         reason = first.detail or "merge conflict"
-        self.ws.remove_session(session)
+        kept = self.ws.preserve_branch(session)  # the first attempt stays recoverable
         try:
             fresh_session, fresh_outcome = self._reimplement(spec, reason)
         except EscalationRequired:
-            self._escalate(ticket, first, "the re-implementation did not pass review either")
+            self._escalate(ticket, first, "the re-implementation did not pass review either", kept)
             return None
         second = self._attempt(fresh_session, spec, resolver_allowed=False)
-        self.ws.remove_session(fresh_session)
         if second.status is not None:
+            self.ws.remove_session(fresh_session)
+            self.ws.delete_branch(kept)
             self._note(ticket, _Attempt("reimplemented", first.conflicts, reason))
             return fresh_outcome
 
-        # step 3: the user decides
-        self._escalate(ticket, second, second.detail or reason)
+        # step 3: the user decides; both attempts stay as branches
+        second_kept = self.ws.preserve_branch(fresh_session)
+        self._escalate(ticket, second, second.detail or reason, f"{kept}, {second_kept}")
         return None
 
     # -- one merge attempt -------------------------------------------------------
@@ -204,6 +206,7 @@ class Integrator:
             return False
         finally:
             current_session.reset(token)
+            archive_rounds(stage.folder, unit_id)  # never reused by a later attempt
         return not self.ws.leftover_markers(merge_session, conflicts)
 
     def _reimplement(self, spec: TicketSpec, reason: str) -> tuple[Session, DialogueOutcome]:
@@ -277,7 +280,7 @@ class Integrator:
                 ),
             )
 
-    def _escalate(self, ticket: str, attempt: _Attempt, detail: str) -> None:
+    def _escalate(self, ticket: str, attempt: _Attempt, detail: str, branches: str = "") -> None:
         stage = self.stage
         record_merge(
             stage.folder,
@@ -300,6 +303,7 @@ class Integrator:
                 context=(
                     f"{ticket} could not be merged into the integration branch: {detail}. "
                     "The resolver agent and a re-implementation both failed."
+                    + (f" The work is kept on branch(es): {branches}." if branches else "")
                 ),
                 proposals=[
                     Proposal(
@@ -321,7 +325,8 @@ class Integrator:
                         id=3,
                         title="Resolve the conflict by hand",
                         description=(
-                            "Merge the unit's branch yourself, then record the answer here."
+                            "Merge the kept harness/escalated-* branch yourself, then record the "
+                            "answer here."
                         ),
                         action="other",
                     ),
@@ -353,6 +358,12 @@ def run_epics_parallel(
     ws = Workspace(folder.root)
     ws.ensure_repo()
     ws.cleanup_stale()  # resume: units that were started but not merged restart
+    for ticket in specs:
+        # their worktrees are gone, so journalled rounds would describe code
+        # that no longer exists: start those units over from round 1
+        if ticket not in completed:
+            archive_rounds(folder, ticket)
+        archive_rounds(folder, merge_unit_id(ticket))
     clear_sessions(folder)
     integrator = Integrator(stage, adapter, ws, specs)
     blocked_epics: set[str] = set()
@@ -497,7 +508,11 @@ class _TicketScheduler:
                         budget.release(ticket)
                     error = future.exception()
                     if error is None:
-                        outcome = self.integrator.integrate(session, future.result())
+                        try:
+                            outcome = self.integrator.integrate(session, future.result())
+                        except WorkspaceError as exc:
+                            self._escalate_git_failure(ticket, exc)
+                            outcome = None
                         if outcome is None:
                             self._mark(ticket, session, "failed")
                             fail(ticket)
@@ -523,6 +538,17 @@ class _TicketScheduler:
                 f"({', '.join(sorted(remaining))})"
             )
         return failed | blocked
+
+    def _escalate_git_failure(self, ticket: str, error: WorkspaceError) -> None:
+        record_escalation(
+            self.stage.folder,
+            EscalationRecord(
+                timestamp=self.stage.clock.now(),
+                kind="merge_conflict",
+                ticket=ticket,
+                context=f"integrating {ticket} failed with a git error: {error}",
+            ),
+        )
 
     def _mark(self, ticket: str, session: Session, state: str) -> None:
         stage = self.stage

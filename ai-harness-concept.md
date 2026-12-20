@@ -589,6 +589,14 @@ one described above, unchanged. Turning it on is recorded as a decision.
   (and later epics depending on its epic); independent work continues and all open
   escalations are returned as blocking questions at the end. On resume, merged units are
   skipped and leftover worktrees and unit branches are removed, so unmerged units start over.
+- **Prerequisites and limits.** The first parallel run turns the project root into a git
+  repository on `harness/integration` and commits everything uncommitted (except `journal/`
+  and caches) as a baseline; an existing repository's HEAD is kept as history, but its
+  original branch is not restored. Dependency directories that are not versioned (`.venv`,
+  `node_modules`) are absent in the worktrees, so the test image must install what the checks
+  need. A unit that could not be integrated keeps its work on `harness/escalated-<unit>`.
+  Merge order among units that finish at the same moment is by ticket id; otherwise it
+  follows completion order, so which of two overlapping units meets the conflict can vary.
 - **Cost and limits.** Parallel sessions spend the budget — and, with a subscription,
   the usage limits (PBH-3) — faster; they do not make the run cheaper. Conflict handling
   adds agent calls. Raise `max_parallel_sessions` only when tickets are really independent.

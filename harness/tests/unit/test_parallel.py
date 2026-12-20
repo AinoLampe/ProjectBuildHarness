@@ -115,9 +115,13 @@ def test_independent_tickets_run_concurrently_up_to_the_limit(tmp_path: Path) ->
     assert result.blocking_questions == []
     assert agent.max_active == 2  # three ready tickets, two slots
     assert {"src/a.py", "src/b.py", "src/c.py"} <= merged_files(folder)
-    assert sorted(progress_tickets(folder)) == ["E01::close", "T-010", "T-020", "T-030"] or sorted(
-        progress_tickets(folder)
-    ) == ["E01::close", "T-010", "T-020", "T-030", "__final_acceptance__"]
+    assert sorted(progress_tickets(folder)) == [
+        "E01::close",
+        "T-010",
+        "T-020",
+        "T-030",
+        "__final_acceptance__",
+    ]
     assert {m.status for m in read_merges(folder)} == {"clean"}
     assert {s.state for s in read_sessions(folder)} == {"merged"}
     assert any("parallel_implementation_enabled" in d.conflict for d in read_decisions(folder))
@@ -341,6 +345,15 @@ def test_unmergeable_reimplementation_escalates_the_merge_conflict(tmp_path: Pat
     assert read_merges(folder)[-1].status == "escalated"
     assert "regression" in read_merges(folder)[-1].detail
     assert "T-020" not in progress_tickets(folder)
+    branches = subprocess.run(
+        ["git", "branch", "--list", "harness/escalated-*"],
+        cwd=folder.root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "harness/escalated-T-020" in branches  # the unit's work stays recoverable
+    assert "harness/escalated-T-020" in escalation.context
 
 
 def test_reimplementation_failing_review_escalates_once(tmp_path: Path) -> None:
@@ -403,3 +416,49 @@ def test_unanswered_merge_escalation_keeps_the_unit_blocked(tmp_path: Path) -> N
     result = make_stage(folder, version).run(folder, agent, rendered_prompt="")
     assert "T-010" not in progress_tickets(folder)
     assert any("T-010::merge" in q for q in result.blocking_questions)
+
+
+def test_resume_restarts_units_whose_worktree_was_lost(tmp_path: Path) -> None:
+    from harness.contracts import ReviewFindings
+    from harness.journal import read_rounds, record_round
+
+    folder, version = make_project(tmp_path, {10: []})
+    # a previous run got through review of T-010, but its worktree never merged
+    record_round(folder, "T-010", 1, None, ReviewFindings(round=1, verdict="pass"))
+    record_round(folder, "T-010::merge", 1, None, ReviewFindings(round=1, verdict="pass"))
+    agent = ParallelAgent({("implement", "T-010"): [{"src/a.py": "A\n"}]})
+    make_stage(folder, version).run(folder, agent, rendered_prompt="")
+    assert [c[1] for c in agent.calls] == ["T-010"]  # the agent really ran again
+    assert "src/a.py" in merged_files(folder)
+    assert [r.round for r in read_rounds(folder, "T-010::merge")] == []
+
+
+def test_git_failure_while_integrating_escalates_only_that_unit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from harness.workspace import WorkspaceError
+
+    folder, version = make_project(tmp_path, {10: [], 20: []})
+
+    def broken(self: Workspace, merge_session: object) -> str:
+        raise WorkspaceError("git merge --ff-only failed: dirty root")
+
+    calls = {"n": 0}
+    original = Workspace.fast_forward_integration
+
+    def first_fails(self: Workspace, merge_session: "object") -> str:
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return broken(self, merge_session)
+        return original(self, merge_session)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Workspace, "fast_forward_integration", first_fails)
+    agent = ParallelAgent(
+        {
+            ("implement", "T-010"): [{"src/a.py": "A\n"}],
+            ("implement", "T-020"): [{"src/b.py": "B\n"}],
+        }
+    )
+    result = make_stage(folder, version).run(folder, agent, rendered_prompt="")
+    assert progress_tickets(folder) == ["T-020"]
+    assert any("git error" in q for q in result.blocking_questions)

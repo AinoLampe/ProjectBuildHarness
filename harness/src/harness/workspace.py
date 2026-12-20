@@ -20,6 +20,7 @@ from harness.core.errors import HarnessError
 
 INTEGRATION_BRANCH = "harness/integration"
 UNIT_BRANCH_PREFIX = "harness/unit-"
+ESCALATED_BRANCH_PREFIX = "harness/escalated-"
 _EXCLUDED = (
     "journal/",
     "__pycache__/",
@@ -161,6 +162,23 @@ class Workspace:
 
     def remove_session(self, session: Session) -> None:
         self._discard(session.path, session.branch)
+
+    def preserve_branch(self, session: Session) -> str:
+        """Remove the session's worktree but keep its work under
+        `harness/escalated-<slug>`, which `cleanup_stale` never deletes — so
+        a user can still merge an escalated unit by hand. Returns the name."""
+        kept = f"{ESCALATED_BRANCH_PREFIX}{unit_slug(session.unit_id)}"
+        if session.path.exists():
+            self.git("worktree", "remove", "--force", str(session.path), check=False)
+            self.git("worktree", "prune", check=False)
+            if session.path.exists():
+                _rmtree(session.path)
+        self.git("branch", "-M", session.branch, kept)
+        return kept
+
+    def delete_branch(self, branch: str) -> None:
+        if self._git_ok("rev-parse", "--verify", "-q", branch):
+            self.git("branch", "-D", branch)
 
     def _discard(self, path: Path, branch: str) -> None:
         if path.exists():
