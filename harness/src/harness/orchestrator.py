@@ -8,7 +8,7 @@ import hashlib
 import shutil
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
 
@@ -214,6 +214,14 @@ class _RecordingReviewerAdapter:
     folder: ProjectFolder
     clock: Clock
     guard: BudgetGuard
+
+    def with_root(self, root: Path) -> "_RecordingReviewerAdapter":
+        """The same recording, reviewing inside another root (a parallel
+        session's worktree, PBH-6). An inner adapter without `with_root`
+        is shared as is."""
+        rooted = getattr(self.inner, "with_root", None)
+        inner = cast("ReviewerAdapter", rooted(root)) if callable(rooted) else self.inner
+        return replace(self, inner=inner)
 
     def review(
         self,
@@ -880,6 +888,13 @@ class Orchestrator:
             require_tests_green=self.config.implementation.review.require_tests_green,
             require_llm_review=self.config.implementation.review.require_llm_review,
             epics_acceptance_tests=self.config.implementation.epics.acceptance_tests,
+            parallel_implementation_enabled=(
+                self.config.implementation.parallel_implementation_enabled
+            ),
+            max_parallel_sessions=self.config.implementation.max_parallel_sessions,
+            parallel_link_paths=tuple(self.config.implementation.parallel_link_paths),
+            budget=self.budget_guard,
+            session_reserve_usd=self.config.budget.session_reserve_usd,
         )
         result = stage.run(self.folder, coding_adapter, rendered_prompt="")
         return result.blocking_questions

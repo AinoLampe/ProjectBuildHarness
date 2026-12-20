@@ -169,6 +169,14 @@ class ProjectFolder:
         return self.journal_dir / "escalations.json"
 
     @property
+    def journal_merges_json(self) -> Path:
+        return self.journal_dir / "merges.json"
+
+    @property
+    def journal_sessions_json(self) -> Path:
+        return self.journal_dir / "sessions.json"
+
+    @property
     def journal_tickets_dir(self) -> Path:
         return self.journal_dir / "tickets"
 

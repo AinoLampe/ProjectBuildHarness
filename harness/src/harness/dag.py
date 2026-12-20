@@ -113,3 +113,95 @@ def topological_order_grouped(
         ]
         ordered.append((group_id, topological_order(local)))
     return ordered
+
+
+def _edges(nodes: list[TicketNode]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    """(prerequisites, successors) per id, after reference validation. `blocks`
+    is folded into the inverse `depends_on` edge, like `topological_order`."""
+    all_ids = {node.id for node in nodes}
+    _validate_references(nodes, all_ids)
+    prerequisites: dict[str, set[str]] = {node_id: set() for node_id in all_ids}
+    successors: dict[str, set[str]] = {node_id: set() for node_id in all_ids}
+    for node in nodes:
+        for prerequisite in node.depends_on:
+            prerequisites[node.id].add(prerequisite)
+            successors[prerequisite].add(node.id)
+        for dependent in node.blocks:
+            prerequisites[dependent].add(node.id)
+            successors[node.id].add(dependent)
+    return prerequisites, successors
+
+
+def parallel_batches(nodes: list[TicketNode]) -> list[list[str]]:
+    """Level-based ("wave") schedule (PBH-5): batch 0 holds every ticket with
+    no prerequisites, batch N every ticket whose prerequisites all sit in
+    earlier batches — so each batch can run concurrently. Ids inside a batch
+    are sorted, the same tie-break as `topological_order`, hence flattening
+    the batches is a valid topological order. Raises `DagCycleError` /
+    `DagReferenceError` exactly like `topological_order`."""
+    prerequisites, _successors = _edges(nodes)
+    remaining = set(prerequisites)
+    done: set[str] = set()
+    batches: list[list[str]] = []
+    while remaining:
+        batch = sorted(i for i in remaining if prerequisites[i] <= done)
+        if not batch:
+            raise DagCycleError(f"ticket dependency graph has a cycle among: {sorted(remaining)}")
+        batches.append(batch)
+        done.update(batch)
+        remaining.difference_update(batch)
+    return batches
+
+
+def ready_nodes(
+    nodes: list[TicketNode], done: set[str], *, excluded: set[str] | None = None
+) -> list[str]:
+    """The incremental scheduler query (PBH-5): ids not yet `done` (nor in
+    `excluded`, e.g. started or failed) whose prerequisites are all in
+    `done`, sorted. `done` ids unknown to the graph raise
+    `DagReferenceError`."""
+    prerequisites, _successors = _edges(nodes)
+    unknown = sorted(done - set(prerequisites))
+    if unknown:
+        raise DagReferenceError(f"done set names unknown ticket ids: {unknown}")
+    skip = done | (excluded or set())
+    return sorted(i for i, deps in prerequisites.items() if i not in skip and deps <= done)
+
+
+def transitive_dependents(nodes: list[TicketNode], root: str) -> set[str]:
+    """Every id that (transitively) depends on `root` — what an escalated or
+    failed unit blocks (PBH-8). `root` itself is not included."""
+    _prerequisites, successors = _edges(nodes)
+    if root not in successors:
+        raise DagReferenceError(f"unknown ticket id {root!r}")
+    seen: set[str] = set()
+    stack = [root]
+    while stack:
+        for successor in successors[stack.pop()]:
+            if successor not in seen:
+                seen.add(successor)
+                stack.append(successor)
+    return seen
+
+
+def parallel_batches_grouped(
+    groups: dict[str, list[TicketNode]], group_deps: dict[str, list[str]]
+) -> list[tuple[str, list[list[str]]]]:
+    """Epic-aware batches (PBH-5): groups (epics) in the topological order of
+    `topological_order_grouped`, each with its own waves. Epics never overlap
+    in this version — every epic's batches finish before the next epic starts —
+    and edges between groups are the caller's closure rule, as there."""
+    result: list[tuple[str, list[list[str]]]] = []
+    for group_id, _ordered in topological_order_grouped(groups, group_deps):
+        members = groups[group_id]
+        member_ids = {node.id for node in members}
+        local = [
+            TicketNode(
+                id=node.id,
+                depends_on=[d for d in node.depends_on if d in member_ids],
+                blocks=[b for b in node.blocks if b in member_ids],
+            )
+            for node in members
+        ]
+        result.append((group_id, parallel_batches(local)))
+    return result

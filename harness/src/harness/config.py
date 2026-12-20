@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 import yaml
-from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from pydantic_core import ErrorDetails
 
 from harness.budget import RATE_TABLE
@@ -20,6 +20,10 @@ GatePolicy = Literal["interactive", "auto_approve"]
 
 _TEXT_STAGES = ("concept", "guidelines", "tickets")
 _AGENT_STAGES = ("implement", "review")
+
+# Sanity ceiling for `implementation.max_parallel_sessions`: more concurrent
+# agent sessions than this only burns budget and rate limits.
+MAX_PARALLEL_SESSIONS_LIMIT = 16
 
 
 class _Strict(BaseModel):
@@ -153,6 +157,16 @@ class ImplementationConfig(_Strict):
     # Bounds a single `claude -p` implementer/reviewer invocation (T-380) so
     # a wedged agent process cannot block an unattended run forever.
     agent_timeout_s: float = 1800.0
+    # Implement independent tickets concurrently, each in its own git worktree
+    # (PBH-2). Off — or `max_parallel_sessions: 1` — keeps today's strictly
+    # sequential behaviour.
+    parallel_implementation_enabled: bool = False
+    # Upper bound of concurrent implementation sessions.
+    max_parallel_sessions: int = 2
+    # Untracked project paths (dependency environments) that every parallel
+    # session's worktree gets as a symlink to the project root's copy, so tests
+    # that need them also run there. Entries that do not exist are skipped.
+    parallel_link_paths: list[str] = Field(default_factory=lambda: [".venv", "node_modules"])
 
     @model_validator(mode="before")
     @classmethod
@@ -165,6 +179,31 @@ class ImplementationConfig(_Strict):
                     "max_review_rounds are both set — remove retry_budget"
                 )
         return cast("object", data)
+
+    @model_validator(mode="after")
+    def _check_parallel_sessions_range(self) -> "ImplementationConfig":
+        if not 1 <= self.max_parallel_sessions <= MAX_PARALLEL_SESSIONS_LIMIT:
+            raise ValueError(
+                f"implementation.max_parallel_sessions must be between 1 and "
+                f"{MAX_PARALLEL_SESSIONS_LIMIT}, got {self.max_parallel_sessions}"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _check_parallel_link_paths(self) -> "ImplementationConfig":
+        for entry in self.parallel_link_paths:
+            parts = Path(entry).parts
+            if not entry or Path(entry).is_absolute() or ".." in parts or ".git" in parts:
+                raise ValueError(
+                    f"implementation.parallel_link_paths entries must be relative paths "
+                    f"inside the project (no '..', no '.git'), got {entry!r}"
+                )
+        return self
+
+    @property
+    def parallel_active(self) -> bool:
+        """True only when the switch is on and more than one session is allowed."""
+        return self.parallel_implementation_enabled and self.max_parallel_sessions > 1
 
     @model_validator(mode="after")
     def _apply_deprecated_retry_budget(self) -> "ImplementationConfig":
@@ -206,6 +245,18 @@ class BudgetConfig(_Strict):
     max_usd_per_run: float = 25
     warn_at_usd: float = 15
     model_rates: dict[str, ModelRateConfig] = {}
+    # Parallel implementation (PBH-7): the worst-case cost reserved for each
+    # in-flight session before it starts, so N concurrent sessions together
+    # cannot overshoot `max_usd_per_run`.
+    session_reserve_usd: float = 2.0
+
+    @model_validator(mode="after")
+    def _check_session_reserve_positive(self) -> "BudgetConfig":
+        if self.session_reserve_usd <= 0:
+            raise ValueError(
+                f"budget.session_reserve_usd must be greater than 0, got {self.session_reserve_usd}"
+            )
+        return self
 
     @model_validator(mode="after")
     def _check_warn_at_or_below_max(self) -> "BudgetConfig":

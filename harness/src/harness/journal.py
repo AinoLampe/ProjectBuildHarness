@@ -2,6 +2,9 @@
 (concept §10.5, §14). Timestamps are always supplied by the caller's injected
 `Clock`; this module never reads the wall clock itself."""
 
+import functools
+import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -11,7 +14,24 @@ from pydantic import BaseModel
 
 from harness.contracts import Finding, Proposal, ResolutionReport, ReviewFindings
 from harness.core.ids import format_increment_id
+from harness.core.session import current_session
 from harness.folder import ProjectFolder
+
+# Parallel implementation sessions write the journal concurrently (PBH-7).
+# Every writer below is a read-modify-write (or a multi-file update), so they
+# all take this one re-entrant lock: no lost or interleaved entries. It is
+# process-wide on purpose — journal writers of different project folders
+# never run at the same time in practice, and a single lock cannot deadlock.
+_JOURNAL_LOCK = threading.RLock()
+
+
+def _serialised[**P, R](function: Callable[P, R]) -> Callable[P, R]:
+    @functools.wraps(function)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        with _JOURNAL_LOCK:
+            return function(*args, **kwargs)
+
+    return wrapper
 
 
 class RunLogEntry(BaseModel):
@@ -37,6 +57,8 @@ class RunLogEntry(BaseModel):
     artifact_hashes: dict[str, str] = {}
     event: str | None = None
     increment: str | None = None
+    # the parallel session (unit id) that made the call, `None` when sequential (PBH-10)
+    session: str | None = None
 
 
 class DecisionRecord(BaseModel):
@@ -105,6 +127,7 @@ def read_increment(folder: ProjectFolder) -> IncrementRecord | None:
     return IncrementRecord.model_validate(raw) if raw else None
 
 
+@_serialised
 def write_increment(folder: ProjectFolder, record: IncrementRecord) -> None:
     folder.write_json_atomic(folder.spec_increment_json, record.model_dump(mode="json"))
 
@@ -127,11 +150,19 @@ def _stamped[T: (RunLogEntry, DecisionRecord, ProgressEntry, GateOutcome, Escala
 ) -> T:
     """Tag `record` with the active increment unless the caller already
     supplied one (T-620)."""
-    if record.increment is not None:
-        return record
-    return record.model_copy(update={"increment": active_increment(folder)})
+    stamped = (
+        record
+        if record.increment is not None
+        else record.model_copy(update={"increment": active_increment(folder)})
+    )
+    if isinstance(stamped, RunLogEntry) and stamped.session is None:
+        session = current_session.get()
+        if session is not None:
+            stamped = stamped.model_copy(update={"session": session})
+    return stamped
 
 
+@_serialised
 def append_run_log(folder: ProjectFolder, entry: RunLogEntry) -> None:
     entry = _stamped(folder, entry)
     folder.append_text(folder.journal_run_log, entry.model_dump_json() + "\n")
@@ -195,6 +226,7 @@ def calls_by_template(entries: list[RunLogEntry]) -> dict[tuple[str, str], Templ
     return grouped
 
 
+@_serialised
 def record_decision(folder: ProjectFolder, decision: DecisionRecord) -> None:
     decision = _stamped(folder, decision)
     decisions = read_decisions(folder)
@@ -222,6 +254,7 @@ def read_decisions(folder: ProjectFolder) -> list[DecisionRecord]:
     return [DecisionRecord.model_validate(item) for item in raw]
 
 
+@_serialised
 def record_progress(folder: ProjectFolder, entry: ProgressEntry) -> None:
     entry = _stamped(folder, entry)
     entries = read_progress(folder)
@@ -248,6 +281,7 @@ def read_progress(folder: ProjectFolder) -> list[ProgressEntry]:
     return [ProgressEntry.model_validate(item) for item in raw]
 
 
+@_serialised
 def record_gate_outcome(folder: ProjectFolder, outcome: GateOutcome) -> None:
     outcome = _stamped(folder, outcome)
     outcomes = read_gate_outcomes(folder)
@@ -301,6 +335,7 @@ class EscalationRecord(BaseModel):
     proposals: list[Proposal] = []
 
 
+@_serialised
 def record_escalation(folder: ProjectFolder, record: EscalationRecord) -> None:
     record = _stamped(folder, record)
     records = read_escalations(folder)
@@ -343,6 +378,7 @@ def latest_escalation_for(folder: ProjectFolder, ticket: str | None) -> Escalati
     return matching[-1] if matching else None
 
 
+@_serialised
 def resolve_escalation(
     folder: ProjectFolder, ticket: str | None, answer: str, now: datetime
 ) -> None:
@@ -370,6 +406,7 @@ def resolve_escalation(
         archive_rounds(folder, ticket)  # a resolved unit restarts at round 1 (T-660)
 
 
+@_serialised
 def choose_proposal(folder: ProjectFolder, ticket: str | None, number: int, now: datetime) -> str:
     """Resolve the open escalation by picking proposal `number` (T-660);
     returns the recorded resolution text."""
@@ -398,6 +435,7 @@ def acceptance_baseline_path(folder: ProjectFolder, epic_id: str) -> Path:
     return folder.journal_epics_dir / epic_id / "acceptance-baseline.json"
 
 
+@_serialised
 def write_acceptance_baseline(folder: ProjectFolder, baseline: AcceptanceBaseline) -> None:
     folder.write_json_atomic(
         acceptance_baseline_path(folder, baseline.epic), baseline.model_dump(mode="json")
@@ -417,6 +455,7 @@ class RoundRecord(BaseModel):
     findings: ReviewFindings
 
 
+@_serialised
 def record_round(
     folder: ProjectFolder,
     unit_id: str,
@@ -464,6 +503,7 @@ def latest_round(folder: ProjectFolder, unit_id: str) -> RoundRecord | None:
     return rounds[-1] if rounds else None
 
 
+@_serialised
 def archive_rounds(folder: ProjectFolder, unit_id: str) -> None:
     """Move the unit's round files into `archive-NN/` (never delete) so a
     resolved escalation restarts the unit at round 1 with a fresh cap."""
@@ -508,3 +548,69 @@ def resume_state(
     completed = [unit for unit in all_units if unit in done]
     incomplete = [unit for unit in all_units if unit not in done]
     return ResumeState(completed=completed, incomplete=incomplete)
+
+
+# -- parallel implementation (PBH-9, PBH-10) ---------------------------------
+
+MergeStatus = Literal["clean", "resolved", "reimplemented", "escalated"]
+
+
+class MergeRecord(BaseModel):
+    """How one finished unit was integrated: merged cleanly, conflict
+    resolved by the resolver agent, re-implemented on the updated integration
+    branch, or escalated (PBH-9)."""
+
+    timestamp: datetime
+    unit: str
+    status: MergeStatus
+    conflicts: list[str] = []
+    detail: str = ""
+    increment: str | None = None
+
+
+@_serialised
+def record_merge(folder: ProjectFolder, record: MergeRecord) -> None:
+    record = record.model_copy(update={"increment": active_increment(folder)})
+    merges = read_merges(folder)
+    merges.append(record)
+    folder.write_json_atomic(
+        folder.journal_merges_json, [m.model_dump(mode="json") for m in merges]
+    )
+
+
+def read_merges(folder: ProjectFolder) -> list[MergeRecord]:
+    raw = folder.read_json(folder.journal_merges_json, required=False)
+    if not raw:
+        return []
+    return [MergeRecord.model_validate(item) for item in raw]
+
+
+class SessionRecord(BaseModel):
+    """One parallel session as `harness status` shows it (PBH-10)."""
+
+    unit: str
+    worktree: str
+    state: Literal["running", "failed", "merged"]
+    started: datetime
+
+
+@_serialised
+def update_session(folder: ProjectFolder, record: SessionRecord) -> None:
+    """Insert or replace the session record of `record.unit`."""
+    sessions = [s for s in read_sessions(folder) if s.unit != record.unit]
+    sessions.append(record)
+    folder.write_json_atomic(
+        folder.journal_sessions_json, [s.model_dump(mode="json") for s in sessions]
+    )
+
+
+@_serialised
+def clear_sessions(folder: ProjectFolder) -> None:
+    folder.write_json_atomic(folder.journal_sessions_json, [])
+
+
+def read_sessions(folder: ProjectFolder) -> list[SessionRecord]:
+    raw = folder.read_json(folder.journal_sessions_json, required=False)
+    if not raw:
+        return []
+    return [SessionRecord.model_validate(item) for item in raw]

@@ -19,7 +19,13 @@ from harness.budget import RATE_TABLE, BudgetGuard, ModelRate
 from harness.config import HarnessConfig, ModelRoute, load_config
 from harness.contracts import CheckCommands, InterviewAnswers, InterviewRound, ItemDecision
 from harness.core.clock import Clock, SystemClock
-from harness.core.errors import ConfigError, GateRejected, StageError
+from harness.core.errors import (
+    ConfigError,
+    DagCycleError,
+    DagReferenceError,
+    GateRejected,
+    StageError,
+)
 from harness.editor import edit_text
 from harness.folder import ProjectFolder
 from harness.freeze import latest_version
@@ -33,9 +39,11 @@ from harness.journal import (
     open_escalations,
     read_decisions,
     read_increment,
+    read_merges,
     read_progress,
     read_rounds,
     read_run_log,
+    read_sessions,
     record_gate_outcome,
     resolve_escalation,
     spend_by_stage,
@@ -48,6 +56,7 @@ from harness.stages.implement import (
     close_unit_id,
     parse_epic_file,
     parse_ticket_file,
+    plan_parallel_batches,
 )
 from harness.stages.requirements import parse_ambiguity_lines, parse_requirement_lines
 from harness.stages.survey import read_survey_mode
@@ -328,6 +337,7 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     )
     typer.echo(f"Archived increments: {', '.join(archived) or '(none)'}")
     typer.echo(_sandbox_summary(config))
+    typer.echo(_parallel_summary(config))
     typer.echo(f"Project survey: {read_survey_mode(folder) or '(not run yet)'}")
     frozen_version = latest_version(folder)
     typer.echo(f"Frozen spec version: {frozen_version or '(none frozen yet)'}")
@@ -343,6 +353,7 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
         {entry.ticket for entry in progress},
         acceptance_enabled=config.implementation.epics.acceptance_tests,
     )
+    _echo_parallel(folder, config)
     typer.echo()
 
     if not run_log:
@@ -372,6 +383,17 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     typer.echo(f"Decisions: {len(decisions)} entries")
     for decision in decisions:
         typer.echo(f"  - {decision.ticket or 'unscoped'}: {decision.resolution}")
+
+
+def _parallel_summary(config: HarnessConfig) -> str:
+    """One status line: whether tickets are implemented concurrently (PBH-4)."""
+    implementation = config.implementation
+    if implementation.parallel_active:
+        sessions = implementation.max_parallel_sessions
+        return f"Parallel implementation: on (up to {sessions} sessions)"
+    if implementation.parallel_implementation_enabled:
+        return "Parallel implementation: off (max_parallel_sessions is 1 — sequential)"
+    return "Parallel implementation: off"
 
 
 def _sandbox_summary(config: HarnessConfig) -> str:
@@ -456,6 +478,46 @@ def _echo_epics(folder: ProjectFolder, done_ids: set[str], *, acceptance_enabled
         )
 
 
+def _echo_parallel(folder: ProjectFolder, config: HarnessConfig) -> None:
+    """Parallel-mode details (PBH-10): the planned batches, the sessions that
+    are active or failed, and how finished units were merged."""
+    sessions = read_sessions(folder)
+    merges = read_merges(folder)
+    if not config.implementation.parallel_active and not sessions and not merges:
+        return
+    if folder.spec_tickets_dir.is_dir() and folder.spec_tickets_epics_dir.is_dir():
+        try:
+            specs = [
+                parse_ticket_file(p, folder.read_text(p) or "")
+                for p in sorted(folder.spec_tickets_dir.glob("*.md"))
+                if p.name != "000-overview.md"
+            ]
+            epics = [
+                parse_epic_file(p, folder.read_text(p) or "")
+                for p in sorted(folder.spec_tickets_epics_dir.glob("E*.md"))
+            ]
+            batches = plan_parallel_batches(specs, epics)
+        except (StageError, DagCycleError, DagReferenceError, ValueError):
+            batches = []
+        if batches:
+            typer.echo("Planned batches:")
+            for epic_id, waves in batches:
+                rendered = " -> ".join("[" + ", ".join(wave) + "]" for wave in waves)
+                typer.echo(f"  - {epic_id}: {rendered or '(no tickets)'}")
+    if sessions:
+        typer.echo(f"Sessions: {len(sessions)}")
+        for session in sessions:
+            rounds = len(read_rounds(folder, session.unit))
+            typer.echo(
+                f"  - {session.unit}: {session.state} ({rounds} round(s)) in {session.worktree}"
+            )
+    if merges:
+        typer.echo(f"Merge queue outcomes: {len(merges)}")
+        for merge in merges:
+            files = f" [{', '.join(merge.conflicts)}]" if merge.conflicts else ""
+            typer.echo(f"  - {merge.unit}: {merge.status}{files}")
+
+
 def _units_in_review(folder: ProjectFolder) -> list[tuple[str, list[RoundRecord]]]:
     """Units with recorded rounds that have no progress entry yet."""
     done = {entry.ticket for entry in read_progress(folder)}
@@ -495,6 +557,9 @@ def log_command(
     project: Path = typer.Option(..., "--project", help="Project folder root."),
     tail: int | None = typer.Option(None, "--tail", help="Show only the last N entries."),
     stage: str | None = typer.Option(None, "--stage", help="Filter to one stage."),
+    session: str | None = typer.Option(
+        None, "--session", help="Filter to one parallel session (a unit id)."
+    ),
 ) -> None:
     """Pretty-print run.log entries (T-560) — timestamp, stage, model,
     template@version, tokens, and cost — without parsing JSON lines by
@@ -503,6 +568,8 @@ def log_command(
     entries = read_run_log(folder)
     if stage is not None:
         entries = [e for e in entries if e.stage == stage]
+    if session is not None:
+        entries = [e for e in entries if e.session == session]
     if not entries:
         typer.echo("no runs recorded")
         return
@@ -514,6 +581,7 @@ def log_command(
             f"{entry.prompt_template}@{entry.prompt_version} "
             f"tokens={entry.input_tokens}/{entry.output_tokens} "
             f"cost=${entry.estimated_cost_usd:.4f}"
+            + (f" session={entry.session}" if entry.session else "")
         )
 
 

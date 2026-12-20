@@ -15,6 +15,7 @@
       "Bash(alembic*)",
       "Bash(git add*)",
       "Bash(git commit*)",
+      "Bash(git push*)",
       "Bash(git diff*)",
       "Bash(git status*)",
       "Bash(git log*)",
@@ -58,7 +59,6 @@
       "Write(*)"
     ],
     "deny": [
-      "Bash(git push*)",
       "Bash(rm -rf*)",
       "Bash(rmdir /s*)",
       "Bash(Remove-Item -Recurse -Force*)",

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from harness.core.errors import DagCycleError
+from harness.core.errors import DagCycleError, StageError
 from harness.stages.implement import (
     EpicSpec,
     diff_changed_paths,
@@ -134,3 +134,24 @@ def test_diff_changed_paths_is_empty_when_nothing_changed(tmp_path: Path) -> Non
     before = snapshot_tree(tmp_path)
     after = snapshot_tree(tmp_path)
     assert diff_changed_paths(before, after) == []
+
+
+def test_plan_parallel_batches_groups_tickets_per_epic() -> None:
+    from harness.stages.implement import EpicSpec, TicketSpec, plan_parallel_batches
+
+    def spec(n: int, deps: list[str], epic: str) -> TicketSpec:
+        return TicketSpec(
+            id=f"T-{n:03d}", path=Path(f"{n}.md"), text="", depends_on=deps, blocks=[], epic=epic
+        )
+
+    def epic(eid: str, deps: list[str]) -> EpicSpec:
+        return EpicSpec(
+            id=eid, path=Path(f"{eid}.md"), depends_on_epics=deps, ticket_ids=[], scenarios=[]
+        )
+
+    specs = [spec(10, [], "E01"), spec(20, [], "E01"), spec(30, ["T-010", "T-020"], "E01")]
+    specs.append(spec(40, [], "E02"))
+    batches = plan_parallel_batches(specs, [epic("E02", ["E01"]), epic("E01", [])])
+    assert batches == [("E01", [["T-010", "T-020"], ["T-030"]]), ("E02", [["T-040"]])]
+    with pytest.raises(StageError, match="E09"):
+        plan_parallel_batches([spec(50, [], "E09")], [epic("E01", [])])

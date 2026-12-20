@@ -12,7 +12,19 @@ import pytest
 from harness.core.errors import SandboxError
 from harness.sandbox import Sandbox
 
-DOCKER_AVAILABLE = shutil.which("docker") is not None
+
+def _docker_daemon_available() -> bool:
+    """True only if a docker binary exists and its daemon answers."""
+    if shutil.which("docker") is None:
+        return False
+    try:
+        result = subprocess.run(["docker", "info"], capture_output=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+DOCKER_AVAILABLE = _docker_daemon_available()
 
 
 def test_confine_accepts_a_path_inside_the_root(tmp_path: Path) -> None:

@@ -8,10 +8,11 @@ import asyncio
 import os
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from harness.adapters.coding import CodingAgentAdapter, InspectorAdapter
+from harness.budget import BudgetGuard
 from harness.contracts import (
     DEFAULT_BLOCKING_SEVERITIES,
     CheckCommands,
@@ -25,7 +26,12 @@ from harness.contracts import (
 )
 from harness.core.clock import Clock
 from harness.core.errors import EscalationRequired, StageError
-from harness.dag import TicketNode, normalise_ticket_id, topological_order_grouped
+from harness.dag import (
+    TicketNode,
+    normalise_ticket_id,
+    parallel_batches_grouped,
+    topological_order_grouped,
+)
 from harness.folder import ProjectFolder
 from harness.freeze import is_stale, read_frozen
 from harness.journal import (
@@ -245,6 +251,31 @@ def plan_build_order(specs: list[TicketSpec], epics: list[EpicSpec]) -> list[tup
     )
 
 
+def plan_parallel_batches(
+    specs: list[TicketSpec], epics: list[EpicSpec]
+) -> list[tuple[str, list[list[str]]]]:
+    """Per epic (in `plan_build_order`'s epic order), the waves of tickets that
+    can run concurrently (PBH-5). Same errors as `plan_build_order`."""
+    known = {epic.id for epic in epics}
+    for spec in specs:
+        if spec.epic not in known:
+            raise StageError(
+                f"ticket {spec.id} names epic {spec.epic!r}, but no such epic file exists "
+                "under spec/tickets/epics/"
+            )
+    groups = {
+        epic.id: [
+            TicketNode(id=spec.id, depends_on=list(spec.depends_on), blocks=list(spec.blocks))
+            for spec in specs
+            if spec.epic == epic.id
+        ]
+        for epic in epics
+    }
+    return parallel_batches_grouped(
+        groups, {epic.id: list(epic.depends_on_epics) for epic in epics}
+    )
+
+
 # What change detection ignores (T-700): harness/bookkeeping directories and
 # tool caches. Names in `_ROOT_ONLY_EXCLUDES` match only directly under the
 # watched root (a package called `build` deeper in the tree is real code);
@@ -396,9 +427,40 @@ class ImplementStage:
     require_llm_review: bool = True
     # write each epic's e2e acceptance tests first (T-670)
     epics_acceptance_tests: bool = True
+    # concurrent implementation in git worktrees (PBH-2); off or 1 = sequential
+    parallel_implementation_enabled: bool = False
+    max_parallel_sessions: int = 1
+    parallel_link_paths: tuple[str, ...] = ()
+    # parallel mode: the run's budget guard (sessions reserve headroom before
+    # they start) and the worst-case cost reserved per session (PBH-7)
+    budget: BudgetGuard | None = None
+    session_reserve_usd: float = 0.0
+    # directory the agent works in when it is not the project root: one git
+    # worktree per parallel session (PBH-6); journal/spec stay at the root
+    work_root: Path | None = None
     # the guidelines' declared check commands, read from the frozen spec in
     # `run()` (T-700); `None` keeps the Python defaults
     _checks: CheckCommands | None = field(default=None, init=False, repr=False)
+
+    @property
+    def parallel_active(self) -> bool:
+        return self.parallel_implementation_enabled and self.max_parallel_sessions > 1
+
+    def session_view(self, root: Path) -> "ImplementStage":
+        """This stage working inside `root` — a parallel session's worktree
+        (PBH-6): the sandbox, the agent's working directory and the reviewer
+        are rooted there, while journal and spec writes still go to the
+        project folder. Nothing is shared with the sequential path."""
+        rooted = getattr(self.reviewer, "with_root", None)
+        view = replace(
+            self,
+            sandbox=self.sandbox.for_root(root),
+            reviewer=rooted(root) if callable(rooted) else self.reviewer,
+            work_root=root,
+            parallel_implementation_enabled=False,
+        )
+        view._checks = self._checks  # pyright: ignore[reportPrivateUsage]
+        return view
 
     @property
     def inputs(self) -> list[Path]:
@@ -508,7 +570,9 @@ class ImplementStage:
 
     # -- the review dialogue -------------------------------------------------
 
-    def _ticket_unit(self, spec: TicketSpec, human_resolution: str | None) -> DialogueUnit:
+    def _gate_review(self, unit_id: str, ticket_text: str, test_paths: list[str]) -> ReviewCallable:
+        """The objective-checks + reviewer gate of a ticket-like unit."""
+
         def review(
             round_number: int,
             prior: ReviewFindings | None,
@@ -517,9 +581,9 @@ class ImplementStage:
         ) -> GateResult:
             return asyncio.run(
                 run_review_gate(
-                    ticket_id=spec.id,
-                    ticket_text=spec.text,
-                    test_paths=spec.test_paths,
+                    ticket_id=unit_id,
+                    ticket_text=ticket_text,
+                    test_paths=test_paths,
                     changed_paths=changed,
                     sandbox=self.sandbox,
                     adapter=self.reviewer,
@@ -536,6 +600,11 @@ class ImplementStage:
                     checks=self._checks,
                 )
             )
+
+        return review
+
+    def _ticket_unit(self, spec: TicketSpec, human_resolution: str | None) -> DialogueUnit:
+        review = self._gate_review(spec.id, spec.text, spec.test_paths)
 
         first_prompt = self._with_human_resolution(
             self._render_bootstrap(spec.id, spec.text, spec.epic), human_resolution
@@ -631,9 +700,14 @@ class ImplementStage:
                         human_resolution=human_resolution,
                     )
                 )
-            watched = unit.watch_dir or self.folder.root
+            workdir = self.work_root or self.folder.root
+            if self.work_root is not None:
+                # the prompt names project paths (frozen spec, epic file);
+                # point them at this session's checkout of the same files
+                prompt = prompt.replace(str(self.folder.root), str(self.work_root))
+            watched = unit.watch_dir or workdir
             before = snapshot_tree(watched)
-            agent_result = adapter.run(self.folder.root, prompt, self.sandbox)
+            agent_result = adapter.run(workdir, prompt, self.sandbox)
             changed = diff_changed_paths(before, snapshot_tree(watched))
             agent_summary = agent_result.summary
 
@@ -1060,6 +1134,24 @@ class ImplementStage:
                     ),
                 ),
             )
+        if self.parallel_active:
+            record_decision(
+                folder,
+                DecisionRecord(
+                    timestamp=self.clock.now(),
+                    ticket=None,
+                    conflict="implementation.parallel_implementation_enabled is true",
+                    resolution=(
+                        f"independent tickets are implemented concurrently, up to "
+                        f"{self.max_parallel_sessions} sessions, each in its own git worktree; "
+                        "finished units are merged into an integration branch one at a time"
+                    ),
+                    reasoning=(
+                        "explicit project configuration (PBH-4) — recorded because parallel "
+                        "sessions spend budget faster and can cause merge conflicts"
+                    ),
+                ),
+            )
         frozen = read_frozen(folder, self.frozen_version)
         self._checks = frozen.checks
         requirements_text = guard.read_text(folder.requirements_md) or ""
@@ -1101,20 +1193,35 @@ class ImplementStage:
         completed = set(state.completed)
         epics_by_id = {epic.id: epic for epic in epic_specs}
 
-        for epic_id, ticket_ids in grouped_order:
-            epic = epics_by_id[epic_id]
-            if self.epics_acceptance_tests and acceptance_unit_id(epic_id) not in completed:
-                self._record_unit(
-                    acceptance_unit_id(epic_id), self._run_acceptance_unit(adapter, epic)
-                )
-            for ticket_id in ticket_ids:
-                if ticket_id in completed:
-                    continue
-                self._record_unit(ticket_id, self._implement_one_ticket(adapter, specs[ticket_id]))
-            if close_unit_id(epic_id) not in completed:
-                self._record_unit(close_unit_id(epic_id), self._run_epic_gate(adapter, epic))
-
         blocking_questions: list[str] = []
+        if self.parallel_active:
+            from harness.stages.parallel import run_epics_parallel
+
+            blocking_questions = run_epics_parallel(
+                self, adapter, specs, epics_by_id, grouped_order, completed
+            )
+        else:
+            for epic_id, ticket_ids in grouped_order:
+                epic = epics_by_id[epic_id]
+                if self.epics_acceptance_tests and acceptance_unit_id(epic_id) not in completed:
+                    self._record_unit(
+                        acceptance_unit_id(epic_id), self._run_acceptance_unit(adapter, epic)
+                    )
+                for ticket_id in ticket_ids:
+                    if ticket_id in completed:
+                        continue
+                    self._record_unit(
+                        ticket_id, self._implement_one_ticket(adapter, specs[ticket_id])
+                    )
+                if close_unit_id(epic_id) not in completed:
+                    self._record_unit(close_unit_id(epic_id), self._run_epic_gate(adapter, epic))
+        if blocking_questions:
+            # parallel mode: independent work finished, but escalated units
+            # block their dependents — no final pass over an incomplete tree
+            return StageResult(
+                outputs_written=[folder.journal_progress_md, folder.journal_progress_json],
+                blocking_questions=blocking_questions,
+            )
         if FINAL_ACCEPTANCE_MARKER not in completed:
             if self.require_tests_green:
                 # T-520/T-670: the increment's regression net, run once —

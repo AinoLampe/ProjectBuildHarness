@@ -61,6 +61,20 @@ class Sandbox:
     def root(self) -> Path:
         return self._root
 
+    def for_root(self, root: Path) -> "Sandbox":
+        """The same policy (network, image, timeouts) rooted at another
+        directory — e.g. one git worktree per parallel session (PBH-6). The
+        new sandbox confines files to, and bind-mounts, `root` only."""
+        return Sandbox(
+            root=root,
+            network=self._network,
+            container_image=self._container_image,
+            ephemeral=self._ephemeral,
+            mount_path=self._mount_path,
+            default_timeout_s=self._default_timeout_s,
+            agent_network=self._agent_network,
+        )
+
     @property
     def mount_path(self) -> str:
         return self._mount_path

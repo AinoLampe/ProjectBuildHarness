@@ -203,7 +203,7 @@ def test_custom_model_rates_satisfy_the_rate_requirement(tmp_path: Path) -> None
     assert config.budget.model_rates["claude-unreleased-9"].input_per_mtok_usd == 5.0
 
 
-def _with_implementation(tmp_path: Path, body: str) -> Path:
+def _with_impl_block(tmp_path: Path, body: str) -> Path:
     return write(tmp_path, MINIMAL_YAML + "\nimplementation:\n" + body)
 
 
@@ -211,27 +211,27 @@ def test_retry_budget_alone_maps_to_max_review_rounds_plus_one_and_warns(
     tmp_path: Path,
 ) -> None:
     warnings: list[str] = []
-    path = _with_implementation(tmp_path, "  retry_budget: 2\n")
+    path = _with_impl_block(tmp_path, "  retry_budget: 2\n")
     config = load_config(path, on_warning=warnings.append)
     assert config.implementation.max_review_rounds == 3
     assert len(warnings) == 1 and "deprecated" in warnings[0]
 
 
 def test_retry_budget_and_max_review_rounds_together_is_a_config_error(tmp_path: Path) -> None:
-    path = _with_implementation(tmp_path, "  retry_budget: 2\n  max_review_rounds: 4\n")
+    path = _with_impl_block(tmp_path, "  retry_budget: 2\n  max_review_rounds: 4\n")
     with pytest.raises(ConfigError, match="max_review_rounds"):
         load_config(path)
 
 
 def test_max_review_rounds_alone_does_not_warn(tmp_path: Path) -> None:
     warnings: list[str] = []
-    path = _with_implementation(tmp_path, "  max_review_rounds: 5\n")
+    path = _with_impl_block(tmp_path, "  max_review_rounds: 5\n")
     assert load_config(path, on_warning=warnings.append).implementation.max_review_rounds == 5
     assert warnings == []
 
 
 def test_unknown_blocking_severity_is_rejected(tmp_path: Path) -> None:
-    path = _with_implementation(tmp_path, "  blocking_severities: [catastrophic]\n")
+    path = _with_impl_block(tmp_path, "  blocking_severities: [catastrophic]\n")
     with pytest.raises(ConfigError):
         load_config(path)
 
@@ -246,11 +246,74 @@ def test_survey_route_must_be_an_agent_route(tmp_path: Path) -> None:
 
 def test_epic_acceptance_tests_default_on_and_can_be_switched_off(tmp_path: Path) -> None:
     assert load_config(write(tmp_path, MINIMAL_YAML)).implementation.epics.acceptance_tests
-    off = _with_implementation(tmp_path, "  epics:\n    acceptance_tests: false\n")
+    off = _with_impl_block(tmp_path, "  epics:\n    acceptance_tests: false\n")
     assert not load_config(off).implementation.epics.acceptance_tests
 
 
 def test_unknown_epics_key_is_rejected(tmp_path: Path) -> None:
-    path = _with_implementation(tmp_path, "  epics:\n    acceptance_test: false\n")
+    path = _with_impl_block(tmp_path, "  epics:\n    acceptance_test: false\n")
     with pytest.raises(ConfigError):
+        load_config(path)
+
+
+def test_parallel_defaults_keep_sequential_behaviour(tmp_path: Path) -> None:
+    config = load_config(write(tmp_path, MINIMAL_YAML))
+    assert config.implementation.parallel_implementation_enabled is False
+    assert config.implementation.max_parallel_sessions == 2
+    assert config.implementation.parallel_active is False
+
+
+def test_parallel_switch_and_limit_are_loaded(tmp_path: Path) -> None:
+    config = load_config(
+        _with_impl_block(
+            tmp_path, "  parallel_implementation_enabled: true\n  max_parallel_sessions: 4\n"
+        )
+    )
+    assert config.implementation.parallel_active is True
+    assert config.implementation.max_parallel_sessions == 4
+
+
+def test_parallel_with_one_session_is_not_active(tmp_path: Path) -> None:
+    config = load_config(
+        _with_impl_block(
+            tmp_path, "  parallel_implementation_enabled: true\n  max_parallel_sessions: 1\n"
+        )
+    )
+    assert config.implementation.parallel_implementation_enabled is True
+    assert config.implementation.parallel_active is False
+
+
+@pytest.mark.parametrize("value", [0, -1, 17])
+def test_invalid_max_parallel_sessions_names_the_field(tmp_path: Path, value: int) -> None:
+    path = _with_impl_block(tmp_path, f"  max_parallel_sessions: {value}\n")
+    with pytest.raises(ConfigError, match="max_parallel_sessions"):
+        load_config(path)
+
+
+def test_non_boolean_parallel_switch_names_the_field(tmp_path: Path) -> None:
+    path = _with_impl_block(tmp_path, "  parallel_implementation_enabled: maybe\n")
+    with pytest.raises(ConfigError, match="parallel_implementation_enabled"):
+        load_config(path)
+
+
+def test_session_reserve_default_and_validation(tmp_path: Path) -> None:
+    assert load_config(write(tmp_path, MINIMAL_YAML)).budget.session_reserve_usd == 2.0
+    bad = write(tmp_path, MINIMAL_YAML + "\nbudget:\n  session_reserve_usd: 0\n")
+    with pytest.raises(ConfigError, match="session_reserve_usd"):
+        load_config(bad)
+
+
+def test_parallel_link_paths_default_and_override(tmp_path: Path) -> None:
+    default = load_config(write(tmp_path, MINIMAL_YAML))
+    assert default.implementation.parallel_link_paths == [".venv", "node_modules"]
+    custom = load_config(_with_impl_block(tmp_path, "  parallel_link_paths: [vendor, .tox]\n"))
+    assert custom.implementation.parallel_link_paths == ["vendor", ".tox"]
+    none = load_config(_with_impl_block(tmp_path, "  parallel_link_paths: []\n"))
+    assert none.implementation.parallel_link_paths == []
+
+
+@pytest.mark.parametrize("entry", ["/abs/path", "../outside", "a/../../b", ".git", ""])
+def test_unsafe_parallel_link_paths_are_rejected(tmp_path: Path, entry: str) -> None:
+    path = _with_impl_block(tmp_path, f"  parallel_link_paths: ['{entry}']\n")
+    with pytest.raises(ConfigError, match="parallel_link_paths"):
         load_config(path)
