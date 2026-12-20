@@ -5,7 +5,8 @@ orchestrator (T-220) and config (T-030); `status` reads the journal (T-050);
 
 import hashlib
 import json
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal, cast
 
@@ -13,6 +14,7 @@ import typer
 import yaml
 
 from harness.adapters.anthropic_text import AnthropicTextAdapter
+from harness.adapters.claude_cli import preflight_subscription
 from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.adapters.text import DEFAULT_MAX_TOKENS
 from harness.budget import RATE_TABLE, BudgetGuard, ModelRate
@@ -20,6 +22,7 @@ from harness.config import HarnessConfig, ModelRoute, load_config
 from harness.contracts import CheckCommands, InterviewAnswers, InterviewRound, ItemDecision
 from harness.core.clock import Clock, SystemClock
 from harness.core.errors import (
+    AdapterError,
     ConfigError,
     DagCycleError,
     DagReferenceError,
@@ -173,6 +176,28 @@ def _from_route(route: ModelRoute) -> AnthropicTextAdapter:
     return AnthropicTextAdapter.from_api_key(route.model, route.max_tokens or DEFAULT_MAX_TOKENS)
 
 
+def preflight_backend(config: HarnessConfig, environ: Mapping[str, str] | None = None) -> None:
+    """Fail early, before any stage runs, when the subscription backend cannot
+    work: `claude` missing/too old/not logged in, or — for the in-container
+    agent — the OAuth token the container needs is not set on the host (PBH-3).
+    A no-op for the `api` backend."""
+    if not config.subscription_mode:
+        return
+    env = os.environ if environ is None else environ
+    try:
+        preflight_subscription()
+        if config.sandbox.agent_in_container:
+            missing = [name for name in config.agent_env_passthrough if not env.get(name)]
+            if missing:
+                raise AdapterError(
+                    f"agent_in_container needs {', '.join(missing)} in the environment — run "
+                    "`claude setup-token` and export the token it prints"
+                )
+    except AdapterError as exc:
+        typer.echo(f"Preflight failed (runtime.backend: claude_subscription): {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
 def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orchestrator:
     """Build a real, single-provider (v0) orchestrator from config. Tests
     monkeypatch this function to inject fakes instead."""
@@ -258,6 +283,7 @@ def run(
 
     folder = ProjectFolder(project)
     config = load_config(folder.harness_config_yaml, on_warning=lambda m: typer.echo(m, err=True))
+    preflight_backend(config)
     orchestrator = build_orchestrator(folder, config, SystemClock())
     if answers_file is not None:
         orchestrator.ask_user = answers_file_ask_user(answers_file)
@@ -547,6 +573,7 @@ def survey_command(
     deleted."""
     folder = ProjectFolder(project)
     config = load_config(folder.harness_config_yaml)
+    preflight_backend(config)
     orchestrator = build_orchestrator(folder, config, SystemClock())
     orchestrator.rerun_survey()
     typer.echo(folder.read_text(folder.spec_project_state_md) or "")
