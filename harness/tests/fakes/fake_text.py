@@ -44,6 +44,8 @@ class FakeTextAdapter:
         next_item = self._script[self._index]
         self._index += 1
 
+        if isinstance(next_item, AdapterError):
+            raise next_item  # keeps subclasses such as UsageLimitReached intact
         if isinstance(next_item, Exception):
             raise AdapterError(str(next_item)) from next_item
         return next_item

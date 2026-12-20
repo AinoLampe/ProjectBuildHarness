@@ -68,7 +68,13 @@ class BudgetGuard:
     `rate_table` overrides/extends the module-default `RATE_TABLE` — a
     project can configure rates for models not shipped by default, or
     override the placeholder defaults (concept §1: verify pricing at run
-    time)."""
+    time).
+
+    `enforce=False` is the subscription mode (PBH-3): a subscription is not
+    billed per token, so nothing is ever refused, reserved or warned about —
+    the guard only accumulates the tokens' estimated cost (0 for a model
+    without a rate) and the CLI-reported cost as *information* for the run
+    log and `harness status`. Usage/rate limits are handled by the adapters."""
 
     def __init__(
         self,
@@ -76,7 +82,9 @@ class BudgetGuard:
         max_usd_per_run: float,
         warn_at_usd: float,
         rate_table: dict[str, ModelRate] | None = None,
+        enforce: bool = True,
     ) -> None:
+        self._enforce = enforce
         self._max_usd_per_run = max_usd_per_run
         self._warn_at_usd = warn_at_usd
         self._rate_table = rate_table if rate_table is not None else RATE_TABLE
@@ -87,6 +95,11 @@ class BudgetGuard:
         # estimate each) that count against the cap until they are released.
         self._lock = threading.RLock()
         self._reservations: dict[str, float] = {}
+
+    @property
+    def enforcing(self) -> bool:
+        """False in subscription mode: spend is informational only."""
+        return self._enforce
 
     @property
     def total_spent_usd(self) -> float:
@@ -105,6 +118,8 @@ class BudgetGuard:
         everything already reserved plus this estimate would pass the cap, so
         N parallel sessions together can never overshoot `max_usd_per_run`.
         Reserving a key twice replaces its earlier reservation."""
+        if not self._enforce:
+            return
         with self._lock:
             held = sum(v for k, v in self._reservations.items() if k != key)
             projected = self._total_spent_usd + held + estimate_usd
@@ -122,6 +137,8 @@ class BudgetGuard:
             self._reservations.pop(key, None)
 
     def check_headroom(self, model: str, *, est_input_tokens: int, max_output_tokens: int) -> None:
+        if not self._enforce:
+            return
         with self._lock:
             self._check_headroom(
                 model, est_input_tokens=est_input_tokens, max_output_tokens=max_output_tokens
@@ -160,6 +177,20 @@ class BudgetGuard:
             )
 
     def _record_usage(self, model: str, *, input_tokens: int, output_tokens: int) -> UsageResult:
+        if not self._enforce:
+            # informational: price it when a rate is known, else count it as 0
+            cost = (
+                estimate_cost_usd(
+                    model,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    rate_table=self._rate_table,
+                )
+                if model in self._rate_table
+                else 0.0
+            )
+            self._total_spent_usd += cost
+            return UsageResult(cost_usd=cost, total_spent_usd=self._total_spent_usd, warned=False)
         cost = estimate_cost_usd(
             model,
             input_tokens=input_tokens,
@@ -193,6 +224,11 @@ class BudgetGuard:
         pre-emptive-halt-before-the-cap and warn-once semantics as
         `record_usage`, except the cost of *this* call is already realised
         (the agent has already run) — what this halts is the *next* one."""
+        if not self._enforce:
+            self._total_spent_usd += cost_usd
+            return UsageResult(
+                cost_usd=cost_usd, total_spent_usd=self._total_spent_usd, warned=False
+            )
         projected = self._total_spent_usd + cost_usd
         if projected > self._max_usd_per_run:
             raise BudgetExceeded(

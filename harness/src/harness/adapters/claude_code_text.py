@@ -82,6 +82,14 @@ class ClaudeCodeTextAdapter:
         self._sleep = sleep
         self._environ = environ
 
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @property
+    def max_tokens(self) -> int:
+        return self._max_tokens
+
     def generate(
         self,
         prompt: str,

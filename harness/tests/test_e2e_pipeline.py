@@ -97,6 +97,21 @@ implementation:
 """
 
 
+# The same project, run on a Claude subscription (PBH-3): aliases instead of
+# rate-table models, no API provider, and no USD budget enforcement.
+SUBSCRIPTION_CONFIG_YAML = (
+    CONFIG_YAML.replace("models:\n", "runtime:\n  backend: claude_subscription\n\nmodels:\n", 1)
+    .replace("{ provider: anthropic, model: claude-opus-4-8 }", "{ model: opus }")
+    .replace("{ provider: anthropic, model: claude-sonnet-4-6 }", "{ model: sonnet }")
+    .replace(
+        "{ agent: claude-code,  model: claude-sonnet-4-6 }", "{ agent: claude-code, model: sonnet }"
+    )
+    .replace(
+        "{ agent: claude-code,  model: claude-opus-4-8 }", "{ agent: claude-code, model: opus }"
+    )
+)
+
+
 class FakeSandbox(Sandbox):
     """Confinement behaves for real (pure path logic); command execution
     never touches Docker — automated checks always report green."""
@@ -156,6 +171,7 @@ def build_orchestrator(
     budget = BudgetGuard(
         max_usd_per_run=max_usd_per_run or config.budget.max_usd_per_run,
         warn_at_usd=config.budget.warn_at_usd,
+        enforce=not config.subscription_mode,
     )
 
     def default_io(artifact: str) -> GateResponse:
