@@ -22,6 +22,10 @@ class TokenUsage:
 class GenerationResult:
     text: str
     usage: TokenUsage
+    # The cost the provider itself reported, when it does (the `claude` CLI's
+    # `total_cost_usd`); `None` for providers that only report tokens. Used for
+    # informational accounting in subscription mode (PBH-3).
+    cost_usd: float | None = None
 
 
 class TextStageAdapter(Protocol):
