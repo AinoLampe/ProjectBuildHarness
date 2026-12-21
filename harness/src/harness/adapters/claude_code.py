@@ -20,11 +20,19 @@ binary (the `harness/devcontainer` image, concept §20 image item).
 
 import json
 import subprocess
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
 
+from harness.adapters.claude_cli import (
+    RATE_LIMIT_RETRIES,
+    UsageLimitReached,
+    detect_usage_limit,
+    rate_limit_delay_s,
+    scrubbed_env,
+)
 from harness.adapters.coding import AgentResult
 from harness.adapters.text import TokenUsage
 from harness.contracts import Finding, ReviewFindings, parse_structured
@@ -106,16 +114,25 @@ def _unparseable_review(usage: TokenUsage, cost_usd: float) -> ReviewResult:
     )
 
 
-def _make_default_process_runner(timeout_s: float) -> ProcessRunner:
+def _make_default_process_runner(timeout_s: float, *, subscription: bool = False) -> ProcessRunner:
+    """`subscription`: run with the API credentials removed from the
+    environment, so `claude` uses the subscription login (PBH-3)."""
+
     def runner(command: list[str], cwd: Path) -> "subprocess.CompletedProcess[str]":
         return subprocess.run(  # noqa: S603 -- command is built, not user-shell input
-            command, cwd=cwd, capture_output=True, text=True, check=False, timeout=timeout_s
+            command,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout_s,
+            env=scrubbed_env() if subscription else None,
         )
 
     return runner
 
 
-def _as_int(value: object, default: int = 0) -> int:
+def as_int(value: object, default: int = 0) -> int:
     if isinstance(value, bool):
         return int(value)
     if isinstance(value, int | float | str):
@@ -123,22 +140,22 @@ def _as_int(value: object, default: int = 0) -> int:
     return default
 
 
-def _as_float(value: object, default: float = 0.0) -> float:
+def as_float(value: object, default: float = 0.0) -> float:
     if isinstance(value, int | float | str):
         return float(value)
     return default
 
 
-def _usage_from_envelope(envelope: dict[str, object]) -> TokenUsage:
+def usage_from_envelope(envelope: dict[str, object]) -> TokenUsage:
     usage_obj = envelope.get("usage")
     usage_dict = cast("dict[str, object]", usage_obj) if isinstance(usage_obj, dict) else {}
     return TokenUsage(
-        input_tokens=_as_int(usage_dict.get("input_tokens")),
-        output_tokens=_as_int(usage_dict.get("output_tokens")),
+        input_tokens=as_int(usage_dict.get("input_tokens")),
+        output_tokens=as_int(usage_dict.get("output_tokens")),
     )
 
 
-def _envelope_is_error(envelope: dict[str, object]) -> bool:
+def envelope_is_error(envelope: dict[str, object]) -> bool:
     if "is_error" in envelope:
         return bool(envelope["is_error"])
     return envelope.get("subtype") != "success"
@@ -162,12 +179,19 @@ class ClaudeCodeAdapter:
     sandbox: Sandbox | None = None
     agent_in_container: bool = False
     agent_env_passthrough: list[str] = field(default_factory=lambda: ["ANTHROPIC_API_KEY"])
+    # Subscription mode (PBH-3): the default runner scrubs API credentials from
+    # the environment, and a usage/rate limit in the output raises
+    # `UsageLimitReached` (short rate limits are retried with backoff first).
+    subscription: bool = False
+    sleep: Callable[[float], None] = time.sleep
 
     def __post_init__(self) -> None:
         if self.agent_in_container and self.sandbox is None:
             raise AdapterError("agent_in_container needs the sandbox whose container runs claude")
         if self.process_runner is None:
-            self.process_runner = _make_default_process_runner(self.command_timeout_s)
+            self.process_runner = _make_default_process_runner(
+                self.command_timeout_s, subscription=self.subscription
+            )
 
     def with_root(self, root: Path) -> "ClaudeCodeAdapter":
         """A copy of this adapter working in `root` (PBH-6): `review()` /
@@ -200,10 +224,10 @@ class ClaudeCodeAdapter:
         envelope = self._parse_json_or_raise(completed.stdout)
 
         return AgentResult(
-            success=not _envelope_is_error(envelope),
+            success=not envelope_is_error(envelope),
             summary=str(envelope.get("result", completed.stdout)),
-            usage=_usage_from_envelope(envelope),
-            cost_usd=_as_float(envelope.get("total_cost_usd")),
+            usage=usage_from_envelope(envelope),
+            cost_usd=as_float(envelope.get("total_cost_usd")),
         )
 
     def inspect(self, prompt: str) -> AgentResult:
@@ -225,10 +249,10 @@ class ClaudeCodeAdapter:
         completed = self._invoke(command, self.project_root)
         envelope = self._parse_json_or_raise(completed.stdout)
         return AgentResult(
-            success=not _envelope_is_error(envelope),
+            success=not envelope_is_error(envelope),
             summary=str(envelope.get("result", completed.stdout)),
-            usage=_usage_from_envelope(envelope),
-            cost_usd=_as_float(envelope.get("total_cost_usd")),
+            usage=usage_from_envelope(envelope),
+            cost_usd=as_float(envelope.get("total_cost_usd")),
         )
 
     def review(
@@ -273,14 +297,35 @@ class ClaudeCodeAdapter:
             box = sandbox or self.sandbox
             assert box is not None  # guaranteed by __post_init__
             command = self._container_command(command, cwd, box)
-        try:
-            return self.process_runner(command, cwd)
-        except subprocess.TimeoutExpired as exc:
-            raise AdapterError(
-                f"claude -p timed out after {self.command_timeout_s}s running {command}"
-            ) from exc
-        except OSError as exc:
-            raise AdapterError(f"failed to invoke claude -p: {exc}") from exc
+        for attempt in range(RATE_LIMIT_RETRIES + 1):
+            try:
+                completed = self.process_runner(command, cwd)
+            except subprocess.TimeoutExpired as exc:
+                raise AdapterError(
+                    f"claude -p timed out after {self.command_timeout_s}s running {command}"
+                ) from exc
+            except OSError as exc:
+                raise AdapterError(f"failed to invoke claude -p: {exc}") from exc
+            limit = self._usage_limit(completed) if self.subscription else None
+            if limit is None:
+                return completed
+            if limit.kind == "usage" or attempt == RATE_LIMIT_RETRIES:
+                raise limit
+            self.sleep(rate_limit_delay_s(attempt))
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    def _usage_limit(
+        self, completed: "subprocess.CompletedProcess[str]"
+    ) -> UsageLimitReached | None:
+        """A subscription limit in a *failed* invocation's output (PBH-15)."""
+        envelope = self._parse_json(completed.stdout)
+        if envelope is not None:
+            if not envelope_is_error(envelope) and completed.returncode == 0:
+                return None
+            return detect_usage_limit(str(envelope.get("result", "")), completed.stderr)
+        if completed.returncode == 0:
+            return None
+        return detect_usage_limit(completed.stdout, completed.stderr)
 
     @staticmethod
     def _parse_json(text: str) -> dict[str, object] | None:

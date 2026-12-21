@@ -5,7 +5,8 @@ orchestrator (T-220) and config (T-030); `status` reads the journal (T-050);
 
 import hashlib
 import json
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal, cast
 
@@ -13,13 +14,16 @@ import typer
 import yaml
 
 from harness.adapters.anthropic_text import AnthropicTextAdapter
+from harness.adapters.claude_cli import UsageLimitReached, preflight_subscription
 from harness.adapters.claude_code import ClaudeCodeAdapter
-from harness.adapters.text import DEFAULT_MAX_TOKENS
+from harness.adapters.claude_code_text import ClaudeCodeTextAdapter
+from harness.adapters.text import DEFAULT_MAX_TOKENS, TextStageAdapter
 from harness.budget import RATE_TABLE, BudgetGuard, ModelRate
 from harness.config import HarnessConfig, ModelRoute, load_config
 from harness.contracts import CheckCommands, InterviewAnswers, InterviewRound, ItemDecision
 from harness.core.clock import Clock, SystemClock
 from harness.core.errors import (
+    AdapterError,
     ConfigError,
     DagCycleError,
     DagReferenceError,
@@ -173,14 +177,44 @@ def _from_route(route: ModelRoute) -> AnthropicTextAdapter:
     return AnthropicTextAdapter.from_api_key(route.model, route.max_tokens or DEFAULT_MAX_TOKENS)
 
 
+def _text_adapter(config: HarnessConfig, route: ModelRoute) -> TextStageAdapter:
+    """The text adapter for one stage route under the configured backend: the
+    Anthropic API (`api`) or the `claude` CLI on the subscription (PBH-3)."""
+    if config.subscription_mode:
+        return ClaudeCodeTextAdapter(route.model, route.max_tokens or DEFAULT_MAX_TOKENS)
+    return _from_route(route)
+
+
+def preflight_backend(config: HarnessConfig, environ: Mapping[str, str] | None = None) -> None:
+    """Fail early, before any stage runs, when the subscription backend cannot
+    work: `claude` missing/too old/not logged in, or — for the in-container
+    agent — the OAuth token the container needs is not set on the host (PBH-3).
+    A no-op for the `api` backend."""
+    if not config.subscription_mode:
+        return
+    env = os.environ if environ is None else environ
+    try:
+        preflight_subscription()
+        if config.sandbox.agent_in_container:
+            missing = [name for name in config.agent_env_passthrough if not env.get(name)]
+            if missing:
+                raise AdapterError(
+                    f"agent_in_container needs {', '.join(missing)} in the environment — run "
+                    "`claude setup-token` and export the token it prints"
+                )
+    except AdapterError as exc:
+        typer.echo(f"Preflight failed (runtime.backend: claude_subscription): {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
 def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orchestrator:
     """Build a real, single-provider (v0) orchestrator from config. Tests
     monkeypatch this function to inject fakes instead."""
-    concept_adapter = _from_route(config.models.concept)
-    guidelines_adapter = _from_route(config.models.guidelines)
-    tickets_adapter = _from_route(config.models.tickets)
+    concept_adapter = _text_adapter(config, config.models.concept)
+    guidelines_adapter = _text_adapter(config, config.models.guidelines)
+    tickets_adapter = _text_adapter(config, config.models.tickets)
     requirements_route = config.models.requirements
-    requirements_adapter = _from_route(requirements_route) if requirements_route else None
+    requirements_adapter = _text_adapter(config, requirements_route) if requirements_route else None
     sandbox = Sandbox(
         root=folder.root,
         network=config.sandbox.network,
@@ -196,12 +230,14 @@ def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Cloc
         command_timeout_s=config.implementation.agent_timeout_s,
         sandbox=sandbox,
         agent_in_container=config.sandbox.agent_in_container,
-        agent_env_passthrough=list(config.sandbox.agent_env_passthrough),
+        agent_env_passthrough=config.agent_env_passthrough,
+        subscription=config.subscription_mode,
     )
     budget_guard = BudgetGuard(
         max_usd_per_run=config.budget.max_usd_per_run,
         warn_at_usd=config.budget.warn_at_usd,
         rate_table=_merged_rate_table(config),
+        enforce=not config.subscription_mode,
     )
     survey_route = config.models.survey
     inspector_adapter = (
@@ -212,7 +248,8 @@ def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Cloc
             command_timeout_s=config.implementation.agent_timeout_s,
             sandbox=sandbox,
             agent_in_container=config.sandbox.agent_in_container,
-            agent_env_passthrough=list(config.sandbox.agent_env_passthrough),
+            agent_env_passthrough=config.agent_env_passthrough,
+            subscription=config.subscription_mode,
         )
         if survey_route is not None
         else coding_adapter
@@ -258,6 +295,7 @@ def run(
 
     folder = ProjectFolder(project)
     config = load_config(folder.harness_config_yaml, on_warning=lambda m: typer.echo(m, err=True))
+    preflight_backend(config)
     orchestrator = build_orchestrator(folder, config, SystemClock())
     if answers_file is not None:
         orchestrator.ask_user = answers_file_ask_user(answers_file)
@@ -266,6 +304,16 @@ def run(
     result = orchestrator.run()
 
     typer.echo(f"Completed stages: {', '.join(result.completed_stages)}")
+
+    if result.halted and result.halt_reason == "usage_limit":
+        typer.echo("Paused — the Claude subscription limit was reached:")
+        for warning in result.warnings:
+            typer.echo(f"  - {warning}")
+        typer.echo(
+            "Nothing is lost: finished stages and tickets are kept. Run `harness run "
+            f"--project {project}` again once the limit has reset to resume."
+        )
+        raise typer.Exit(code=6)
 
     if result.halted and result.halt_reason == "escalation":
         typer.echo("Escalated — this run needs human input before it can continue:")
@@ -336,6 +384,7 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
         else []
     )
     typer.echo(f"Archived increments: {', '.join(archived) or '(none)'}")
+    typer.echo(_backend_summary(config))
     typer.echo(_sandbox_summary(config))
     typer.echo(_parallel_summary(config))
     typer.echo(f"Project survey: {read_survey_mode(folder) or '(not run yet)'}")
@@ -362,7 +411,13 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
         total_spend = spend_total(run_log)
         cap = config.budget.max_usd_per_run
         over_warn = " (over warn threshold)" if total_spend >= config.budget.warn_at_usd else ""
-        typer.echo(f"Spend: ${total_spend:.4f} / ${cap:.4f} cap{over_warn}")
+        if config.subscription_mode:
+            typer.echo(
+                f"Usage: ${total_spend:.4f} reported (informational — subscription, "
+                "no USD cap enforced)"
+            )
+        else:
+            typer.echo(f"Spend: ${total_spend:.4f} / ${cap:.4f} cap{over_warn}")
         for stage, cost in spend_by_stage(run_log).items():
             typer.echo(f"  - {stage}: ${cost:.4f}")
     typer.echo()
@@ -383,6 +438,16 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     typer.echo(f"Decisions: {len(decisions)} entries")
     for decision in decisions:
         typer.echo(f"  - {decision.ticket or 'unscoped'}: {decision.resolution}")
+
+
+def _backend_summary(config: HarnessConfig) -> str:
+    """One status line: how the models are reached and billed (PBH-3)."""
+    if config.subscription_mode:
+        return (
+            "Backend: claude_subscription (every stage via the claude CLI on the Claude "
+            "subscription; USD budget not enforced)"
+        )
+    return "Backend: api (text stages via the Anthropic API; USD budget enforced)"
 
 
 def _parallel_summary(config: HarnessConfig) -> str:
@@ -547,8 +612,13 @@ def survey_command(
     deleted."""
     folder = ProjectFolder(project)
     config = load_config(folder.harness_config_yaml)
+    preflight_backend(config)
     orchestrator = build_orchestrator(folder, config, SystemClock())
-    orchestrator.rerun_survey()
+    try:
+        orchestrator.rerun_survey()
+    except UsageLimitReached as limit:
+        typer.echo(f"Paused — the Claude subscription limit was reached: {limit}", err=True)
+        raise typer.Exit(code=6) from limit
     typer.echo(folder.read_text(folder.spec_project_state_md) or "")
 
 

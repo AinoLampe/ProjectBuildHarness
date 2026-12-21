@@ -1,0 +1,220 @@
+"""`TextStageAdapter` on top of the Claude Code CLI (PBH-3): the text stages
+(requirements, concept, guidelines, tickets) run through `claude -p` on the
+user's Claude subscription — no API key.
+
+To keep the concept §13 contract ("only the prompt + the declared input files
+reach the model, no ambient context"), every call runs with all tools
+disabled, no session persistence, no settings/MCP/skills, in a fresh empty
+temporary directory (so no project CLAUDE.md is discovered), and with the API
+credentials scrubbed from the environment. The prompt travels via stdin.
+
+`max_tokens` is passed to the CLI as `CLAUDE_CODE_MAX_OUTPUT_TOKENS`; a
+response the CLI reports as cut off at that ceiling is never returned as
+complete.
+"""
+
+import json
+import re
+import subprocess
+import tempfile
+import time
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import cast
+
+from harness.adapters.claude_cli import (
+    RATE_LIMIT_RETRIES,
+    UsageLimitReached,
+    detect_usage_limit,
+    rate_limit_delay_s,
+    scrubbed_env,
+)
+from harness.adapters.claude_code import as_float, envelope_is_error, usage_from_envelope
+from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult
+from harness.core.errors import AdapterError
+
+# (command, cwd, stdin text, environment) -> completed process
+TextProcessRunner = Callable[
+    [list[str], Path, str, Mapping[str, str]], "subprocess.CompletedProcess[str]"
+]
+
+_MAX_ATTEMPTS = 3
+_BACKOFF_BASE_S = 1.0
+_TRANSIENT_RE = re.compile(
+    r"API Error: 5\d\d|connection error|ECONNRESET|ETIMEDOUT|socket hang up", re.IGNORECASE
+)
+_TRUNCATION_MARKERS = ("max_tokens", "max_output")
+
+
+def _default_runner(timeout_s: float) -> TextProcessRunner:
+    def runner(
+        command: list[str], cwd: Path, stdin: str, env: Mapping[str, str]
+    ) -> "subprocess.CompletedProcess[str]":
+        return subprocess.run(  # noqa: S603 -- argv is built, never a shell string
+            command,
+            cwd=cwd,
+            input=stdin,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout_s,
+            env=dict(env),
+        )
+
+    return runner
+
+
+class _Transient(Exception):
+    """Internal: a retriable failure of one attempt."""
+
+
+class ClaudeCodeTextAdapter:
+    def __init__(
+        self,
+        model: str,
+        max_tokens: int = DEFAULT_MAX_TOKENS,
+        *,
+        timeout_s: float = 600.0,
+        process_runner: TextProcessRunner | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        environ: Mapping[str, str] | None = None,
+    ) -> None:
+        self._model = model
+        self._max_tokens = max_tokens
+        self._timeout_s = timeout_s
+        self._runner = process_runner if process_runner is not None else _default_runner(timeout_s)
+        self._sleep = sleep
+        self._environ = environ
+
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @property
+    def max_tokens(self) -> int:
+        return self._max_tokens
+
+    def generate(
+        self,
+        prompt: str,
+        files: dict[str, str],
+        *,
+        template_name: str = "",
+        template_version: str = "",
+    ) -> GenerationResult:
+        message = self._compose_message(prompt, files)
+        envelope = self._call_with_retry(message)
+
+        if self._is_truncated(envelope) or self._hit_output_ceiling(envelope):
+            raise AdapterError(
+                f"response truncated at max_tokens={self._max_tokens} output tokens "
+                "(stop_reason='max_tokens'); the harness never treats truncated text as "
+                "complete — raise models.<stage>.max_tokens or shorten the expected output"
+            )
+        result = envelope.get("result")
+        return GenerationResult(
+            text=result if isinstance(result, str) else "",
+            usage=usage_from_envelope(envelope),
+            cost_usd=as_float(envelope.get("total_cost_usd")),
+        )
+
+    def _command(self) -> list[str]:
+        return [
+            "claude",
+            "-p",
+            "--output-format",
+            "json",
+            "--model",
+            self._model,
+            "--tools",
+            "",
+            "--no-session-persistence",
+            "--disable-slash-commands",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+        ]
+
+    def _env(self) -> dict[str, str]:
+        env = scrubbed_env(self._environ)
+        env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(self._max_tokens)
+        # no user/project CLAUDE.md memory: only the prompt + declared files
+        env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
+        return env
+
+    def _call_with_retry(self, message: str) -> dict[str, object]:
+        rate_limit_retries = 0
+        transient_attempts = 0
+        while True:
+            try:
+                return self._attempt(message)
+            except UsageLimitReached as limit:
+                if limit.kind == "usage" or rate_limit_retries >= RATE_LIMIT_RETRIES:
+                    raise
+                self._sleep(rate_limit_delay_s(rate_limit_retries))
+                rate_limit_retries += 1
+            except _Transient as exc:
+                transient_attempts += 1
+                if transient_attempts >= _MAX_ATTEMPTS:
+                    raise AdapterError(
+                        f"claude -p failed after {_MAX_ATTEMPTS} attempts (transient): {exc}"
+                    ) from exc
+                self._sleep(_BACKOFF_BASE_S * (2 ** (transient_attempts - 1)))
+
+    def _attempt(self, message: str) -> dict[str, object]:
+        with tempfile.TemporaryDirectory(prefix="harness-text-") as empty_cwd:
+            try:
+                completed = self._runner(self._command(), Path(empty_cwd), message, self._env())
+            except subprocess.TimeoutExpired as exc:
+                raise _Transient(f"timed out after {self._timeout_s}s") from exc
+            except OSError as exc:
+                raise AdapterError(f"failed to invoke claude -p: {exc}") from exc
+
+        envelope = self._parse(completed.stdout)
+        if envelope is None:
+            limit = detect_usage_limit(completed.stdout, completed.stderr)
+            if limit is not None and completed.returncode != 0:
+                raise limit
+            if completed.returncode != 0:
+                raise _Transient(
+                    f"exit {completed.returncode}: {(completed.stderr or completed.stdout)[:300]!r}"
+                )
+            raise _Transient(f"non-JSON output: {completed.stdout[:300]!r}")
+        if envelope_is_error(envelope) or completed.returncode != 0:
+            if self._is_truncated(envelope):
+                return envelope  # reported as truncation by generate()
+            reason = str(envelope.get("result") or completed.stderr or completed.stdout)
+            limit = detect_usage_limit(reason, completed.stderr)
+            if limit is not None:
+                raise limit
+            if _TRANSIENT_RE.search(reason):
+                raise _Transient(reason[:300])
+            raise AdapterError(f"claude -p reported an error: {reason[:500]}")
+        return envelope
+
+    @staticmethod
+    def _parse(text: str) -> dict[str, object] | None:
+        try:
+            parsed: object = json.loads(text)
+        except json.JSONDecodeError:
+            return None
+        return cast("dict[str, object]", parsed) if isinstance(parsed, dict) else None
+
+    @staticmethod
+    def _is_truncated(envelope: dict[str, object]) -> bool:
+        markers = (str(envelope.get("stop_reason") or ""), str(envelope.get("subtype") or ""))
+        return any(marker in value for value in markers for marker in _TRUNCATION_MARKERS)
+
+    def _hit_output_ceiling(self, envelope: dict[str, object]) -> bool:
+        """Fail closed: an envelope that does not state why generation stopped
+        and whose output reached the ceiling may have been cut off."""
+        if envelope.get("stop_reason"):
+            return False
+        return usage_from_envelope(envelope).output_tokens >= self._max_tokens
+
+    @staticmethod
+    def _compose_message(prompt: str, files: dict[str, str]) -> str:
+        if not files:
+            return prompt
+        file_blocks = "\n\n".join(f"--- {name} ---\n{text}" for name, text in files.items())
+        return f"{file_blocks}\n\n{prompt}"

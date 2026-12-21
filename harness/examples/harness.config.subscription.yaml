@@ -1,0 +1,44 @@
+# Example harness.config.yaml for running the whole harness on a Claude
+# subscription (no ANTHROPIC_API_KEY). See docs/subscription-mode.md.
+
+project:
+  name: my-project
+  root: .
+  requirements: requirements.md
+
+runtime:
+  backend: claude_subscription   # default is `api`
+
+# Per-stage model routing works as in api mode. In subscription mode the text
+# stages need no `provider` (or use `claude-code`), model aliases (opus,
+# sonnet, haiku) and full model IDs are both accepted, and no USD rate is
+# required.
+models:
+  requirements: { model: sonnet }
+  concept:      { model: opus }
+  guidelines:   { model: sonnet }
+  tickets:      { model: opus }
+  implement:    { agent: claude-code, model: sonnet }
+  review:       { agent: claude-code, model: opus }
+  survey:       { agent: claude-code, model: haiku }
+
+gates:
+  concept: interactive
+  guidelines: interactive
+  tickets: interactive
+
+# Only needed with `agent_in_container: true`. The container then receives
+# CLAUDE_CODE_OAUTH_TOKEN (by name) instead of ANTHROPIC_API_KEY.
+sandbox:
+  agent_in_container: false
+
+# Not enforced in subscription mode: spend is reported for information only.
+budget:
+  max_usd_per_run: 25
+  warn_at_usd: 15
+
+# Parallel implementation (PBH-2) works as usual, but every session draws on the
+# same subscription limits — keep the session count low.
+implementation:
+  parallel_implementation_enabled: false
+  max_parallel_sessions: 2

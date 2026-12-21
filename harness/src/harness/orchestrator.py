@@ -14,6 +14,7 @@ from typing import cast
 
 import yaml
 
+from harness.adapters.claude_cli import UsageLimitReached
 from harness.adapters.coding import AgentResult, CodingAgentAdapter, InspectorAdapter
 from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, TextStageAdapter
 from harness.budget import BudgetGuard, estimate_tokens_from_text
@@ -34,6 +35,7 @@ from harness.journal import (
     latest_gate_outcome,
     next_increment_id,
     open_escalations,
+    read_decisions,
     read_increment,
     record_decision,
     record_gate_outcome,
@@ -47,6 +49,8 @@ from harness.stages.requirements import RequirementsStage
 from harness.stages.review import ReviewerAdapter, ReviewerVerdictLike
 from harness.stages.survey import SurveyStage, read_survey_mode
 from harness.stages.tickets import TicketsStage
+
+_BACKEND_DECISION_PREFIX = "runtime.backend: "
 
 
 def _no_op_warning(message: str) -> None:
@@ -99,6 +103,8 @@ class _RecordingTextAdapter:
     # headroom check prices (T-370, T-710)
     max_output_tokens: int = DEFAULT_MAX_TOKENS
     on_warning: Callable[[str], None] = field(default=_no_op_warning)
+    # what the run log names as the provider/agent behind the calls
+    provider: str = "anthropic"
 
     def generate(
         self,
@@ -122,17 +128,21 @@ class _RecordingTextAdapter:
             prompt, files, template_name=template_name, template_version=template_version
         )
         elapsed = time.perf_counter() - start
-        usage_result = self.guard.record_usage(
-            self.model,
-            input_tokens=result.usage.input_tokens,
-            output_tokens=result.usage.output_tokens,
-        )
+        if not self.guard.enforcing and result.cost_usd is not None:
+            # subscription mode: the CLI's own reported cost, as information
+            usage_result = self.guard.record_direct_cost(self.stage, result.cost_usd)
+        else:
+            usage_result = self.guard.record_usage(
+                self.model,
+                input_tokens=result.usage.input_tokens,
+                output_tokens=result.usage.output_tokens,
+            )
         append_run_log(
             self.folder,
             RunLogEntry(
                 timestamp=self.clock.now(),
                 stage=self.stage,
-                provider_or_agent="anthropic",
+                provider_or_agent=self.provider,
                 model=self.model,
                 prompt_template=template_name,
                 prompt_version=template_version,
@@ -153,7 +163,7 @@ class _RecordingTextAdapter:
                 RunLogEntry(
                     timestamp=self.clock.now(),
                     stage=self.stage,
-                    provider_or_agent="anthropic",
+                    provider_or_agent=self.provider,
                     model=self.model,
                     prompt_template="-",
                     prompt_version="-",
@@ -327,8 +337,66 @@ class Orchestrator:
     requirements_adapter: TextStageAdapter | None = None
 
     def run(self) -> OrchestratorResult:
+        """Run the pipeline. In subscription mode a hit usage/rate limit is not
+        a failure: the run pauses cleanly (completed work is already on disk)
+        and the next `harness run` resumes where it stopped (PBH-15)."""
         completed: list[str] = []
+        self._record_backend()
+        try:
+            return self._run_stages(completed)
+        except UsageLimitReached as limit:
+            return self._pause_for_usage_limit(limit, completed)
 
+    def _record_backend(self) -> None:
+        """Journal the chosen backend whenever it differs from the last
+        recorded one (the implicit default is `api`), PBH-3."""
+        current = self.config.runtime.backend
+        previous = "api"
+        for decision in read_decisions(self.folder):
+            if decision.resolution.startswith(_BACKEND_DECISION_PREFIX):
+                previous = decision.resolution.removeprefix(_BACKEND_DECISION_PREFIX).split()[0]
+        if current == previous:
+            return
+        record_decision(
+            self.folder,
+            DecisionRecord(
+                timestamp=self.clock.now(),
+                ticket=None,
+                conflict="the runtime backend differs from the previous run",
+                resolution=f"{_BACKEND_DECISION_PREFIX}{current} (was {previous})",
+                reasoning=(
+                    "subscription mode runs every stage through the `claude` CLI on the user's "
+                    "Claude login, with informational (not enforced) USD accounting; api mode "
+                    "calls the Anthropic API for text stages and enforces the USD budget"
+                ),
+            ),
+        )
+
+    def _pause_for_usage_limit(
+        self, limit: UsageLimitReached, completed: list[str]
+    ) -> OrchestratorResult:
+        when = f"resets {limit.resets_at}" if limit.resets_at else "reset time unknown"
+        record_decision(
+            self.folder,
+            DecisionRecord(
+                timestamp=self.clock.now(),
+                ticket=None,
+                conflict=f"Claude subscription {limit.kind} limit reached",
+                resolution=f"run paused ({when}); re-run `harness run` to resume",
+                reasoning=(
+                    "a subscription limit is not a failure: finished stages and units are "
+                    "kept on disk and the idempotent run continues from there"
+                ),
+            ),
+        )
+        return OrchestratorResult(
+            completed_stages=completed,
+            halted=True,
+            halt_reason="usage_limit",
+            warnings=[str(limit)],
+        )
+
+    def _run_stages(self, completed: list[str]) -> OrchestratorResult:
         try:
             self._ensure_increment()
         except EscalationRequired as exc:
@@ -626,6 +694,7 @@ class Orchestrator:
             self.clock,
             max_output_tokens=route.max_tokens or DEFAULT_MAX_TOKENS,
             on_warning=self.on_warning,
+            provider="claude-code" if self.config.subscription_mode else "anthropic",
         )
 
     def _record_stage_artifacts(self, stage: str, outputs: list[Path]) -> None:
