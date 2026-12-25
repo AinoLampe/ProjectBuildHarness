@@ -14,7 +14,7 @@ Requires the `git` binary. Sequential mode never touches this module.
 import os
 import re
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,11 +32,42 @@ _EXCLUDED = (
     ".ruff_cache/",
     ".mypy_cache/",
 )
+# what the harness writes itself; not the user's unfinished work (PBH-59)
+_HARNESS_DIRS = re.compile(r"(spec|journal|tests/e2e/E\d{2})/")
+_HARNESS_FILES = ("harness.config.yaml", "requirements.md", "instructions.md", "tickets.zip")
+_SECRET_NAMES = frozenset(
+    {
+        ".netrc",
+        ".pypirc",
+        "credentials.json",
+        "secrets.json",
+        "secrets.yaml",
+        "secrets.yml",
+        "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+    }
+)
+_SECRET_SUFFIXES = (".env", ".pem", ".key", ".p12", ".pfx", ".keystore")
+_EXAMPLE_SUFFIXES = (".example", ".sample", ".template", ".dist")
 _GIT_IDENTITY = ("-c", "user.name=harness", "-c", "user.email=harness@localhost")
 
 
 class WorkspaceError(HarnessError):
     """A git operation of the workspace manager failed."""
+
+
+class ProjectNotReady(WorkspaceError):
+    """The project is in a state parallel mode must not change."""
+
+
+def is_secret(path: str) -> bool:
+    """A typical secret file; the harness never commits one."""
+    name = path.rsplit("/", 1)[-1].lower()
+    if name.endswith(_EXAMPLE_SUFFIXES):
+        return False
+    return name in _SECRET_NAMES or name.startswith(".env.") or name.endswith(_SECRET_SUFFIXES)
 
 
 def unit_slug(unit_id: str) -> str:
@@ -63,10 +94,18 @@ class Workspace:
         *,
         worktrees_dir: Path | None = None,
         link_paths: Sequence[str] = (),
+        notify: Callable[[str], None] | None = None,
+        input_files: Sequence[Path] = (),
     ) -> None:
         self.root = root.resolve()
         # untracked paths (dependency environments) symlinked into each worktree
         self.link_paths = tuple(link_paths)
+        # things the user has to know about; `notify` gets each when it happens
+        self.notices: list[str] = []
+        self._notify = notify
+        self._named_secrets: set[str] = set()
+        # further files the user hands to the harness, e.g. a concept draft
+        self._input_files = tuple(path.resolve() for path in input_files)
         # outside the project root, so snapshots and the root's own git
         # status never see the worktrees
         self.worktrees_dir = (
@@ -120,12 +159,15 @@ class Workspace:
 
     def ensure_repo(self) -> str:
         """Make the project root a git repo on the integration branch with a
-        baseline commit of everything but `journal/`; return the integration
-        HEAD. Idempotent. An existing repository is kept: the integration
-        branch is created from its HEAD and checked out."""
-        if not self.is_repo():
+        baseline commit of everything but `journal/` and secret files; return
+        the integration HEAD. Idempotent. An existing repository is kept: the
+        integration branch is created from its HEAD and checked out. Raises
+        `ProjectNotReady`, before committing, if it has uncommitted work."""
+        existed = self.is_repo()
+        if not existed:
             self.git("init", "-q")
-        exclude = self.root / ".git" / "info" / "exclude"
+        # not always `.git/info/exclude`: in a git worktree `.git` is a file
+        exclude = self.root / self.git("rev-parse", "--git-path", "info/exclude")
         exclude.parent.mkdir(parents=True, exist_ok=True)
         present = exclude.read_text(encoding="utf-8").splitlines() if exclude.exists() else []
         # no trailing slash for linked paths: a directory pattern does not match a symlink
@@ -134,15 +176,86 @@ class Workspace:
         if missing:
             with exclude.open("a", encoding="utf-8") as handle:
                 handle.write("".join(f"{line}\n" for line in missing))
+        previous = self.current_branch()
         has_commits = self._git_ok("rev-parse", "--verify", "-q", "HEAD")
-        if self.current_branch() != INTEGRATION_BRANCH:
-            if self._git_ok("rev-parse", "--verify", "-q", INTEGRATION_BRANCH):
-                self.git("checkout", "-q", INTEGRATION_BRANCH)
-            elif has_commits:
-                self.git("checkout", "-q", "-b", INTEGRATION_BRANCH)
+        switching = previous != INTEGRATION_BRANCH
+        if switching and existed:
+            self._refuse_uncommitted_work()
+        self._note_secrets()
+        if switching:
+            previous = previous or (self.head() if has_commits else "")  # a detached HEAD
+            try:
+                if self._git_ok("rev-parse", "--verify", "-q", INTEGRATION_BRANCH):
+                    self.git("checkout", "-q", INTEGRATION_BRANCH)
+                elif has_commits:
+                    self.git("checkout", "-q", "-b", INTEGRATION_BRANCH)
+                else:
+                    self.git("checkout", "-q", "--orphan", INTEGRATION_BRANCH)
+            except WorkspaceError as exc:
+                raise ProjectNotReady(
+                    f"cannot switch to the branch {INTEGRATION_BRANCH}; it may be checked out "
+                    f"in another git worktree: {exc}"
+                ) from exc
+            if has_commits:
+                self._tell(
+                    f"the project is now on the branch {INTEGRATION_BRANCH}, where the "
+                    f"harness commits its work. Back to yours: `git checkout {previous}`; "
+                    f"to take over the result there: `git merge {INTEGRATION_BRANCH}`."
+                )
             else:
-                self.git("checkout", "-q", "--orphan", INTEGRATION_BRANCH)
+                self._tell(
+                    f"the project is a git repository on the branch {INTEGRATION_BRANCH}, "
+                    "where the harness commits its work."
+                )
         return self.commit_root("harness: baseline for parallel implementation")
+
+    def _refuse_uncommitted_work(self) -> None:
+        out = self.git("status", "--porcelain", "-z", "--untracked-files=all", strip=False)
+        entries = iter(entry for entry in out.split("\0") if entry)
+        changed: list[str] = []
+        for entry in entries:
+            status, path = entry[:2], entry[3:]
+            if "R" in status or "C" in status:
+                next(entries, None)  # the name it had before
+            if status == "??" and is_secret(path):
+                continue
+            if path in _HARNESS_FILES or _HARNESS_DIRS.match(path):
+                continue
+            if (self.root / path).resolve() in self._input_files:
+                continue
+            changed.append(path)
+        if changed:
+            listed = "".join(f"\n  {path}" for path in changed[:20])
+            more = f"\n  ... and {len(changed) - 20} more" if len(changed) > 20 else ""
+            raise ProjectNotReady(
+                "the project has uncommitted changes, which parallel mode would commit for "
+                f"you:{listed}{more}\nCommit them, stash them (`git stash -u`) or add them to "
+                ".gitignore, then run again. Or set "
+                "implementation.parallel_implementation_enabled: false."
+            )
+
+    def _note_secrets(self) -> None:
+        def names(*args: str) -> list[str]:
+            out = self.git("ls-files", "-z", *args, strip=False)
+            return sorted(name for name in out.split("\0") if name and is_secret(name))
+
+        if untracked := names("--others", "--exclude-standard"):
+            self._named_secrets.update(untracked)
+            self._tell(
+                "secret files are not committed, and parallel sessions do not see them: "
+                f"{', '.join(untracked)}. Add them to .gitignore; if the tests need one, "
+                "list it in implementation.parallel_link_paths."
+            )
+        if tracked := names("--cached"):
+            self._tell(
+                f"secret files are already in the git history: {', '.join(tracked)}. The "
+                "harness commits no further change to them; consider `git rm --cached`."
+            )
+
+    def _tell(self, message: str) -> None:
+        self.notices.append(message)
+        if self._notify is not None:
+            self._notify(message)
 
     def current_branch(self) -> str:
         return self.git("symbolic-ref", "--short", "-q", "HEAD", check=False).strip()
@@ -154,11 +267,26 @@ class Workspace:
 
     def _commit(self, cwd: Path, message: str) -> str:
         self.git("add", "-A", cwd=cwd)
-        dirty = self.git("status", "--porcelain", cwd=cwd)
+        staged = self._staged(cwd)
+        if secrets := [name for name in self._staged(cwd, "--diff-filter=d") if is_secret(name)]:
+            self.git("reset", "-q", "--", *secrets, cwd=cwd)
+            if unnamed := sorted(set(secrets) - self._named_secrets):
+                self._named_secrets.update(unnamed)
+                self._tell(
+                    f"not committed, because they look like secret files: {', '.join(unnamed)}. "
+                    "What a session wrote to them is not taken over."
+                )
+        merging = self._git_ok("rev-parse", "--verify", "-q", "MERGE_HEAD", cwd=cwd)
         has_head = self._git_ok("rev-parse", "--verify", "-q", "HEAD", cwd=cwd)
-        if dirty or not has_head:
+        if len(staged) > len(secrets) or merging or not has_head:
             self.git("commit", "-q", "--allow-empty", "-m", message, cwd=cwd)
         return self.head(cwd)
+
+    def _staged(self, cwd: Path, *options: str) -> list[str]:
+        out = self.git(
+            "diff", "--cached", "--name-only", "--no-renames", "-z", *options, cwd=cwd, strip=False
+        )
+        return [name for name in out.split("\0") if name]
 
     # -- sessions ------------------------------------------------------------
 
@@ -189,7 +317,25 @@ class Workspace:
 
     def commit_session(self, session: Session, message: str) -> str:
         """Commit the session's work on its branch; returns its HEAD."""
+        self._drop_committed_secrets(session)
         return self._commit(session.path, message)
+
+    def _drop_committed_secrets(self, session: Session) -> None:
+        """If the agent committed a secret itself, undo its commits (keeping
+        the files), so that the secret never reaches the integration history."""
+        out = self.git(
+            "log",
+            "--format=",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=d",
+            "-z",
+            f"{session.base_commit}..HEAD",
+            cwd=session.path,
+            strip=False,
+        )
+        if any(is_secret(name.strip("\n")) for name in out.split("\0")):
+            self.git("reset", "-q", "--soft", session.base_commit, cwd=session.path)
 
     def remove_session(self, session: Session) -> None:
         self._discard(session.path, session.branch)

@@ -522,6 +522,10 @@ class ImplementStage:
     # they start) and the worst-case cost reserved per session (PBH-7)
     budget: BudgetGuard | None = None
     session_reserve_usd: float = 0.0
+    # tells the user something while the stage runs
+    notify: Callable[[str], None] = field(default=lambda _message: None)
+    # files of the user's that may be uncommitted when parallel mode starts
+    input_files: tuple[Path, ...] = ()
     # directory the agent works in when it is not the project root: one git
     # worktree per parallel session (PBH-6); journal/spec stay at the root
     work_root: Path | None = None

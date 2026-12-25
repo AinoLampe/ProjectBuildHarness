@@ -55,6 +55,8 @@ def test_ensure_repo_keeps_existing_history(root: Path) -> None:
     _git(root, "add", "-A")
     _git(root, "commit", "-q", "-m", "user commit")
     (root / "src" / "b.py").write_text("B = 2\n", encoding="utf-8")
+    _git(root, "add", "src/b.py")
+    _git(root, "commit", "-q", "-m", "second user commit")
     ws = Workspace(root)
     ws.ensure_repo()
     log = _git(root, "log", "--format=%s").splitlines()
