@@ -1,6 +1,7 @@
 """PBH-54: deletions are reported, broken links do not end the run, and the
 implementer cannot change the harness's own files."""
 
+import os
 import shutil
 from pathlib import Path
 
@@ -208,3 +209,29 @@ def test_copies_are_not_filed_through_a_link_the_call_made(tmp_path: Path) -> No
 
     assert not list(outside.iterdir())
     assert "copies of what the call wrote are in" in changed[-1]
+
+
+def test_a_root_replaced_by_a_link_is_left_alone(tmp_path: Path) -> None:
+    root = _project(tmp_path)
+    guard = Protected.take(root)
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "requirements.md").write_text("theirs", encoding="utf-8")
+    root.rename(tmp_path / "moved")
+    root.symlink_to(other, target_is_directory=True)
+
+    changed = guard.restore(tmp_path / "moved" / "journal" / "reverted" / "unit" / "round-1")
+
+    assert "was replaced" in changed[0]
+    assert (other / "requirements.md").read_text(encoding="utf-8") == "theirs"
+
+
+def test_a_name_that_is_not_utf_8_is_reported_printably(tmp_path: Path) -> None:
+    root = _project(tmp_path)
+    guard = Protected.take(root)
+    (root / "spec" / os.fsdecode(b"\xff")).write_text("x", encoding="utf-8")
+
+    changed = guard.restore(root / "journal" / "reverted" / "unit" / "round-1")
+
+    assert changed == ["spec/\\udcff"]
+    "".join(changed).encode("utf-8")

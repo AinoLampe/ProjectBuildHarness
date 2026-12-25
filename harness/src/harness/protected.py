@@ -23,6 +23,7 @@ class Protected:
     files: dict[str, bytes]
     links: dict[str, str]  # name -> target
     unreadable: frozenset[str]
+    identity: tuple[int, int]  # of the root directory itself
 
     @staticmethod
     def take(root: Path, allowed: Path | None = None) -> "Protected":
@@ -34,6 +35,7 @@ class Protected:
             {name: data for name, data in contents.items() if data is not None},
             {name: os.readlink(root / name) for name in links},
             frozenset(name for name, data in contents.items() if data is None),
+            _identity(root),
         )
 
     def restore(self, keep: Path) -> list[str]:
@@ -42,6 +44,9 @@ class Protected:
         file it cannot restore: it says so in the returned names. No file or
         directory with content is deleted, and nothing outside `root` or
         behind a link is moved."""
+        if _identity(self.root) != self.identity:
+            # everything below would now be someone else's
+            return [f"{self.root} was replaced during the call; nothing in it was restored"]
         # gathered outside the project, so that restoring cannot disturb it
         staging = Path(tempfile.mkdtemp(prefix="harness-reverted-"))
         changed: list[str] = []
@@ -61,7 +66,8 @@ class Protected:
             changed.append(f"{self.root} (could not be checked: {exc.strerror})")
         if note := self._file_away(staging, keep):
             changed.append(note)
-        return changed
+        # a file name need not be valid UTF-8; the journal is
+        return [name.encode("utf-8", "backslashreplace").decode("utf-8") for name in changed]
 
     def _restore_one(self, name: str, staging: Path) -> bool:
         path = self.root / name
@@ -128,6 +134,15 @@ class Protected:
         except (OSError, ValueError, IndexError):
             return f"(copies of what the call wrote are in {staging})"
         return None
+
+
+def _identity(root: Path) -> tuple[int, int]:
+    """What is at `root` itself, not what a link there leads to."""
+    try:
+        status = root.lstat()
+    except OSError:
+        return (0, 0)
+    return (status.st_dev, status.st_ino)
 
 
 def _open_up(top: Path) -> None:
