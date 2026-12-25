@@ -18,7 +18,9 @@ An escalated or failed unit blocks only its own transitive dependents.
 from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
+from datetime import datetime
 
+from harness.adapters.claude_cli import UsageLimitReached
 from harness.adapters.coding import CodingAgentAdapter
 from harness.budget import BudgetGuard
 from harness.contracts import Proposal
@@ -30,13 +32,16 @@ from harness.journal import (
     EscalationRecord,
     MergeRecord,
     MergeStatus,
+    PendingMerge,
     SessionRecord,
     archive_rounds,
     clear_kept_code,
+    clear_pending_merge,
     clear_sessions,
     latest_escalation_for,
     open_escalations,
     read_kept_code,
+    read_pending_merge,
     read_progress,
     record_decision,
     record_escalation,
@@ -44,6 +49,7 @@ from harness.journal import (
     resolve_escalation,
     update_session,
     write_kept_code,
+    write_pending_merge,
 )
 from harness.prompts import render_prompt
 from harness.stages.implement import (
@@ -87,6 +93,8 @@ class Integrator:
         self.ws = workspace
         self.specs = specs
         self.merged: list[str] = []  # tickets integrated so far, in order
+        # the newest finished work of the unit being integrated
+        self.latest: tuple[str, Session, DialogueOutcome] | None = None
 
     # -- public ----------------------------------------------------------------
 
@@ -96,6 +104,11 @@ class Integrator:
         `None` if the unit is escalated and must block its dependents."""
         ticket = session.unit_id
         spec = self.specs[ticket]
+        self.latest = (
+            (self.ws.head(session.path), session, outcome)
+            if session.path.exists()
+            else (self.ws.git("rev-parse", session.branch), session, outcome)
+        )
         pending = latest_escalation_for(self.stage.folder, merge_unit_id(ticket))
         if pending is not None and pending.resolution is None:
             return None  # an unanswered merge escalation from an earlier run
@@ -111,6 +124,7 @@ class Integrator:
         kept = self.ws.preserve_branch(session)  # the first attempt stays recoverable
         try:
             fresh_session, fresh_outcome = self._reimplement(spec, reason)
+            self.latest = (self.ws.head(fresh_session.path), fresh_session, fresh_outcome)
         except EscalationRequired:
             self._escalate(ticket, first, "the re-implementation did not pass review either", kept)
             return None
@@ -354,6 +368,18 @@ def latest_open(stage: ImplementStage, ticket: str) -> bool:
 # -- the scheduler ------------------------------------------------------------------
 
 
+def _worse(fatal: BaseException | None, error: BaseException) -> BaseException:
+    """The error the run ends with: a usage limit pauses it, so it wins."""
+    if fatal is None or isinstance(error, UsageLimitReached):
+        return error
+    return fatal
+
+
+def _as_is(outcome: DialogueOutcome) -> DialogueOutcome:
+    """The "session" of a unit that only still has to be merged."""
+    return outcome
+
+
 def run_epics_parallel(
     stage: ImplementStage,
     adapter: CodingAgentAdapter,
@@ -477,6 +503,7 @@ class _TicketScheduler:
         budget_halted = False
         fatal: BaseException | None = None
         budget: BudgetGuard | None = stage.budget
+        started: dict[str, datetime] = {}
 
         def ticket_of(future: Future[DialogueOutcome]) -> str:
             return running[future][0]
@@ -485,74 +512,93 @@ class _TicketScheduler:
             failed.add(ticket)
             blocked.update(transitive_dependents(nodes, ticket))
 
-        with ThreadPoolExecutor(max_workers=stage.max_parallel_sessions) as pool:
-            while True:
-                if not budget_halted and fatal is None:
-                    ready = ready_nodes(
-                        nodes,
-                        done,
-                        excluded={t for t, _ in running.values()} | failed | blocked,
-                    )
-                    for ticket in ready:
-                        if len(running) >= stage.max_parallel_sessions:
-                            break
-                        if budget is not None:
-                            try:
-                                budget.reserve(ticket, stage.session_reserve_usd)
-                            except BudgetExceeded:
-                                if not running:
-                                    budget_halted = True  # really exhausted: stop for good
-                                break  # else wait for a running session to free its reservation
-                        session = self.ws.create_session(ticket)
-                        update_session(
-                            stage.folder,
-                            SessionRecord(
-                                unit=ticket,
-                                worktree=str(session.path),
-                                state="running",
-                                started=stage.clock.now(),
-                            ),
+        try:
+            with ThreadPoolExecutor(max_workers=stage.max_parallel_sessions) as pool:
+                while True:
+                    if not budget_halted and fatal is None:
+                        ready = ready_nodes(
+                            nodes,
+                            done,
+                            excluded={t for t, _ in running.values()} | failed | blocked,
                         )
-                        future = pool.submit(self._worker, session, self.specs[ticket])
-                        running[future] = (ticket, session)
-                if not running:
-                    break
-                finished: set[Future[DialogueOutcome]]
-                finished, _pending = wait(list(running), return_when=FIRST_COMPLETED)
-                for future in sorted(finished, key=ticket_of):
-                    ticket, session = running.pop(future)
-                    if budget is not None:
-                        budget.release(ticket)
-                    error = future.exception()
-                    if error is None:
-                        try:
-                            outcome = self.integrator.integrate(session, future.result())
-                        except WorkspaceError as exc:
-                            self._escalate_git_failure(ticket, exc)
-                            outcome = None
-                        except BudgetExceeded:
-                            # this unit needed another call to be integrated; the
-                            # other finished ones are still merged (PBH-51)
-                            budget_halted = True
-                            self._mark(ticket, session, "failed")
-                            continue
-                        if outcome is None:
-                            self._mark(ticket, session, "failed")
+                        for ticket in ready:
+                            if len(running) >= stage.max_parallel_sessions:
+                                break
+                            kept = self._kept_work(ticket)
+                            if kept is None and budget is not None:
+                                try:
+                                    budget.reserve(ticket, stage.session_reserve_usd)
+                                except BudgetExceeded:
+                                    if not running:
+                                        budget_halted = True  # really exhausted: stop for good
+                                    break  # else wait for a running session to free its reservation
+                            if kept is not None:
+                                session = kept[0]
+                            else:
+                                try:
+                                    session = self.ws.create_session(ticket)
+                                except WorkspaceError as exc:
+                                    fatal = exc
+                                    break
+                            started[ticket] = stage.clock.now()
+                            self._mark(ticket, session, "running", started[ticket])
+                            future = (
+                                pool.submit(self._worker, session, self.specs[ticket])
+                                if kept is None
+                                else pool.submit(_as_is, kept[1])
+                            )
+                            running[future] = (ticket, session)
+                    if not running:
+                        break
+                    finished: set[Future[DialogueOutcome]]
+                    finished, _pending = wait(list(running), return_when=FIRST_COMPLETED)
+                    for future in sorted(finished, key=ticket_of):
+                        ticket, session = running.pop(future)
+                        if budget is not None:
+                            budget.release(ticket)
+                        error = future.exception()
+                        began = started[ticket]
+                        if error is None:
+                            try:
+                                outcome = self.integrator.integrate(session, future.result())
+                            except WorkspaceError as exc:
+                                self._escalate_git_failure(ticket, exc)
+                                outcome = None
+                            except BudgetExceeded:
+                                # this unit needed another call to be integrated; the
+                                # other finished ones are still merged (PBH-51)
+                                budget_halted = True
+                                self._keep_for_next_run(ticket)
+                                self._mark(ticket, session, "failed", began)
+                                continue
+                            except Exception as exc:
+                                # no new tickets; running sessions finish and are
+                                # merged if possible, else kept (PBH-57)
+                                self._keep_for_next_run(ticket)
+                                self._mark(ticket, session, "failed", began)
+                                fatal = fatal or exc
+                                continue
+                            self._forget_kept_work(ticket)
+                            if outcome is None:
+                                self._mark(ticket, session, "failed", began)
+                                fail(ticket)
+                            else:
+                                stage._record_unit(ticket, outcome)  # pyright: ignore[reportPrivateUsage]
+                                self._mark(ticket, session, "merged", began)
+                                done.add(ticket)
+                        elif isinstance(error, EscalationRequired):
+                            self._keep(session)
+                            self._mark(ticket, session, "failed", began)
                             fail(ticket)
+                        elif isinstance(error, BudgetExceeded):
+                            budget_halted = True
+                            self._mark(ticket, session, "failed", began)
                         else:
-                            stage._record_unit(ticket, outcome)  # pyright: ignore[reportPrivateUsage]
-                            self._mark(ticket, session, "merged")
-                            done.add(ticket)
-                    elif isinstance(error, EscalationRequired):
-                        self._keep(session)
-                        self._mark(ticket, session, "failed")
-                        fail(ticket)
-                    elif isinstance(error, BudgetExceeded):
-                        budget_halted = True
-                        self._mark(ticket, session, "failed")
-                    else:
-                        self._mark(ticket, session, "failed")
-                        fatal = fatal or error
+                            self._mark(ticket, session, "failed", began)
+                            fatal = _worse(fatal, error)
+        finally:
+            for ticket, session in running.values():
+                self._mark(ticket, session, "failed", started[ticket])
         if fatal is not None:
             raise fatal
         remaining = set(ticket_ids) - done - failed - blocked
@@ -562,6 +608,39 @@ class _TicketScheduler:
                 f"({', '.join(sorted(remaining))})"
             )
         return failed | blocked
+
+    def _kept_work(self, ticket: str) -> tuple[Session, DialogueOutcome] | None:
+        """A finished unit an earlier run could not merge (PBH-57)."""
+        stage = self.stage
+        kept = read_pending_merge(stage.folder, ticket)
+        if kept is None:
+            return None
+        session = self.ws.pending_session(ticket, kept.base_commit)
+        if session is None or kept.basis != stage._decision_key(ticket):  # pyright: ignore[reportPrivateUsage]
+            self._forget_kept_work(ticket)
+            return None
+        return session, DialogueOutcome(kept.report, kept.summary, kept.rounds)
+
+    def _keep_for_next_run(self, ticket: str) -> None:
+        assert self.integrator.latest is not None
+        commit, session, outcome = self.integrator.latest
+        self.ws.keep_pending(ticket, commit)
+        write_pending_merge(
+            self.stage.folder,
+            ticket,
+            PendingMerge(
+                commit=commit,
+                base_commit=session.base_commit,
+                basis=self.stage._decision_key(ticket),  # pyright: ignore[reportPrivateUsage]
+                summary=outcome.summary,
+                rounds=outcome.rounds,
+                report=outcome.report,
+            ),
+        )
+
+    def _forget_kept_work(self, ticket: str) -> None:
+        clear_pending_merge(self.stage.folder, ticket)
+        self.ws.drop_pending(ticket)
 
     def _restore_code(self, view: ImplementStage, session: Session) -> None:
         """To finish a unit on the user's decision, its session needs the code
@@ -604,7 +683,7 @@ class _TicketScheduler:
             ),
         )
 
-    def _mark(self, ticket: str, session: Session, state: str) -> None:
+    def _mark(self, ticket: str, session: Session, state: str, started: datetime) -> None:
         stage = self.stage
         update_session(
             stage.folder,
@@ -612,6 +691,6 @@ class _TicketScheduler:
                 unit=ticket,
                 worktree=str(session.path),
                 state=state,  # type: ignore[arg-type]
-                started=stage.clock.now(),
+                started=started,
             ),
         )

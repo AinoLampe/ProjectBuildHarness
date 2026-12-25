@@ -23,6 +23,7 @@ from harness.core.errors import HarnessError
 INTEGRATION_BRANCH = "harness/integration"
 UNIT_BRANCH_PREFIX = "harness/unit-"
 ESCALATED_BRANCH_PREFIX = "harness/escalated-"
+PENDING_BRANCH_PREFIX = "harness/pending-"
 _EXCLUDED = (
     "journal/",
     "__pycache__/",
@@ -362,6 +363,24 @@ class Workspace:
             return True
         self._git_ok("merge", "--abort", cwd=session.path)
         return False
+
+    def keep_pending(self, unit_id: str, commit: str) -> None:
+        """Hold a finished, unmerged unit's work on a branch `cleanup_stale`
+        does not delete."""
+        self.git("branch", "-f", f"{PENDING_BRANCH_PREFIX}{unit_slug(unit_id)}", commit)
+
+    def pending_session(self, unit_id: str, base_commit: str) -> Session | None:
+        """The session to merge a kept unit from; `None` if its branch is gone."""
+        slug = unit_slug(unit_id)
+        branch = f"{PENDING_BRANCH_PREFIX}{slug}"
+        if not self._git_ok("rev-parse", "--verify", "-q", branch):
+            return None
+        return Session(
+            unit_id=unit_id, path=self.worktrees_dir / slug, branch=branch, base_commit=base_commit
+        )
+
+    def drop_pending(self, unit_id: str) -> None:
+        self.delete_branch(f"{PENDING_BRANCH_PREFIX}{unit_slug(unit_id)}")
 
     def delete_branch(self, branch: str) -> None:
         if self._git_ok("rev-parse", "--verify", "-q", branch):
