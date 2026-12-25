@@ -88,6 +88,8 @@ class ProgressEntry(BaseModel):
     frozen_version: str | None = None
     increment: str | None = None
     rounds: int = 0
+    # hash of the ticket or epic text the work was done for (PBH-38)
+    basis: str | None = None
 
 
 class ResumeState(BaseModel):

@@ -13,6 +13,14 @@ from pathlib import Path
 
 from harness.adapters.coding import CodingAgentAdapter, InspectorAdapter
 from harness.budget import BudgetGuard
+from harness.completion import (
+    basis_of,
+    built_units,
+    outdated_units,
+    record_activated_tests,
+    set_aside_tests,
+    write_rounds_basis,
+)
 from harness.contracts import (
     DEFAULT_BLOCKING_SEVERITIES,
     CheckCommands,
@@ -79,6 +87,15 @@ _EPIC_ID_IN_TEXT_RE = re.compile(r"\bE\d{2}\b")
 _EPIC_FILENAME_RE = re.compile(r"^(E\d{2})-")
 _SECTION_RE = r"###\s*{name}\s*\n(.*?)(?=\n###\s|\Z)"
 FINAL_ACCEPTANCE_MARKER = "__final_acceptance__"
+_REBUILD_NOTE = (
+    "\n\n## Rebuild\nAn earlier build of this work may already be in the project. The "
+    "text above is what counts now: keep what already satisfies it and change the rest. "
+    "Code that already satisfies it needs no change."
+)
+_REBUILD_BASELINE_NOTE = (
+    "This epic is being rebuilt and code from the earlier build may still be there, so "
+    "tests of unchanged behaviour may pass already; that is not a finding.\n"
+)
 
 
 @dataclass(frozen=True)
@@ -444,6 +461,10 @@ class ImplementStage:
     # the guidelines' declared check commands, read from the frozen spec in
     # `run()` (T-700); `None` keeps the Python defaults
     _checks: CheckCommands | None = field(default=None, init=False, repr=False)
+    # set in `run()` (PBH-38): units finished before, whose code may exist, and
+    # the hash of the text each unit is made from
+    _rebuilt: set[str] = field(default_factory=set[str], init=False, repr=False)
+    _bases: dict[str, str] = field(default_factory=dict[str, str], init=False, repr=False)
 
     @property
     def parallel_active(self) -> bool:
@@ -463,6 +484,8 @@ class ImplementStage:
             parallel_implementation_enabled=False,
         )
         view._checks = self._checks  # pyright: ignore[reportPrivateUsage]
+        view._rebuilt = self._rebuilt  # pyright: ignore[reportPrivateUsage]
+        view._bases = self._bases  # pyright: ignore[reportPrivateUsage]
         return view
 
     @property
@@ -607,10 +630,11 @@ class ImplementStage:
         return review
 
     def _ticket_unit(self, spec: TicketSpec, human_resolution: str | None) -> DialogueUnit:
-        review = self._gate_review(spec.id, spec.text, spec.test_paths)
+        note = _REBUILD_NOTE if spec.id in self._rebuilt else ""
+        review = self._gate_review(spec.id, spec.text + note, spec.test_paths)
 
         first_prompt = self._with_human_resolution(
-            self._render_bootstrap(spec.id, spec.text, spec.epic), human_resolution
+            self._render_bootstrap(spec.id, spec.text, spec.epic) + note, human_resolution
         )
         return DialogueUnit(
             unit_id=spec.id,
@@ -777,6 +801,8 @@ class ImplementStage:
             ledger = ledger.model_copy(update={"round": round_number}).validate_verdict(
                 self.blocking_severities
             )
+            if unit.unit_id in self._bases:
+                write_rounds_basis(self.folder, unit.unit_id, self._bases[unit.unit_id])
             record_round(self.folder, unit.unit_id, round_number, report, ledger)
             clear_round_baseline(self.folder, unit.unit_id)
 
@@ -946,7 +972,7 @@ class ImplementStage:
                     ),
                 )
             )
-        elif not expected_red:
+        elif not expected_red and acceptance_unit_id(epic.id) not in self._rebuilt:
             extra.append(
                 Finding(
                     id="F-OBJ-B1",
@@ -964,6 +990,7 @@ class ImplementStage:
 
     def _acceptance_unit(self, epic: EpicSpec, human_resolution: str | None) -> DialogueUnit:
         pending = self.folder.spec_epic_acceptance_dir(epic.id)
+        unit_id = acceptance_unit_id(epic.id)
 
         def review(
             round_number: int, prior: ReviewFindings | None, report_md: str, changed: list[Path]
@@ -972,12 +999,13 @@ class ImplementStage:
             context = (
                 f"Pending acceptance tests directory: {self._rel(pending)}\n"
                 f"Scenarios to cover: {len(epic.scenarios)}\n"
+                f"{_REBUILD_BASELINE_NOTE if unit_id in self._rebuilt else ''}"
                 "Baseline run (the tests must fail before the epic's code exists):\n"
                 f"{objective.output}"
             )
             return self._review_epic(
                 mode="acceptance-test",
-                unit_id=acceptance_unit_id(epic.id),
+                unit_id=unit_id,
                 epic=epic,
                 unit_context=context,
                 changed_paths=changed or sorted(pending.rglob("*.py")),
@@ -1002,7 +1030,8 @@ class ImplementStage:
             },
             template_dir=self.template_dir,
         )
-        unit_id = acceptance_unit_id(epic.id)
+        if unit_id in self._rebuilt:
+            first_prompt += f"\n\n## Rebuild\n{_REBUILD_BASELINE_NOTE}"
         return DialogueUnit(
             unit_id=unit_id,
             ticket_text=epic.text,
@@ -1019,7 +1048,11 @@ class ImplementStage:
         if not self.epics_acceptance_tests or not pending.is_dir():
             return
         target_root = self.folder.tests_e2e_dir(epic.id)
-        for source in sorted(p for p in pending.rglob("*") if p.is_file()):
+        sources = sorted(p for p in pending.rglob("*") if p.is_file())
+        record_activated_tests(
+            self.folder, epic.id, [target_root / p.relative_to(pending) for p in sources]
+        )
+        for source in sources:
             target = target_root / source.relative_to(pending)
             target.parent.mkdir(parents=True, exist_ok=True)
             os.replace(source, target)
@@ -1144,6 +1177,7 @@ class ImplementStage:
                 deviations=outcome.report.deviations if outcome.report else [],
                 frozen_version=self.frozen_version,
                 rounds=outcome.rounds,
+                basis=self._bases.get(unit_id),
             ),
         )
 
@@ -1239,8 +1273,20 @@ class ImplementStage:
         state = resume_state(
             folder, all_units=[*units, FINAL_ACCEPTANCE_MARKER], frozen_version=self.frozen_version
         )
-        completed = set(state.completed)
         epics_by_id = {epic.id: epic for epic in epic_specs}
+        self._bases = {spec.id: basis_of(spec.text) for spec in specs.values()}
+        for epic in epic_specs:
+            texts = [specs[t].text for t in sorted(specs) if specs[t].epic == epic.id]
+            self._bases[acceptance_unit_id(epic.id)] = basis_of(epic.text)
+            self._bases[close_unit_id(epic.id)] = basis_of(epic.text, *texts)
+        self._bases[FINAL_ACCEPTANCE_MARKER] = basis_of(*sorted(self._bases.values()))
+        outdated = outdated_units(folder, self._bases)
+        self._rebuilt = built_units(folder) | outdated
+        for epic in epic_specs:
+            if acceptance_unit_id(epic.id) in outdated:
+                stamp = self.clock.now().strftime("%Y%m%dT%H%M%SZ")
+                set_aside_tests(folder, epic.id, folder.spec_invalidated_dir / f"edited-{stamp}")
+        completed = set(state.completed) - outdated
 
         blocking_questions: list[str] = []
         if self.parallel_active:
@@ -1307,6 +1353,7 @@ class ImplementStage:
                     ticket=FINAL_ACCEPTANCE_MARKER,
                     summary=summary,
                     frozen_version=self.frozen_version,
+                    basis=self._bases[FINAL_ACCEPTANCE_MARKER],
                 ),
             )
             if final_ledger.verdict != "pass":

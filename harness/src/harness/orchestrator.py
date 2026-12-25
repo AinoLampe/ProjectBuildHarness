@@ -18,7 +18,12 @@ from harness.adapters.claude_cli import UsageLimitReached
 from harness.adapters.coding import AgentResult, CodingAgentAdapter, InspectorAdapter
 from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, TextStageAdapter
 from harness.budget import BudgetGuard, estimate_tokens_from_text
-from harness.completion import stage_steps, unfinished_stages
+from harness.completion import (
+    finish_set_aside,
+    set_aside_results,
+    stage_steps,
+    unfinished_stages,
+)
 from harness.config import HarnessConfig, ModelRoute
 from harness.contracts import InterviewAnswers, InterviewRound
 from harness.core.clock import Clock
@@ -469,6 +474,7 @@ class Orchestrator:
         )
 
     def _run_stages(self, completed: list[str]) -> OrchestratorResult:
+        finish_set_aside(self.folder)
         try:
             self._ensure_increment()
         except EscalationRequired as exc:
@@ -586,6 +592,7 @@ class Orchestrator:
             self.folder.spec_tickets_dir,
             self.folder.root / "tickets.zip",
             self.folder.spec_lock_dir,
+            journal / "build.json",
             journal / "PROGRESS.md",
             journal / "progress.json",
             journal / "tickets",
@@ -737,8 +744,7 @@ class Orchestrator:
             self._move_aside(version, self.folder.spec_tickets_dir, "tickets")
             self._move_aside(version, self.folder.root / "tickets.zip", "tickets.zip")
         elif stage == "implement":
-            self._move_aside(version, self.folder.journal_progress_md, "PROGRESS.md")
-            self._move_aside(version, self.folder.journal_progress_json, "progress.json")
+            set_aside_results(self.folder, self.folder.spec_invalidated_dir / version)
 
     def _should_stop_at_phase_boundary(self) -> bool:
         if self.config.implementation.phasing == "single":
@@ -1037,6 +1043,13 @@ class Orchestrator:
             prompt_version=self.config.prompts.version,
             template_dir=self.config.prompts.template_dir,
         )
+        # new tickets: whatever was done for earlier ones does not count (PBH-38)
+        version = f"rebuild-{self.clock.now().strftime('%Y%m%dT%H%M%S%fZ')}"
+        if set_aside_results(self.folder, self.folder.spec_invalidated_dir / version):
+            self.on_notice(
+                "the tickets are written anew, so all of them are implemented again; "
+                f"earlier results are in spec/.invalidated/{version}/"
+            )
         stage.run(self.folder, adapter, rendered_prompt="")
         self._record_stage_artifacts("tickets", stage.outputs)
 
