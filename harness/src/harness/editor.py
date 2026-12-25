@@ -7,6 +7,7 @@ file opened in `$VISUAL` / `$EDITOR` (default `vi`)."""
 import os
 import shlex
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -21,7 +22,11 @@ def edit_text(initial: str) -> str | None:
         path.write_text(initial, encoding="utf-8")
         try:
             completed = subprocess.run([*shlex.split(editor), str(path)], check=False)
-        except OSError:
+        except (OSError, ValueError) as exc:
+            print(
+                f"Could not start the editor {editor!r} ({exc}); set VISUAL or EDITOR.",
+                file=sys.stderr,
+            )
             return None
         if completed.returncode != 0:
             return None

@@ -645,7 +645,8 @@ one described above, unchanged. Turning it on is recorded as a decision.
 
 Gates are **interactive** by default. At each gate the user can **approve**,
 **edit** (modify the artifact, then approve), or **reject** (send it back with
-feedback). Gate policy is configurable per stage so a trusted, well-understood
+feedback). An unknown answer or an abandoned edit asks again; it never rejects.
+Gate policy is configurable per stage so a trusted, well-understood
 project can run more autonomously (e.g. `guidelines: auto_approve`). The phase
 boundary is itself a gate: `phase_boundary: stop` halts after the active phase.
 
