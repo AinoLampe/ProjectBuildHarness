@@ -293,6 +293,7 @@ class ClaudeCodeAdapter:
         self, command: list[str], cwd: Path, sandbox: Sandbox | None = None
     ) -> "subprocess.CompletedProcess[str]":
         assert self.process_runner is not None  # guaranteed by __post_init__
+        box: Sandbox | None = None
         if self.agent_in_container:
             box = sandbox or self.sandbox
             assert box is not None  # guaranteed by __post_init__
@@ -306,6 +307,10 @@ class ClaudeCodeAdapter:
                 ) from exc
             except OSError as exc:
                 raise AdapterError(f"failed to invoke claude -p: {exc}") from exc
+            if box is not None:
+                # PBH-40: a container that cannot run the agent is a setup
+                # problem, not an unparseable answer
+                box.check_setup(["claude"], completed.returncode, completed.stderr)
             limit = self._usage_limit(completed) if self.subscription else None
             if limit is None:
                 return completed

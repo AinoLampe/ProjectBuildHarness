@@ -30,6 +30,10 @@ _SETUP_EXIT_CODES = {
     126: "a command cannot be run in the container",
     127: "a command is missing in the container",
 }
+# 126/127 can also come from inside a test run (a script calling something the
+# code under test has not provided yet); only Docker's own report, about the
+# command it was asked to start, is a setup problem.
+_DOCKER_REPORT = "docker: Error response"
 # What the docker client prints when it cannot reach the daemon; some versions
 # exit with 1 then, like a failing test.
 _DAEMON_MESSAGES = ("failed to connect to the docker API", "Cannot connect to the Docker daemon")
@@ -206,14 +210,23 @@ class Sandbox:
         except OSError as exc:
             raise SandboxSetupError(f"failed to run sandboxed command via Docker: {exc}") from exc
 
-        self._raise_on_setup_problem(command, completed.returncode, completed.stderr)
+        self.check_setup(command, completed.returncode, completed.stderr)
         return CommandResult(
             exit_code=completed.returncode, stdout=completed.stdout, stderr=completed.stderr
         )
 
-    def _raise_on_setup_problem(self, command: list[str], exit_code: int, stderr: str) -> None:
+    def check_setup(self, command: list[str], exit_code: int, stderr: str) -> None:
+        """Raise `SandboxSetupError` if the outcome of a `docker run` of
+        `command` says that the container could not run it at all (PBH-40)."""
         shown = command[0] if command else "(empty)"
         problem = _SETUP_EXIT_CODES.get(exit_code)
+        if exit_code in (126, 127) and _DOCKER_REPORT not in stderr:
+            problem = None
+        if exit_code == 1 and "-m" in command[:-1]:
+            # `python -m pytest` without pytest in the image exits 1
+            module = command[command.index("-m") + 1]
+            if f"No module named {module}" in stderr:
+                problem = f"the module {module} is missing in the container"
         if (
             problem is None
             and exit_code != 0

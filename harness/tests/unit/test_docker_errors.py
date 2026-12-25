@@ -9,14 +9,17 @@ import pytest
 from typer.testing import CliRunner
 
 import harness.cli as cli_module
+from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.cli import app
 from harness.config import HarnessConfig
+from harness.contracts import CheckCommands
 from harness.core.clock import Clock, FrozenClock
 from harness.core.errors import SandboxError, SandboxSetupError
 from harness.folder import ProjectFolder
 from harness.journal import read_acceptance_baseline, read_rounds
 from harness.orchestrator import Orchestrator, OrchestratorResult
 from harness.sandbox import CommandResult, Sandbox
+from harness.stages.implement import parse_epic_file
 from tests.fakes.fake_coding import FakeCodingAgent
 from tests.unit.test_cli import StubOrchestrator, seed_project
 from tests.unit.test_epic_gate import (
@@ -74,6 +77,70 @@ def test_ordinary_exit_codes_stay_command_results(
 ) -> None:
     _fake_docker(monkeypatch, {"run": (code, "tests failed")})
     assert Sandbox(root=tmp_path).run(["pytest"]).exit_code == code
+
+
+@pytest.mark.parametrize("code", [126, 127])
+def test_126_and_127_from_inside_the_command_stay_failed_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int
+) -> None:
+    _fake_docker(monkeypatch, {"run": (code, "sh: 1: jest: not found")})
+    assert Sandbox(root=tmp_path).run(["npm", "test"]).exit_code == code
+
+
+def test_a_missing_python_module_is_a_setup_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_docker(monkeypatch, {"run": (1, "/usr/bin/python: No module named pytest")})
+    with pytest.raises(SandboxSetupError, match="module pytest is missing"):
+        Sandbox(root=tmp_path).run(["python", "-m", "pytest"])
+
+
+@pytest.mark.parametrize("call", ["run", "review"])
+def test_the_in_container_agent_reports_docker_errors_as_setup_errors(
+    tmp_path: Path, call: str
+) -> None:
+    def _runner(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 125, "", "docker: Error response from daemon: x")
+
+    box = Sandbox(root=tmp_path)
+    adapter = ClaudeCodeAdapter(
+        project_root=tmp_path,
+        implement_model="m",
+        review_model="m",
+        process_runner=_runner,
+        sandbox=box,
+        agent_in_container=True,
+    )
+    with pytest.raises(SandboxSetupError):
+        if call == "run":
+            adapter.run(tmp_path, "do it", box)
+        else:
+            adapter.review("T-010", [], "", "", "review it")
+
+
+@pytest.mark.parametrize(("code", "red"), [(2, True), (0, False)])
+def test_for_other_test_tools_every_non_zero_baseline_is_red(
+    tmp_path: Path, code: int, red: bool
+) -> None:
+    folder, version = write_project(tmp_path)
+
+    class Make(RecordingSandbox):
+        def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:
+            exit_code = code if command[0] == "make" else 0
+            return CommandResult(exit_code=exit_code, stdout="", stderr="")
+
+    stage = make_stage(folder, version, Make(folder.root), UnitReviewer(Make(folder.root)))
+    stage._checks = CheckCommands(test=["make", "test"], test_scope_style="none")  # pyright: ignore[reportPrivateUsage]
+    epic = parse_epic_file(
+        folder.spec_epic_md("E01", "core"),
+        folder.read_text(folder.spec_epic_md("E01", "core")) or "",
+    )
+    folder.write_text(folder.root / TEST_E01, "def test_x():\n    pass\n")
+
+    stage._acceptance_objective(epic)  # pyright: ignore[reportPrivateUsage]
+
+    baseline = read_acceptance_baseline(folder, "E01")
+    assert baseline is not None and baseline.expected_red is red
 
 
 def test_an_unreachable_daemon_that_exits_1_is_a_setup_error(

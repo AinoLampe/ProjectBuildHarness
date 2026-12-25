@@ -880,7 +880,7 @@ class ImplementStage:
         baseline = self.sandbox.run(baseline_command)
         # PBH-40: red means that tests ran and failed. pytest says so with exit
         # code 1; other tools only give zero / non-zero.
-        is_pytest = any(Path(part).name == "pytest" for part in baseline_command)
+        is_pytest = any(Path(part).name in ("pytest", "py.test") for part in baseline_command)
         expected_red = baseline.exit_code == 1 if is_pytest else baseline.exit_code != 0
         if expected_red:
             baseline_state = "red, as expected"

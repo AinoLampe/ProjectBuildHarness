@@ -656,14 +656,18 @@ package installation that needs the registry uses a minimal allowlist.
 **Setup problems are not test failures.** Before the first paid call, `harness run`
 checks that Docker runs and the configured image is available (it pulls a missing
 image), and stops otherwise. During a run, a container that cannot run a check
-(Docker unreachable, or `docker run` exit codes 125, 126 and 127: Docker error,
-command not executable, command missing) stops the run without using a review round;
-the command exits with code 7 and the next `harness run` resumes.
+(Docker unreachable, `docker run` exit code 125, or Docker reporting with 126/127
+that the command itself is not executable or missing) stops the run without using a review round;
+the command exits with code 7 and the next `harness run` resumes. The same holds for
+the in-container agent and reviewer. Exit codes 126/127 that come from inside a
+running command (for example a test script calling a missing binary) stay an
+ordinary failed check.
 
 **A red acceptance baseline means that tests ran and failed.** For a test command
-that runs pytest, only exit code 1 counts; collection errors and "no tests
+that names pytest directly (`pytest`, `python -m pytest`, `uv run pytest`), only
+exit code 1 counts; collection errors and "no tests
 collected" are returned to the test writer as a finding. Other test tools only tell
-success from failure, so for them every non-zero exit code (except the setup codes
+success from failure (also `make test` or `tox`, even if they run pytest), so for them every non-zero exit code (except the setup codes
 above) counts as red.
 
 ---
