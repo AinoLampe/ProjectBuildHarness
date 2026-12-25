@@ -112,13 +112,30 @@ def extract_phasing_yaml(concept_md: str) -> str:
     )
 
 
-def sync_phasing(folder: ProjectFolder) -> None:
+def check_phasing(folder: ProjectFolder, concept: str, policy: str) -> str | None:
+    """The `phasing.yaml` content that `concept` asks for, checked before the
+    concept is written; `None` when it says nothing and nothing is phased."""
+    if _PHASING_SECTION_RE.search(concept) is None:
+        current = folder.read_text(folder.spec_phasing_yaml, required=False) or ""
+        if _declares_phases(current):
+            raise StageError("the concept has lost its '## Phasing' section (concept §6.3)")
+        return None
+    try:
+        derived = extract_phasing_yaml(concept)
+    except yaml.YAMLError as exc:
+        raise StageError(f"the Phasing section is not valid YAML: {exc}") from exc
+    if policy == "single" and _declares_phases(derived):
+        raise StageError("the concept declares phases although implementation.phasing is 'single'")
+    return derived
+
+
+def sync_phasing(folder: ProjectFolder, policy: str) -> None:
     """Keep `phasing.yaml` in line with a newly approved concept (PBH-47).
     The phase activated with `harness phase` stays active."""
     concept = folder.read_text(folder.spec_concept_md, required=False) or ""
-    if _PHASING_SECTION_RE.search(concept) is None:
+    derived = check_phasing(folder, concept, policy)
+    if derived is None:
         return
-    derived = extract_phasing_yaml(concept)
     current = folder.read_text(folder.spec_phasing_yaml, required=False) or ""
     new = cast("dict[str, object]", yaml.safe_load(derived) or {})
     old = cast("dict[str, object]", yaml.safe_load(current) or {})

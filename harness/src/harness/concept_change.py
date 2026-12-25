@@ -22,6 +22,10 @@ class ConceptChange(BaseModel):
     # hash of the concept the change was proposed for
     base: str
     rejected: bool = False
+    # once rejected: what every later guidelines prompt is told, and whether
+    # the guidelines have been written with it
+    instruction: str = ""
+    adapted: bool = False
 
 
 def concept_hash(text: str) -> str:

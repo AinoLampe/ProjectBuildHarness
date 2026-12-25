@@ -149,6 +149,15 @@ class GuidelinesStage:
                 "\n\n## Human feedback from a rejected prior attempt — address it:\n"
                 f"{self.regeneration_feedback}"
             )
+        change = read_change(folder)
+        kept = (
+            change
+            if change is not None and change.rejected and change.base == concept_hash(concept_text)
+            else None
+        )
+        if kept is not None:
+            # the user rejected changing the concept: every rewrite is told so
+            guidelines_prompt += f"\n\n## The concept is fixed\n{kept.instruction}"
         guidelines_files = {"concept.md": concept_text, "project-state.md": project_state}
         guidelines_text = adapter.generate(
             guidelines_prompt,
@@ -163,11 +172,8 @@ class GuidelinesStage:
         guard.write_text(folder.spec_checks_yaml, render_checks_yaml(checks))
         outputs_written = [folder.spec_guidelines_md, folder.spec_checks_yaml]
 
-        change = read_change(folder)
-        if change is not None and change.base == concept_hash(concept_text) and change.rejected:
-            # the user keeps the concept: do not propose to change it again
-            return StageResult(outputs_written=outputs_written)
-        drop_change(folder)
+        if kept is None:
+            drop_change(folder)
 
         consolidation_prompt = self._render(
             "guidelines_consolidation", {"concept": concept_text, "guidelines": guidelines_text}
@@ -204,7 +210,7 @@ class GuidelinesStage:
             outputs_written += [folder.journal_decisions_md, folder.journal_decisions_json]
 
             revised = outcome.revised_concept
-            if revised is not None and revised != concept_text:
+            if kept is None and revised is not None and revised != concept_text:
                 write_change(
                     folder,
                     ConceptChange(
@@ -215,5 +221,8 @@ class GuidelinesStage:
                     ),
                 )
                 outputs_written.append(change_path(folder))
+
+        if kept is not None:
+            write_change(folder, kept.model_copy(update={"adapted": True}))
 
         return StageResult(outputs_written=outputs_written)

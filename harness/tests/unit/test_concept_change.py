@@ -19,12 +19,14 @@ from tests.fakes.fake_tickets import single_epic_script
 from tests.unit.test_orchestrator import (
     ALL_READY_JSON,
     CONFIG_YAML,
+    CONSOLIDATION_NO_CONFLICT,
     GUIDELINES_TEXT,
     NO_BLOCKING,
     READY_CONCEPT,
     setup_orchestrator,
 )
 
+NO_CONFLICT = CONSOLIDATION_NO_CONFLICT
 REVISED = READY_CONCEPT.replace("# Concept", "# Concept\n\nStorage is relational.", 1)
 CONFLICT = json.dumps(
     {
@@ -37,9 +39,10 @@ CONFLICT = json.dumps(
 
 
 def _setup(
-    tmp_path: Path, concept_gate: str, *extra: str
+    tmp_path: Path, concept_gate: str, *extra: str, guidelines_gate: str = "auto_approve"
 ) -> tuple[Orchestrator, ProjectFolder, FakeTextAdapter]:
     config = CONFIG_YAML.replace("concept: auto_approve", f"concept: {concept_gate}")
+    config = config.replace("guidelines: auto_approve", f"guidelines: {guidelines_gate}")
     orchestrator, folder, text, _coding = setup_orchestrator(tmp_path, config_text=config)
     text.keep_pending(0)
     texts = [NO_BLOCKING, READY_CONCEPT, NO_BLOCKING, ALL_READY_JSON, GUIDELINES_TEXT, CONFLICT]
@@ -68,7 +71,7 @@ def test_an_approved_change_is_shown_with_its_reason_and_frozen(tmp_path: Path) 
 
 
 def test_a_rejected_change_keeps_the_concept_and_adapts_the_guidelines(tmp_path: Path) -> None:
-    orchestrator, folder, text = _setup(tmp_path, "interactive", GUIDELINES_TEXT)
+    orchestrator, folder, text = _setup(tmp_path, "interactive", GUIDELINES_TEXT, NO_CONFLICT)
 
     def answer(artifact: str) -> GateResponse:
         if "proposes to change" in artifact:
@@ -112,7 +115,7 @@ stop_after_active_phase: true
 
 def test_phasing_follows_an_edited_concept_and_keeps_the_active_phase(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
-    folder.write_text(folder.harness_config_yaml, CONFIG_YAML)
+    folder.write_text(folder.harness_config_yaml, CONFIG_YAML + "  phasing: concept_decides\n")
     folder.write_text(
         folder.spec_phasing_yaml,
         "phases:\n- {id: phase-1, active: false}\n- {id: phase-2, active: true}\n"
@@ -138,6 +141,73 @@ def test_a_concept_without_a_phasing_section_leaves_the_file(tmp_path: Path, con
     folder.write_text(folder.spec_phasing_yaml, "phases: []\n")
     folder.write_text(folder.spec_concept_md, concept)
 
-    sync_phasing(folder)
+    sync_phasing(folder, "single")
 
     assert folder.read_text(folder.spec_phasing_yaml) == "phases: []\n"
+
+
+def test_later_rewrites_still_keep_the_concept_and_earlier_feedback(tmp_path: Path) -> None:
+    extra = (GUIDELINES_TEXT, CONFLICT, GUIDELINES_TEXT, CONFLICT)
+    orchestrator, folder, text = _setup(
+        tmp_path, "interactive", *extra, guidelines_gate="interactive"
+    )
+    answers = iter(["reject", "approve"])
+
+    def answer(artifact: str) -> GateResponse:
+        if "proposes to change" in artifact:
+            return GateResponse("reject", feedback="keep REST")
+        if artifact.startswith("# Guidelines") and next(answers, "") == "reject":
+            return GateResponse("reject", feedback="add linting")
+        return GateResponse("approve")
+
+    orchestrator.gate_io = answer
+
+    orchestrator.run()
+
+    prompts = [
+        prompt
+        for (prompt, _files), (name, _v) in zip(text.calls, text.templates, strict=True)
+        if name == "guidelines"
+    ]
+    assert len(prompts) == 3
+    assert "add linting" in prompts[2] and "keep REST" in prompts[2]
+    assert read_change(folder) is not None
+    assert _frozen_concept(folder) == READY_CONCEPT
+
+
+@pytest.mark.parametrize(
+    ("edit", "frozen"),
+    [(READY_CONCEPT, READY_CONCEPT), (REVISED + "\nMine.\n", REVISED + "\nMine.\n")],
+)
+def test_an_edited_change_rewrites_the_guidelines(tmp_path: Path, edit: str, frozen: str) -> None:
+    orchestrator, folder, text = _setup(tmp_path, "interactive", GUIDELINES_TEXT, NO_CONFLICT)
+
+    def answer(artifact: str) -> GateResponse:
+        if "proposes to change" in artifact:
+            return GateResponse("edit", edited_artifact=edit)
+        return GateResponse("approve")
+
+    orchestrator.gate_io = answer
+
+    orchestrator.run()
+
+    assert [name for name, _v in text.templates].count("guidelines") == 2
+    assert _frozen_concept(folder) == frozen
+
+
+def test_a_proposal_with_unusable_phasing_is_not_taken(tmp_path: Path) -> None:
+    broken = REVISED.replace("No phasing is needed for this project.", "Later, maybe.")
+    conflict = CONFLICT.replace(json.dumps(REVISED), json.dumps(broken))
+    orchestrator, folder, text = _setup(tmp_path, "auto_approve", GUIDELINES_TEXT, NO_CONFLICT)
+    text.keep_pending(5)
+    text.queue(
+        *[
+            GenerationResult(text=t, usage=TokenUsage(1, 1))
+            for t in (conflict, GUIDELINES_TEXT, NO_CONFLICT)
+        ]
+    )
+    text.queue(*single_epic_script())
+
+    orchestrator.run()
+
+    assert folder.read_text(folder.spec_concept_md) == READY_CONCEPT
