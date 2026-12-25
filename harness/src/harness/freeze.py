@@ -6,6 +6,7 @@ change produces a new version and invalidates anything built on an older one.
 """
 
 import hashlib
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import yaml
@@ -58,7 +59,9 @@ def _next_free_version(folder: ProjectFolder, base_version: str) -> str:
     return candidate
 
 
-def freeze_spec(folder: ProjectFolder, clock: Clock) -> FrozenSpec:
+def freeze_spec(
+    folder: ProjectFolder, clock: Clock, *, before_commit: Callable[[str], None] | None = None
+) -> FrozenSpec:
     """Snapshot the current `concept.md` + `guidelines.md` into a new,
     immutable `spec/.lock/<version>/` directory. If a freeze already exists
     for this exact clock tick, a distinct suffixed version is used instead of
@@ -92,7 +95,10 @@ def freeze_spec(folder: ProjectFolder, clock: Clock) -> FrozenSpec:
     if checks_text is not None:
         folder.write_text(version_dir / "checks.yaml", checks_text)
         checks_hash = _sha256(checks_text)
-    folder.write_json(
+    if before_commit is not None:
+        before_commit(version)
+    # the manifest is written last: a version without it is incomplete (PBH-43)
+    folder.write_json_atomic(
         version_dir / "manifest.json",
         {
             "version": version,
@@ -177,7 +183,9 @@ def latest_version(folder: ProjectFolder) -> str | None:
     frozen yet. Timestamp version strings sort lexicographically by time."""
     if not folder.spec_lock_dir.exists():
         return None
-    versions = sorted(p.name for p in folder.spec_lock_dir.iterdir() if p.is_dir())
+    versions = sorted(
+        p.name for p in folder.spec_lock_dir.iterdir() if (p / "manifest.json").is_file()
+    )
     return versions[-1] if versions else None
 
 

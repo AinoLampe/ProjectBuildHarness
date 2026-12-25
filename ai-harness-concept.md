@@ -734,6 +734,11 @@ be authored as the first implementation ticket of the harness itself.)
 - **Review-gate failure** → retry up to the budget, then escalate to the user.
 - **Crash / interruption** → resume from `progress.json`; completed, unchanged
   units are skipped; the first incomplete unit is re-run.
+- **Interrupted stage** → a stage counts as created only when all its steps have
+  finished. It is marked in `journal/unfinished-stages.json` while it runs; an
+  interrupted stage runs again and its partial output is moved to
+  `spec/.invalidated/`. A spec version without `manifest.json` (written last) is not
+  a freeze and is replaced.
 - **New increment** → a changed `requirements.md` starts a new increment; the previous
   spec is archived under `spec/.history/<increment>/`. A new increment is **refused**
   while any escalation is open.

@@ -231,6 +231,9 @@ def _active_phase_from_yaml(phasing_yaml_text: str) -> str | None:
     return None
 
 
+_MAX_FILE_NAME_BYTES = 200
+
+
 @dataclass
 class TicketsStage:
     folder: ProjectFolder
@@ -394,36 +397,47 @@ class TicketsStage:
         tickets_by_epic: dict[str, list[str]] = {
             epic_id: [t.id for t in scoped_tickets if t.epic == epic_id] for epic_id in epic_order
         }
-        written: list[Path] = []
+        # PBH-43: every file is rendered and checked before the first is written
         overview_path = folder.spec_tickets_dir / "000-overview.md"
-        folder.write_text(overview_path, render_overview_md(plan, epic_order, tickets_by_epic))
-        written.append(overview_path)
-        epic_paths: list[Path] = []
-        for epic_id in epic_order:
-            epic = epics[epic_id]
-            epic_path = folder.spec_epic_md(epic.id, epic.slug)
-            folder.write_text(epic_path, render_epic_md(epic, tickets_by_epic[epic_id]))
-            epic_paths.append(epic_path)
-        for ticket in scoped_tickets:
-            path = folder.spec_tickets_dir / f"{ticket.id}-{ticket.slug}.md"
-            if not path.resolve().is_relative_to(folder.spec_tickets_dir.resolve()):
-                raise StageError(f"refusing to write ticket file outside spec/tickets/: {path}")
-            folder.write_text(path, render_ticket_md(ticket))
-            written.append(path)
-
+        overview = (overview_path, render_overview_md(plan, epic_order, tickets_by_epic))
+        epic_files = [
+            (
+                folder.spec_epic_md(epics[e].id, epics[e].slug),
+                render_epic_md(epics[e], tickets_by_epic[e]),
+            )
+            for e in epic_order
+        ]
+        ticket_files = [
+            (folder.spec_tickets_dir / f"{t.id}-{t.slug}.md", render_ticket_md(t))
+            for t in scoped_tickets
+        ]
         # T-540: a deferred-phase ticket is archived, not discarded, so
         # `harness phase --next` can promote it later without re-generating
         # Stage 2 output.
-        deferred_written: list[Path] = []
-        for ticket in deferred_tickets:
-            phase_dir = folder.spec_tickets_deferred_phase_dir(ticket.phase or "unphased")
-            path = phase_dir / f"{ticket.id}-{ticket.slug}.md"
-            if not path.resolve().is_relative_to(folder.spec_tickets_deferred_dir.resolve()):
-                raise StageError(
-                    f"refusing to write deferred ticket file outside {phase_dir}: {path}"
-                )
-            folder.write_text(path, render_ticket_md(ticket))
-            deferred_written.append(path)
+        deferred_files = [
+            (
+                folder.spec_tickets_deferred_phase_dir(t.phase or "unphased")
+                / f"{t.id}-{t.slug}.md",
+                render_ticket_md(t),
+            )
+            for t in deferred_tickets
+        ]
+        for files, root in (
+            (ticket_files, folder.spec_tickets_dir),
+            (epic_files, folder.spec_tickets_epics_dir),
+            (deferred_files, folder.spec_tickets_deferred_dir),
+        ):
+            for path, _text in files:
+                if not path.resolve().is_relative_to(root.resolve()):
+                    raise StageError(f"refusing to write ticket file outside {root}: {path}")
+                if len(path.name.encode("utf-8")) > _MAX_FILE_NAME_BYTES:
+                    raise StageError(f"ticket file name is too long: {path.name}")
+
+        for path, text in (overview, *epic_files, *ticket_files, *deferred_files):
+            folder.write_text(path, text)
+        written = [overview_path, *(path for path, _ in ticket_files)]
+        epic_paths = [path for path, _ in epic_files]
+        deferred_written = [path for path, _ in deferred_files]
 
         zip_path = folder.root / "tickets.zip"
         with zipfile.ZipFile(zip_path, "w") as archive:

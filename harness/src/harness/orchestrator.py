@@ -18,6 +18,7 @@ from harness.adapters.claude_cli import UsageLimitReached
 from harness.adapters.coding import AgentResult, CodingAgentAdapter, InspectorAdapter
 from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, TextStageAdapter
 from harness.budget import BudgetGuard, estimate_tokens_from_text
+from harness.completion import stage_steps, unfinished_stages
 from harness.config import HarnessConfig, ModelRoute
 from harness.contracts import InterviewAnswers, InterviewRound
 from harness.core.clock import Clock
@@ -654,9 +655,13 @@ class Orchestrator:
         if unchanged:
             return current_version
 
-        new_version = freeze_spec(self.folder, self.clock).version
-        self._invalidate_downstream_of_freeze(current_version, new_version)
-        return new_version
+        # invalidate before the freeze is committed: an interruption in between
+        # leaves an incomplete freeze, and the next run does both again (PBH-43)
+        return freeze_spec(
+            self.folder,
+            self.clock,
+            before_commit=lambda new: self._invalidate_downstream_of_freeze(current_version, new),
+        ).version
 
     def _invalidate_downstream_of_freeze(self, old_version: str, new_version: str) -> None:
         """Move tickets and `tickets.zip` aside into
@@ -848,8 +853,13 @@ class Orchestrator:
         to what is already on disk, without regenerating. Only a rejection
         triggers regeneration: once, with the rejection's feedback; a second
         rejection propagates and halts the run (bounded, no thrashing)."""
+        feedback: str | None = None
+        if stage in unfinished_stages(self.folder):
+            # an interrupted regeneration after a rejection keeps its feedback
+            feedback = self._rejection_feedback(stage)
+            self._set_aside_partial_output(stage)
         if not path.exists():
-            generate(None)
+            self._generate_stage(stage, generate, feedback)
         if self._stage_is_approved(stage, path):
             return
         # a callable policy is resolved *after* generation (the survey's
@@ -858,8 +868,50 @@ class Orchestrator:
         try:
             self._apply_gate_to_file(stage, path, resolve())
         except GateRejected as exc:
-            generate(str(exc))
+            self._generate_stage(stage, generate, str(exc))
             self._apply_gate_to_file(stage, path, resolve())
+
+    def _generate_stage(
+        self, stage: str, generate: Callable[[str | None], None], feedback: str | None
+    ) -> None:
+        with stage_steps(self.folder, stage):
+            generate(feedback)
+
+    def _rejection_feedback(self, stage: str) -> str | None:
+        outcome = latest_gate_outcome(self.folder, stage)
+        if outcome is None or outcome.decision != "reject":
+            return None
+        if outcome.increment not in (None, active_increment(self.folder)):
+            return None
+        return outcome.feedback
+
+    def _set_aside_partial_output(self, stage: str) -> None:
+        """An interrupted stage (PBH-43) starts over; what it had written is
+        moved to `spec/.invalidated/`, never deleted."""
+        folder = self.folder
+        outputs = {
+            "requirements": [
+                folder.spec_requirements_normalised_md,
+                folder.spec_requirements_normalised_json,
+            ],
+            "survey": [folder.spec_project_state_md, folder.spec_project_state_json],
+            "concept": [
+                folder.spec_concept_md,
+                folder.spec_open_questions_md,
+                folder.spec_phasing_yaml,
+            ],
+            "guidelines": [folder.spec_guidelines_md, folder.spec_checks_yaml],
+            "tickets": [folder.spec_tickets_dir, folder.root / "tickets.zip"],
+        }.get(stage, [])
+        version = f"interrupted-{self.clock.now().strftime('%Y%m%dT%H%M%SZ')}"
+        partial = [path for path in outputs if path.exists()]
+        for path in partial:
+            self._move_aside(version, path, path.name)
+        if partial:
+            self.on_notice(
+                f"the {stage} stage did not finish last time and runs again; what it had "
+                f"written is in spec/.invalidated/{version}/"
+            )
 
     def _survey_policy(self) -> GatePolicy:
         """The survey gate is skipped for a greenfield folder (T-610)."""
