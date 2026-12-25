@@ -536,6 +536,17 @@ after an edit of the ticket or a rebuild nothing is closed any more. Failed
 tests, lint or type checks cannot be closed. All other answers are passed on as an
 instruction only; the harness does not split or change tickets itself.
 
+**Differences in the final check (§10.6).** When the final check finds unmet
+requirements, the run finishes its work and ends with a warning (exit 4). The check does
+not count as done, and every further `harness run` shows the difference until the user
+answers with `harness resolve` (no `--ticket`):
+
+- `--choose 1`: the next run writes one more epic with tickets for the missing
+  requirements, implements and reviews them and repeats the check. `requirements.md` stays
+  as it is and finished tickets stay finished. Without this choice no ticket is created.
+- `--choose 2` or `--answer "..."`: the check runs again and is told what was accepted; an
+  accepted difference is not reported again.
+
 ### 10.5 Journals (human- and machine-readable)
 
 - **DECISIONS.md / decisions.json** — every conflict and the reasoning, so a

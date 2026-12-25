@@ -409,7 +409,13 @@ class Proposal(BaseModel):
     title: str
     description: str
     action: Literal[
-        "accept_argument", "waive", "split_ticket", "change_approach", "amend_criteria", "other"
+        "accept_argument",
+        "waive",
+        "split_ticket",
+        "change_approach",
+        "amend_criteria",
+        "add_tickets",
+        "other",
     ] = "other"
     finding_ids: list[str] = []
 

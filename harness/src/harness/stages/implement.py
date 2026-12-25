@@ -40,8 +40,16 @@ from harness.dag import (
     parallel_batches_grouped,
     topological_order_grouped,
 )
+from harness.drift import (
+    DRIFT,
+    decision_section,
+    drift_proposals,
+    is_open,
+    latest_drift,
+    without_accepted,
+)
 from harness.folder import ProjectFolder
-from harness.freeze import is_stale, read_frozen
+from harness.freeze import FrozenSpecContent, is_stale, read_frozen
 from harness.journal import (
     CLOSING_ACTIONS,
     AcceptanceBaseline,
@@ -603,6 +611,87 @@ class ImplementStage:
             },
             template_dir=self.template_dir,
         )
+
+    @staticmethod
+    def _drift_question(context: str) -> str:
+        return (
+            f"{context}. Answer with `harness resolve --choose 1` (additional tickets), "
+            "`--choose 2` (accept) or `--answer`."
+        )
+
+    def _drift_unsettled(self, drift: EscalationRecord | None) -> bool:
+        """Older journals recorded the final check as done even when it found
+        differences; such a record (no round) does not count then."""
+        entries = [e for e in read_progress(self.folder) if e.ticket == FINAL_ACCEPTANCE_MARKER]
+        return drift is not None and bool(entries) and entries[-1].rounds == 0
+
+    def _final_acceptance(
+        self,
+        requirements_text: str,
+        frozen: FrozenSpecContent,
+        epics: list[EpicSpec],
+        drift: EscalationRecord | None,
+    ) -> list[str]:
+        """The final check; returns the open question it raises, if any. It
+        counts as done only when it passes."""
+        folder = self.folder
+        if self.require_tests_green:
+            # T-520/T-670: the increment's regression net, run once —
+            # the activated epic tests are part of the full suite.
+            full_suite = run_objective_checks(self.sandbox, [], self._checks)
+            if not full_suite.all_passed:
+                raise StageError(
+                    "final full-suite regression check failed after all epics closed:\n"
+                    f"{full_suite.output}"
+                )
+        checklist = "\n".join(
+            f"- {line.id} ({line.priority}): {line.text}"
+            for line in parse_requirement_lines(frozen.requirements_text)
+        )
+        prompt = self._render_final_acceptance(
+            requirements_text, frozen.concept_text, epics, checklist
+        ) + decision_section(drift)
+        # read-only: validating the assembled implementation is a judgment
+        # call, not an edit — uses the reviewer path (T-410), never the
+        # write-capable implementer.
+        verdict = self.reviewer.review(
+            FINAL_ACCEPTANCE_MARKER, [folder.src_dir], frozen.concept_text, "", prompt
+        )
+        ledger = verdict.findings
+        if drift is not None and drift.closed:
+            findings = without_accepted(ledger.findings, drift.closed)
+            if findings != ledger.findings:
+                ledger = ledger.model_copy(update={"findings": findings})
+                if not self._blocking(findings):
+                    ledger = ledger.model_copy(update={"verdict": "pass"})
+        ledger = ledger.validate_verdict(self.blocking_severities)
+        summary = "; ".join(f.render() for f in ledger.unresolved()) or "no drift found"
+        if ledger.verdict == "pass":
+            record_progress(
+                folder,
+                ProgressEntry(
+                    timestamp=self.clock.now(),
+                    ticket=FINAL_ACCEPTANCE_MARKER,
+                    summary=summary,
+                    frozen_version=self.frozen_version,
+                    basis=self._bases[FINAL_ACCEPTANCE_MARKER],
+                    rounds=1,
+                ),
+            )
+            return []
+        context = f"final acceptance pass found drift: {summary}"
+        record_escalation(
+            folder,
+            EscalationRecord(
+                timestamp=self.clock.now(),
+                kind=DRIFT,
+                ticket=None,
+                context=context,
+                ledger=ledger.unresolved(),
+                proposals=drift_proposals(ledger.unresolved()),
+            ),
+        )
+        return [self._drift_question(context)]
 
     # -- the review dialogue -------------------------------------------------
 
@@ -1471,56 +1560,14 @@ class ImplementStage:
                 outputs_written=[folder.journal_progress_md, folder.journal_progress_json],
                 blocking_questions=blocking_questions,
             )
-        if FINAL_ACCEPTANCE_MARKER not in completed:
-            if self.require_tests_green:
-                # T-520/T-670: the increment's regression net, run once —
-                # the activated epic tests are part of the full suite.
-                full_suite = run_objective_checks(self.sandbox, [], self._checks)
-                if not full_suite.all_passed:
-                    raise StageError(
-                        "final full-suite regression check failed after all epics closed:\n"
-                        f"{full_suite.output}"
-                    )
-            checklist = "\n".join(
-                f"- {line.id} ({line.priority}): {line.text}"
-                for line in parse_requirement_lines(frozen.requirements_text)
+        drift = latest_drift(folder)
+        if is_open(drift) and drift is not None and drift.proposals:
+            # PBH-44: shown on every run until the user has answered
+            blocking_questions = [self._drift_question(drift.context)]
+        elif FINAL_ACCEPTANCE_MARKER not in completed or self._drift_unsettled(drift):
+            blocking_questions = self._final_acceptance(
+                requirements_text, frozen, epic_specs, drift
             )
-            final_prompt = self._render_final_acceptance(
-                requirements_text, frozen.concept_text, epic_specs, checklist
-            )
-            # read-only: validating the assembled implementation is a judgment
-            # call, not an edit — uses the reviewer path (T-410), never the
-            # write-capable implementer.
-            final_verdict = self.reviewer.review(
-                FINAL_ACCEPTANCE_MARKER, [folder.src_dir], frozen.concept_text, "", final_prompt
-            )
-            final_ledger = final_verdict.findings.validate_verdict(self.blocking_severities)
-            summary = (
-                "; ".join(f.render() for f in final_ledger.unresolved())
-                if final_ledger.unresolved()
-                else "no drift found"
-            )
-            record_progress(
-                folder,
-                ProgressEntry(
-                    timestamp=self.clock.now(),
-                    ticket=FINAL_ACCEPTANCE_MARKER,
-                    summary=summary,
-                    frozen_version=self.frozen_version,
-                    basis=self._bases[FINAL_ACCEPTANCE_MARKER],
-                ),
-            )
-            if final_ledger.verdict != "pass":
-                record_escalation(
-                    folder,
-                    EscalationRecord(
-                        timestamp=self.clock.now(),
-                        kind="drift",
-                        ticket=None,
-                        context=f"final acceptance pass found drift: {summary}",
-                    ),
-                )
-                blocking_questions = [f"Final acceptance pass found drift: {summary}"]
 
         return StageResult(
             outputs_written=[
