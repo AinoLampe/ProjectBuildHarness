@@ -115,7 +115,7 @@ project/
     phasing.yaml             # declared phases + active phase (single-phase by default)
     tickets/
       000-overview.md        # index ticket: epics, DAG, build order, conventions
-      epics/E0N-<slug>.md    # one file per epic (goal, scenarios, requirement ids)
+      epics/E0N-<slug>.md    # one file per epic (goal, scenarios, requirement ids); slugs: a-z, 0-9, hyphens
       epics/E0N/acceptance/  # pending end-to-end acceptance tests (T-670)
       010-*.md ...           # one ticket per problem
     .lock/                   # frozen, versioned spec snapshots

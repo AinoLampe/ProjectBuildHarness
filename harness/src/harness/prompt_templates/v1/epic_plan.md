@@ -41,7 +41,7 @@ Rules:
 Respond with exactly one JSON object, no prose, no fencing:
 
 {"overview_md": "...",
- "epics": [{"id": "E01", "slug": "kebab-case", "goal": "...", "capability": "...",
+ "epics": [{"id": "E01", "slug": "kebab-case (a-z, 0-9, hyphens)", "goal": "...", "capability": "...",
             "acceptance_scenarios": ["Given ... When ... Then ..."],
             "depends_on_epics": [], "definition_of_done": "...",
             "requirement_ids": ["R-001"]}]}
