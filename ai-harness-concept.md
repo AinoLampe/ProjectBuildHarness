@@ -739,7 +739,10 @@ be authored as the first implementation ticket of the harness itself.)
   guidelines, `--from tickets`), or with `--from implement`, they are moved to
   `spec/.invalidated/<version>/journal/` and every ticket and epic gate is
   implemented and reviewed again. The code stays; in such a rebuild an epic
-  acceptance test that already passes is not a finding.
+  acceptance test that already passes is not a finding. Acceptance tests the earlier
+  build added to `tests/e2e/` are moved aside with the results. A hand-edited ticket
+  or epic is noticed by the hash kept with its result and is built again. (Open
+  escalations are not yet tied to a build; see PBH-46.)
 - **Interrupted stage** → a stage counts as created only when all its steps have
   finished. It is marked in `journal/unfinished-stages.json` while it runs; an
   interrupted stage runs again and its partial output is moved to

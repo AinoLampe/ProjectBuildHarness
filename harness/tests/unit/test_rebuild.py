@@ -1,12 +1,19 @@
 """PBH-38: results belong to the tickets they were made from."""
 
+import shutil
 from pathlib import Path
 
 import pytest
 
 from harness.adapters.text import GenerationResult
-from harness.completion import is_rebuild
+from harness.completion import (
+    built_units,
+    finish_set_aside,
+    record_activated_tests,
+    set_aside_results,
+)
 from harness.core.clock import FrozenClock
+from harness.core.errors import AgentCallFailed
 from harness.folder import ProjectFolder
 from harness.journal import read_progress
 from harness.orchestrator import Orchestrator
@@ -33,7 +40,7 @@ def _finished_project(tmp_path: Path, parallel: bool) -> str:
     config = PARALLEL_CONFIG if parallel else CONFIG_YAML
     orchestrator, folder = build(tmp_path, config, ParallelAgent(clean_files()))
     assert not orchestrator.run().halted
-    assert not is_rebuild(folder)
+    assert not built_units(folder)
     return config
 
 
@@ -90,7 +97,7 @@ def test_an_unchanged_project_repeats_no_finished_unit(tmp_path: Path, parallel:
     assert not orchestrator.run().halted
 
     assert agent.calls == []
-    assert not is_rebuild(folder)
+    assert not built_units(folder)
 
 
 @pytest.mark.parametrize("rebuild", [False, True])
@@ -106,9 +113,66 @@ def test_a_green_acceptance_baseline_is_a_finding_only_in_a_first_build(
         sandbox=RootSandbox(tmp_path),  # every command is green
         reviewer=AlwaysPassReviewer(),
     )
-    stage._rebuild = rebuild  # pyright: ignore[reportPrivateUsage]
+    stage._rebuilt = {"E01::acceptance-test"} if rebuild else set()  # pyright: ignore[reportPrivateUsage]
     epic = EpicSpec(id="E01", path=tmp_path, depends_on_epics=[], ticket_ids=[], scenarios=[])
 
     _objective, findings = stage._acceptance_objective(epic)  # pyright: ignore[reportPrivateUsage]
 
     assert [f.id for f in findings] == ([] if rebuild else ["F-OBJ-B1"])
+
+
+@_MODES
+def test_a_hand_edited_ticket_is_implemented_again(tmp_path: Path, parallel: bool) -> None:
+    config = _finished_project(tmp_path, parallel)
+    ticket = next((tmp_path / "project" / "spec" / "tickets").glob("010-*.md"))
+    ticket.write_text(ticket.read_text("utf-8") + "\nAlso log it.\n", encoding="utf-8")
+
+    orchestrator, folder, agent = _second_run(tmp_path, config, [])
+    assert not orchestrator.run().halted
+
+    assert [unit for _kind, unit, _dir, _prompt in agent.calls] == ["T-010"]
+    again = [e.ticket for e in read_progress(folder)][len(UNITS) :]
+    assert sorted(again) == ["E01::close", "T-010", "__final_acceptance__"]
+
+    orchestrator, folder, agent = _second_run(tmp_path, config, [])
+    assert not orchestrator.run().halted
+    assert agent.calls == []
+
+
+@_MODES
+def test_an_interrupted_run_is_resumed_without_repeating_units(
+    tmp_path: Path, parallel: bool
+) -> None:
+    config = PARALLEL_CONFIG if parallel else CONFIG_YAML
+    failing = ParallelAgent(clean_files(), fail={"T-020": AgentCallFailed("limit")})
+    orchestrator, _folder = build(tmp_path, config, failing)
+    assert orchestrator.run().halted
+
+    orchestrator, _folder, agent = _second_run(tmp_path, config, [])
+    assert not orchestrator.run().halted
+
+    assert [unit for _kind, unit, _dir, _prompt in agent.calls] == ["T-020"]
+
+
+def test_interrupted_moves_are_completed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = ProjectFolder(tmp_path)
+    folder.write_json_atomic(folder.journal_progress_json, [])
+    folder.write_text(folder.journal_unit_dir("T-010") / "round-01-review.json", "{}")
+    test = folder.tests_e2e_dir("E01") / "test_e01.py"
+    folder.write_text(test, "")
+    record_activated_tests(folder, "E01", [test])
+    destination = folder.spec_invalidated_dir / "x"
+
+    def _interrupt(source: str, target: str) -> None:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        patched.setattr(shutil, "move", _interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            set_aside_results(folder, destination)
+    finish_set_aside(folder)
+
+    assert not test.exists() and not folder.journal_progress_json.exists()
+    assert (destination / "tests" / "e2e" / "E01" / "test_e01.py").is_file()
+    assert (destination / "journal" / "tickets" / "T-010").is_dir()
+    assert "T-010" in built_units(folder)

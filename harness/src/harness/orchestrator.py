@@ -18,7 +18,12 @@ from harness.adapters.claude_cli import UsageLimitReached
 from harness.adapters.coding import AgentResult, CodingAgentAdapter, InspectorAdapter
 from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, TextStageAdapter
 from harness.budget import BudgetGuard, estimate_tokens_from_text
-from harness.completion import set_aside_results, stage_steps, unfinished_stages
+from harness.completion import (
+    finish_set_aside,
+    set_aside_results,
+    stage_steps,
+    unfinished_stages,
+)
 from harness.config import HarnessConfig, ModelRoute
 from harness.contracts import InterviewAnswers, InterviewRound
 from harness.core.clock import Clock
@@ -469,6 +474,7 @@ class Orchestrator:
         )
 
     def _run_stages(self, completed: list[str]) -> OrchestratorResult:
+        finish_set_aside(self.folder)
         try:
             self._ensure_increment()
         except EscalationRequired as exc:
@@ -586,6 +592,7 @@ class Orchestrator:
             self.folder.spec_tickets_dir,
             self.folder.root / "tickets.zip",
             self.folder.spec_lock_dir,
+            journal / "build.json",
             journal / "PROGRESS.md",
             journal / "progress.json",
             journal / "tickets",
