@@ -9,6 +9,7 @@ what stopping a whole run needs.
 
 import contextlib
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -127,6 +128,36 @@ def _remove_container(name: str) -> None:
         )
 
 
+def resolved(argv: Sequence[str]) -> list[str]:
+    """Windows only finds `.exe` files by name; `claude` installed by npm is
+    `claude.cmd` (PBH-61). A launcher in the current directory, which may be
+    the project, is not used, and a batch file gets no argument that `cmd.exe`
+    would interpret."""
+    command = list(argv)
+    if sys.platform != "win32":
+        return command
+    found = shutil.which(command[0])
+    if found is None:
+        return command
+    if Path(found).parent.resolve() == Path.cwd().resolve() and Path(command[0]).parent == Path():
+        raise OSError(f"refusing to run {found} from the current directory")
+    if found.lower().endswith((".cmd", ".bat")):
+        for argument in command[1:]:
+            if _unsafe_for_cmd(argument):
+                raise OSError(f"{found} cannot safely be given the argument {argument!r}")
+    command[0] = found
+    return command
+
+
+def _unsafe_for_cmd(argument: str) -> bool:
+    """`%VAR%` expands even in quotes; the other characters act in an argument
+    that is passed unquoted, that is, one without white space."""
+    if any(c in argument for c in '%"\r\n'):
+        return True
+    quoted = " " in argument or "\t" in argument
+    return not quoted and any(c in argument for c in "&|<>^")
+
+
 def _named(argv: Sequence[str]) -> tuple[list[str], str | None]:
     """A `docker run` gets a name, so that its container can be removed."""
     command = list(argv)
@@ -164,7 +195,7 @@ def run_process(
             if _stopping.is_set():
                 raise ProcessStopped("the run is being stopped")
             process = subprocess.Popen(  # noqa: S603 -- argv is built, never a shell string
-                command,
+                resolved(command),
                 cwd=cwd,
                 env=environment,
                 stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,

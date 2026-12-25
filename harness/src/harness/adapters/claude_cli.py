@@ -18,6 +18,7 @@ from datetime import UTC, datetime
 from typing import Literal, cast
 
 from harness.core.errors import AdapterError
+from harness.processes import run_process
 
 # Credentials that would take precedence over (or bypass) the subscription
 # login — removed from every `claude` subprocess in subscription mode, or the
@@ -171,9 +172,7 @@ def _run(
 
 
 def _default_preflight_runner(command: list[str]) -> "subprocess.CompletedProcess[str]":
-    return subprocess.run(  # noqa: S603 -- fixed argv, no shell
-        command, capture_output=True, text=True, check=False, timeout=60, env=scrubbed_env()
-    )
+    return run_process(command, timeout=60, env=scrubbed_env())
 
 
 def preflight_subscription(

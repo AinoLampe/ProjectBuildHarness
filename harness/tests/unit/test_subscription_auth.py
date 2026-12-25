@@ -230,7 +230,7 @@ def test_default_preflight_runner_scrubs_the_environment(
         seen.append(kwargs["env"])
         return done("2.1.5\n" if command[1] == "--version" else status_json())
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr("harness.adapters.claude_cli.run_process", fake_run)
     preflight_subscription()
     assert len(seen) == 2
     assert all(isinstance(e, dict) and "ANTHROPIC_API_KEY" not in e for e in seen)

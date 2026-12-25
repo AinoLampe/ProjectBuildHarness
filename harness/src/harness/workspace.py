@@ -11,6 +11,7 @@ written only at the project root, under a lock (PBH-7).
 Requires the `git` binary. Sequential mode never touches this module.
 """
 
+import os
 import re
 import subprocess
 from collections.abc import Sequence
@@ -76,12 +77,15 @@ class Workspace:
 
     # -- git helpers ---------------------------------------------------------
 
-    def git(self, *args: str, cwd: Path | None = None, check: bool = True) -> str:
+    def git(
+        self, *args: str, cwd: Path | None = None, check: bool = True, strip: bool = True
+    ) -> str:
         completed = subprocess.run(  # noqa: S603 -- fixed argv, never a shell string
             ["git", *_GIT_IDENTITY, *args],
             cwd=cwd or self.root,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if check and completed.returncode != 0:
@@ -89,7 +93,9 @@ class Workspace:
                 f"git {' '.join(args)} failed ({completed.returncode}): "
                 f"{(completed.stderr or completed.stdout).strip()}"
             )
-        return completed.stdout.strip() if check else completed.stdout + completed.stderr
+        if not check:
+            return completed.stdout + completed.stderr
+        return completed.stdout.strip() if strip else completed.stdout
 
     def _git_ok(self, *args: str, cwd: Path | None = None) -> bool:
         return (
@@ -97,7 +103,8 @@ class Workspace:
                 ["git", *_GIT_IDENTITY, *args],
                 cwd=cwd or self.root,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             ).returncode
             == 0
@@ -241,7 +248,8 @@ class Workspace:
             ],
             cwd=merge_session.path,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         conflicts = self.conflicted_files(merge_session)
@@ -252,14 +260,18 @@ class Workspace:
         return conflicts
 
     def conflicted_files(self, session: Session) -> list[str]:
-        out = self.git("diff", "--name-only", "--diff-filter=U", cwd=session.path)
-        return sorted(line for line in out.splitlines() if line)
+        # -z: otherwise git quotes names with special characters
+        out = self.git(
+            "diff", "--name-only", "-z", "--diff-filter=U", cwd=session.path, strip=False
+        )
+        return sorted(name for name in out.split("\0") if name)
 
     def leftover_markers(self, session: Session, paths: list[str]) -> list[str]:
         """Of `paths`, those still containing conflict markers."""
         bad: list[str] = []
         for rel in paths:
-            file = session.path / rel
+            # git's names are UTF-8, whatever the filesystem encoding is called
+            file = session.path / os.fsdecode(rel.encode("utf-8"))
             if not file.is_file():
                 continue
             text = file.read_text(encoding="utf-8", errors="replace")
