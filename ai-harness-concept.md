@@ -785,6 +785,11 @@ changes. Templates exist for: Stage 1a brainstorm, Stage 1a concept-write, Stage
 Stage 3 bootstrap, and Stage 3 review-gate. (Optimised first drafts of these can
 be authored as the first implementation ticket of the harness itself.)
 
+A text stage also declares its input documents. A document the rendered prompt already
+contains (its placeholder on lines of its own) is not sent a second time; one it does not
+contain, for example with an own template without the placeholder, or when the model is
+asked again after an invalid answer, is attached ahead of the prompt under its file name.
+
 ---
 
 ## 16. Failure handling and resumability

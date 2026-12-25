@@ -16,7 +16,7 @@ from typing import Protocol, cast
 import anthropic
 import httpx
 
-from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, TokenUsage
+from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, TokenUsage, compose_message
 from harness.core.errors import AdapterError, AnswerTruncated
 
 __all__ = ["DEFAULT_MAX_TOKENS", "AnthropicTextAdapter"]  # the constant is re-exported (T-710)
@@ -134,7 +134,7 @@ class AnthropicTextAdapter:
         template_name: str = "",
         template_version: str = "",
     ) -> GenerationResult:
-        content = self._compose_message(prompt, files)
+        content = compose_message(prompt, files)
         message = self._create_with_retry(content)
 
         if message.stop_reason == "max_tokens":
@@ -179,10 +179,3 @@ class AnthropicTextAdapter:
                     ) from exc
                 self._sleep(_BACKOFF_BASE_SECONDS * (2**attempt))
         raise AdapterError(f"Anthropic API call failed after {_MAX_ATTEMPTS} attempts")
-
-    @staticmethod
-    def _compose_message(prompt: str, files: dict[str, str]) -> str:
-        if not files:
-            return prompt
-        file_blocks = "\n\n".join(f"--- {name} ---\n{text}" for name, text in files.items())
-        return f"{file_blocks}\n\n{prompt}"
