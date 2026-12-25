@@ -21,7 +21,23 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from harness.core.errors import SandboxError
+from harness.core.errors import SandboxError, SandboxSetupError
+
+# `docker run` exit codes that do not come from the command: 125 = Docker
+# itself failed, 126 = the command cannot be run, 127 = the command is missing.
+_SETUP_EXIT_CODES = {
+    125: "Docker could not start the container",
+    126: "a command cannot be run in the container",
+    127: "a command is missing in the container",
+}
+# 126/127 can also come from inside a test run (a script calling something the
+# code under test has not provided yet); only Docker's own report, about the
+# command it was asked to start, is a setup problem.
+_DOCKER_REPORT = "docker: Error response"
+# What the docker client prints when it cannot reach the daemon; some versions
+# exit with 1 then, like a failing test.
+_DAEMON_MESSAGES = ("failed to connect to the docker API", "Cannot connect to the Docker daemon")
+_PROBE_TIMEOUT_S = 60.0
 
 
 @dataclass(frozen=True)
@@ -91,6 +107,39 @@ class Sandbox:
             raise SandboxError(f"path {resolved} is outside the confined root {self._root}")
         return resolved
 
+    def preflight(self) -> None:
+        """Check, before any paid call, that Docker runs and the configured
+        image is available (pulling it if it is not local yet). Raises
+        `SandboxSetupError` with what to do (PBH-40)."""
+        info = self._docker(["info"], _PROBE_TIMEOUT_S)
+        if info.exit_code != 0:
+            raise SandboxSetupError(
+                f"Docker is not running or not reachable. Start Docker and try again.\n"
+                f"{info.stderr.strip()[-500:]}"
+            )
+        image = self._container_image
+        if self._docker(["image", "inspect", image], _PROBE_TIMEOUT_S).exit_code == 0:
+            return
+        pulled = self._docker(["pull", image], self._default_timeout_s)
+        if pulled.exit_code != 0:
+            raise SandboxSetupError(
+                f"the container image {image} is not available. Build or pull it, or set "
+                f"sandbox.container_image in harness.config.yaml.\n{pulled.stderr.strip()[-500:]}"
+            )
+
+    def _docker(self, args: list[str], timeout_s: float) -> CommandResult:
+        """A docker management command (not a `run`)."""
+        try:
+            completed = subprocess.run(  # noqa: S603 -- fixed argv, no shell
+                ["docker", *args], capture_output=True, text=True, check=False, timeout=timeout_s
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise SandboxSetupError(
+                f"Docker cannot be used (`docker {args[0]}` failed): {exc}. "
+                "Install and start Docker, then try again."
+            ) from exc
+        return CommandResult(completed.returncode, completed.stdout, completed.stderr)
+
     def build_docker_command(
         self,
         command: list[str],
@@ -159,8 +208,35 @@ class Sandbox:
                 f"sandboxed command {command} timed out after {effective_timeout}s"
             ) from exc
         except OSError as exc:
-            raise SandboxError(f"failed to run sandboxed command via Docker: {exc}") from exc
+            raise SandboxSetupError(f"failed to run sandboxed command via Docker: {exc}") from exc
 
+        self.check_setup(command, completed.returncode, completed.stderr)
         return CommandResult(
             exit_code=completed.returncode, stdout=completed.stdout, stderr=completed.stderr
         )
+
+    def check_setup(self, command: list[str], exit_code: int, stderr: str) -> None:
+        """Raise `SandboxSetupError` if the outcome of a `docker run` of
+        `command` says that the container could not run it at all (PBH-40)."""
+        shown = command[0] if command else "(empty)"
+        problem = _SETUP_EXIT_CODES.get(exit_code)
+        if exit_code in (126, 127) and _DOCKER_REPORT not in stderr:
+            problem = None
+        if exit_code == 1 and "-m" in command[:-1]:
+            # `python -m pytest` without pytest in the image exits 1
+            module = command[command.index("-m") + 1]
+            if f"No module named {module}" in stderr:
+                problem = f"the module {module} is missing in the container"
+        if (
+            problem is None
+            and exit_code != 0
+            and any(message in stderr for message in _DAEMON_MESSAGES)
+            # the command's own output may quote such a message, so ask Docker
+            and self._docker(["info"], _PROBE_TIMEOUT_S).exit_code != 0
+        ):
+            problem = "Docker is not running or not reachable"
+        if problem is not None:
+            raise SandboxSetupError(
+                f"{problem} (`{shown}`, exit code {exit_code}). This is a setup problem, "
+                f"not a test failure.\n{stderr.strip()[-1000:]}"
+            )

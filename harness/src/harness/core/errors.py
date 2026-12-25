@@ -31,6 +31,13 @@ class SandboxError(HarnessError):
     """Raised on a sandbox confinement or execution failure."""
 
 
+class SandboxSetupError(SandboxError):
+    """Raised when the container cannot run a command at all (Docker is not
+    running, the image or the command is missing). This says nothing about the
+    code under test, so it stops the run instead of counting as a failed check
+    (PBH-40)."""
+
+
 class AdapterError(HarnessError):
     """Raised when a provider/agent adapter call fails."""
 

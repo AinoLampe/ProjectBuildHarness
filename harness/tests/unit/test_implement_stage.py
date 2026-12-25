@@ -29,6 +29,9 @@ class ScriptedSandbox(Sandbox):
         super().__init__(root=root)
         self._exit_codes = exit_codes or {}
 
+    def for_root(self, root: Path) -> "ScriptedSandbox":
+        return ScriptedSandbox(root, self._exit_codes)
+
     def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:
         tool = command[0]
         exit_code = self._exit_codes.get(tool, 0)

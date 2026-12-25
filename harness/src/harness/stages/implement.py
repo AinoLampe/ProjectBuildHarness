@@ -878,8 +878,16 @@ class ImplementStage:
             if not checks.e2e_test and checks.test_scope_style == "append_paths":
                 baseline_command.append(rel)
         baseline = self.sandbox.run(baseline_command)
-        expected_red = baseline.exit_code != 0
-        baseline_state = "red, as expected" if expected_red else "GREEN"
+        # PBH-40: red means that tests ran and failed. pytest says so with exit
+        # code 1; other tools only give zero / non-zero.
+        is_pytest = any(Path(part).name in ("pytest", "py.test") for part in baseline_command)
+        expected_red = baseline.exit_code == 1 if is_pytest else baseline.exit_code != 0
+        if expected_red:
+            baseline_state = "red, as expected"
+        elif baseline.exit_code == 0:
+            baseline_state = "GREEN"
+        else:
+            baseline_state = f"tests did not run, exit code {baseline.exit_code}"
         tail = (baseline.stdout + baseline.stderr)[-1500:]
         write_acceptance_baseline(
             self.folder,
@@ -897,7 +905,25 @@ class ImplementStage:
             details={"lint": lint_details},
         )
         extra: list[Finding] = []
-        if not expected_red:
+        if not expected_red and baseline.exit_code != 0:
+            extra.append(
+                Finding(
+                    id="F-OBJ-B1",
+                    severity="major",
+                    category="tests",
+                    location=rel,
+                    description=(
+                        f"the acceptance tests did not run (exit code {baseline.exit_code}: "
+                        "collection error or no tests), so they are not a red baseline:\n"
+                        f"{tail}"
+                    ),
+                    required_action=(
+                        "make every test run and fail; import the code under test inside "
+                        "the test functions"
+                    ),
+                )
+            )
+        elif not expected_red:
             extra.append(
                 Finding(
                     id="F-OBJ-B1",

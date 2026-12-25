@@ -26,6 +26,8 @@ Rules:
 - Never stub, mock or patch the epic's own code; stand in only for things outside the epic.
 - The tests are expected to **fail now** — the code does not exist yet. A test that already
   passes does not test the epic and will be rejected.
+- The tests must **run** and fail. A collection error or "no tests collected" does not count:
+  import the code that does not exist yet inside the test functions, not at module top.
 - Write valid, lint-clean Python (`ruff check` must pass on the directory). Do not touch any
   other file.
 - Report decisions in your report; do not write `DECISIONS.md` yourself. If something is
