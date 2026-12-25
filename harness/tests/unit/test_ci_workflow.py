@@ -34,3 +34,9 @@ def test_workflow_runs_every_check() -> None:
         "uv run pytest",
     ):
         assert command in commands
+
+
+def test_workflow_runs_for_pull_requests() -> None:
+    workflow = cast(dict[object, Any], yaml.safe_load(WORKFLOW.read_text(encoding="utf-8")))
+    # PyYAML (YAML 1.1) reads the bare `on` key as the boolean True.
+    assert "pull_request" in workflow[True]
