@@ -58,6 +58,7 @@ from harness.journal import (
     RunLogEntry,
     active_increment,
     append_run_log,
+    begin_run,
     latest_gate_outcome,
     next_increment_id,
     open_escalations,
@@ -446,6 +447,9 @@ class Orchestrator:
     # Text adapter for Stage 0a when `models.requirements` names its own
     # route; `None` falls back to the concept adapter.
     requirements_adapter: TextStageAdapter | None = None
+
+    def __post_init__(self) -> None:
+        begin_run()  # its budget guard counts from zero (PBH-66)
 
     def run(self) -> OrchestratorResult:
         """Run the pipeline. In subscription mode a hit usage/rate limit is not

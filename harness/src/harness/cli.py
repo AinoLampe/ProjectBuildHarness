@@ -32,6 +32,7 @@ from harness.core.errors import (
     SandboxSetupError,
     StageError,
 )
+from harness.drift import is_open, latest_drift
 from harness.editor import edit_text
 from harness.folder import ProjectFolder
 from harness.freeze import latest_version
@@ -40,11 +41,14 @@ from harness.journal import (
     CLOSING_ACTIONS,
     EscalationRecord,
     GateOutcome,
+    ProgressEntry,
     RoundRecord,
+    RunLogEntry,
     active_increment,
     choose_proposal,
     latest_escalation_for,
     latest_gate_outcome,
+    latest_run,
     open_escalations,
     read_decisions,
     read_increment,
@@ -63,8 +67,10 @@ from harness.processes import stop_on_signals
 from harness.sandbox import Sandbox
 from harness.stages.concept import check_phasing, sync_phasing
 from harness.stages.implement import (
+    FINAL_ACCEPTANCE_MARKER,
     acceptance_unit_id,
     close_unit_id,
+    current_unit_bases,
     parse_epic_file,
     parse_ticket_file,
     plan_parallel_batches,
@@ -463,7 +469,7 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
         if outcome is not None and outcome.increment not in (None, active_increment(folder)):
             outcome = None  # approved for an earlier increment (PBH-46)
         typer.echo(f"  - {stage}: {outcome.decision if outcome is not None else 'pending'}")
-    typer.echo(f"  - implement: {'done' if progress else 'pending'} ({len(progress)} ticket(s))")
+    typer.echo(f"  - implement: {_implementation_state(folder, progress)}")
     _echo_epics(
         folder,
         {entry.ticket for entry in progress},
@@ -475,16 +481,7 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     if not run_log:
         typer.echo("Spend: no runs recorded")
     else:
-        total_spend = spend_total(run_log)
-        cap = config.budget.max_usd_per_run
-        over_warn = " (over warn threshold)" if total_spend >= config.budget.warn_at_usd else ""
-        if config.subscription_mode:
-            typer.echo(
-                f"Usage: ${total_spend:.4f} reported (informational — subscription, "
-                "no USD cap enforced)"
-            )
-        else:
-            typer.echo(f"Spend: ${total_spend:.4f} / ${cap:.4f} cap{over_warn}")
+        _echo_spend(config, run_log)
         for stage, cost in spend_by_stage(run_log).items():
             typer.echo(f"  - {stage}: ${cost:.4f}")
     typer.echo()
@@ -505,6 +502,64 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     typer.echo(f"Decisions: {len(decisions)} entries")
     for decision in decisions:
         typer.echo(f"  - {decision.ticket or 'unscoped'}: {decision.resolution}")
+
+
+def _echo_spend(config: HarnessConfig, run_log: list[RunLogEntry]) -> None:
+    """The limit is per run, so it is compared with the latest run (PBH-66)."""
+    latest = latest_run(run_log)
+    total = spend_total(run_log)
+    label = "Usage" if config.subscription_mode else "Spend"
+    if latest is None:
+        typer.echo(f"{label} (latest run: unknown, the log was written by an older version)")
+    else:
+        spent = spend_total(latest)
+        if config.subscription_mode:
+            typer.echo(
+                f"Usage (latest run): ${spent:.4f} reported (informational — subscription, "
+                "no USD cap enforced)"
+            )
+        else:
+            over = " (over warn threshold)" if spent >= config.budget.warn_at_usd else ""
+            cap = config.budget.max_usd_per_run
+            typer.echo(f"Spend (latest run): ${spent:.4f} / ${cap:.4f} cap{over}")
+    typer.echo(f"{label} (all runs): ${total:.4f}")
+
+
+def _implementation_state(folder: ProjectFolder, progress: list[ProgressEntry]) -> str:
+    """Not started, in progress or finished, counting tickets only: epic gates
+    and the final check are no tickets (PBH-66)."""
+    latest = {entry.ticket: entry for entry in progress}
+    try:
+        bases, plain = current_unit_bases(folder)
+    except StageError as exc:
+        return f"unknown ({exc})"
+
+    def counts(unit: str) -> bool:
+        entry = latest.get(unit)
+        return entry is not None and entry.basis in (None, bases.get(unit), plain.get(unit))
+
+    tickets = [unit for unit in bases if unit.startswith("T-")]
+    done = sum(1 for unit in tickets if counts(unit))
+    final = latest.get(FINAL_ACCEPTANCE_MARKER)
+    drift = latest_drift(folder)
+    # a later difference, or an older journal's record without a round
+    contested = (
+        drift is not None
+        and final is not None
+        and (drift.timestamp > final.timestamp or final.rounds == 0)
+    )
+    if (
+        done == len(tickets)
+        and counts(FINAL_ACCEPTANCE_MARKER)
+        and not is_open(drift)
+        and not contested
+    ):
+        state = "finished"
+    elif progress or _units_in_review(folder):
+        state = "in progress"
+    else:
+        state = "not started"
+    return f"{state} ({done} of {len(tickets)} tickets)"
 
 
 def _backend_summary(config: HarnessConfig) -> str:

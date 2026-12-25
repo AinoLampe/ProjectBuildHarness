@@ -210,6 +210,49 @@ def _section(text: str, name: str) -> str:
     return match.group(1).strip() if match else ""
 
 
+def unit_bases(
+    specs: dict[str, TicketSpec], epics: list[EpicSpec], unmarked: dict[str, str]
+) -> tuple[dict[str, str], dict[str, str]]:
+    """The basis every unit's result must have been made from, and the one
+    accepted from results written before the note about later phases (PBH-60).
+    `epics` carry that note; `unmarked` is their text without it."""
+    bases = {spec.id: basis_of(spec.text) for spec in specs.values()}
+    plain = dict(bases)
+    for epic in epics:
+        texts = [specs[t].text for t in sorted(specs) if specs[t].epic == epic.id]
+        bases[acceptance_unit_id(epic.id)] = basis_of(epic.text)
+        bases[close_unit_id(epic.id)] = basis_of(epic.text, *texts)
+        plain[acceptance_unit_id(epic.id)] = basis_of(unmarked[epic.id])
+        plain[close_unit_id(epic.id)] = basis_of(unmarked[epic.id], *texts)
+    bases[FINAL_ACCEPTANCE_MARKER] = basis_of(*sorted(bases.values()))
+    plain[FINAL_ACCEPTANCE_MARKER] = basis_of(*sorted(plain.values()))
+    return bases, plain
+
+
+def current_unit_bases(folder: ProjectFolder) -> tuple[dict[str, str], dict[str, str]]:
+    """`unit_bases` of the files as they are now; raises `StageError` for a
+    ticket or epic file that cannot be read."""
+    specs = {
+        spec.id: spec
+        for spec in (
+            parse_ticket_file(p, folder.read_text(p) or "")
+            for p in sorted(folder.spec_tickets_dir.glob("*.md"))
+            if p.name != "000-overview.md"
+        )
+    }
+    epics = [
+        parse_epic_file(p, folder.read_text(p) or "")
+        for p in sorted(folder.spec_tickets_epics_dir.glob("E*.md"))
+    ]
+    active = {spec.epic for spec in specs.values()}
+    deferred = deferred_tickets(folder)
+    return unit_bases(
+        specs,
+        [replace(e, text=e.text + epic_note(deferred, e.id)) for e in epics if e.id in active],
+        {e.id: e.text for e in epics},
+    )
+
+
 def parse_epic_file(path: Path, text: str) -> EpicSpec:
     """Read an epic file: id (from the filename), `depends on epics`, the
     ticket ids listed under `### Tickets`, and the acceptance scenarios."""
@@ -1555,19 +1598,7 @@ class ImplementStage:
             folder, all_units=[*units, FINAL_ACCEPTANCE_MARKER], frozen_version=self.frozen_version
         )
         epics_by_id = {epic.id: epic for epic in epic_specs}
-        self._bases = {spec.id: basis_of(spec.text) for spec in specs.values()}
-        for epic in epic_specs:
-            texts = [specs[t].text for t in sorted(specs) if specs[t].epic == epic.id]
-            self._bases[acceptance_unit_id(epic.id)] = basis_of(epic.text)
-            self._bases[close_unit_id(epic.id)] = basis_of(epic.text, *texts)
-        self._bases[FINAL_ACCEPTANCE_MARKER] = basis_of(*sorted(self._bases.values()))
-        # results from before PBH-60 know nothing of the note about later phases
-        plain = {spec_id: self._bases[spec_id] for spec_id in specs}
-        for epic in epic_specs:
-            texts = [specs[t].text for t in sorted(specs) if specs[t].epic == epic.id]
-            plain[acceptance_unit_id(epic.id)] = basis_of(unmarked[epic.id])
-            plain[close_unit_id(epic.id)] = basis_of(unmarked[epic.id], *texts)
-        plain[FINAL_ACCEPTANCE_MARKER] = basis_of(*sorted(plain.values()))
+        self._bases, plain = unit_bases(specs, epic_specs, unmarked)
         outdated = outdated_units(folder, self._bases, plain)
         self._rebuilt = built_units(folder) | outdated
         for epic in epic_specs:
