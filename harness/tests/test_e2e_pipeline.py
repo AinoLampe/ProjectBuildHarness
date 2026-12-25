@@ -60,6 +60,7 @@ No phasing is needed for this project.
 PHASED_CONCEPT = READY_CONCEPT.replace(
     "No phasing is needed for this project.",
     "```yaml\nphases:\n  - id: phase-1\n    name: MVP\n    scope: core\n    active: true\n"
+    "  - id: phase-2\n    name: Later\n    scope: rest\n    active: false\n"
     "stop_after_active_phase: true\n```",
 )
 

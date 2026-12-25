@@ -55,6 +55,7 @@ from harness.journal import (
     record_gate_outcome,
     write_increment,
 )
+from harness.phases import deferred_tickets, later_phase_exists
 from harness.sandbox import Sandbox
 from harness.stages.concept import ConceptStage
 from harness.stages.guidelines import GuidelinesStage, sync_checks_yaml
@@ -538,6 +539,15 @@ class Orchestrator:
             )
         completed.append("implement")
 
+        if self.config.implementation.phasing != "single" and not later_phase_exists(self.folder):
+            skipped = deferred_tickets(self.folder)
+            if skipped:
+                listing = ", ".join(f"{t.name} (phase {t.phase})" for t in skipped)
+                warnings.append(
+                    f"tickets of skipped phases are not implemented: {listing}. Activate the "
+                    "phase with `harness phase --activate <id>`."
+                )
+
         # an unanswered difference ends the run with its warning, not the boundary
         if not is_open(latest_drift(self.folder)) and self._should_stop_at_phase_boundary():
             return OrchestratorResult(
@@ -753,6 +763,8 @@ class Orchestrator:
             return False  # no phase boundary exists in single-phase mode (T-620)
         if self.config.gates.phase_boundary != "stop":
             return False
+        if not later_phase_exists(self.folder):
+            return False  # the last phase ends the build like a single one (PBH-60)
         phasing_text = self.folder.read_text(self.folder.spec_phasing_yaml, required=False)
         if not phasing_text:
             return False

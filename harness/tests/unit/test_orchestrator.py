@@ -321,6 +321,7 @@ def test_phase_boundary_stop_halts_after_implementing_the_active_phase(tmp_path:
     phased_concept = READY_CONCEPT.replace(
         "No phasing is needed for this project.",
         "```yaml\nphases:\n  - id: phase-1\n    name: MVP\n    scope: x\n    active: true\n"
+        "  - id: phase-2\n    name: Later\n    scope: y\n    active: false\n"
         "stop_after_active_phase: true\n```",
     )
     orchestrator, _folder, _text, coding_agent = setup_orchestrator(
