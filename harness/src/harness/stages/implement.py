@@ -11,7 +11,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from harness.adapters.coding import CodingAgentAdapter, InspectorAdapter
+from harness.adapters.coding import AgentResult, CodingAgentAdapter, InspectorAdapter
 from harness.budget import BudgetGuard
 from harness.completion import (
     basis_of,
@@ -962,12 +962,9 @@ class ImplementStage:
                 prompt = prompt.replace(str(self.folder.root), str(self.work_root))
             watched = unit.watch_dir or workdir
             before = self._round_baseline(unit.unit_id, watched)
-            protected = Protected.take(workdir, unit.watch_dir)
-            try:
-                agent_result = adapter.run(workdir, prompt, self.sandbox)
-            finally:
-                # also after a failed call: it may have written before failing
-                tampered = protected.restore(f"{unit_slug(unit.unit_id)}/round-{round_number}")
+            agent_result, tampered = self._guarded_call(
+                adapter, unit, workdir, prompt, round_number
+            )
             if not agent_result.success:
                 # PBH-42: a failed call is not a piece of work to review
                 raise AgentCallFailed(
@@ -1162,6 +1159,26 @@ class ImplementStage:
             write_rounds_basis(self.folder, unit.unit_id, self._bases[unit.unit_id])
         record_round(self.folder, unit.unit_id, 1, None, ledger)
         return DialogueOutcome(None, summary, 1)
+
+    def _guarded_call(
+        self,
+        adapter: CodingAgentAdapter,
+        unit: DialogueUnit,
+        workdir: Path,
+        prompt: str,
+        round_number: int,
+    ) -> tuple[AgentResult, list[str]]:
+        """The implementer call, and which files of the harness it changed;
+        those changes are undone (PBH-54), also when the call fails."""
+        protected = Protected.take(workdir, unit.watch_dir)
+        tampered: list[str] = []
+        try:
+            result = adapter.run(workdir, prompt, self.sandbox)
+        finally:
+            # copies are kept at the project: a session's worktree is removed later
+            keep = self.folder.journal_dir / "reverted" / unit_slug(unit.unit_id)
+            tampered.extend(protected.restore(keep / f"round-{round_number}"))
+        return result, tampered
 
     def _round_baseline(self, unit_id: str, watched: Path) -> dict[Path, tuple[int, int]]:
         """The snapshot to diff this round against: the one of the interrupted

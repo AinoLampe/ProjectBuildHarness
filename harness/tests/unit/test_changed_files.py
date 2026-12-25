@@ -1,6 +1,7 @@
 """PBH-54: deletions are reported, broken links do not end the run, and the
 implementer cannot change the harness's own files."""
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -64,7 +65,8 @@ def test_changes_to_the_harness_files_are_undone_and_kept(tmp_path: Path) -> Non
     (pending / "test_e2e.py").write_text("wanted", encoding="utf-8")
     (tmp_path / "journal/run.log").write_text("the harness's own", encoding="utf-8")
 
-    changed = guard.restore("T-010/round-1")
+    keep = tmp_path / "journal" / "reverted" / "T-010" / "round-1"
+    changed = guard.restore(keep)
 
     assert changed == [
         "harness.config.yaml",
@@ -79,4 +81,70 @@ def test_changes_to_the_harness_files_are_undone_and_kept(tmp_path: Path) -> Non
     assert (pending / "test_e2e.py").exists() and (tmp_path / "journal/run.log").exists()
     kept = tmp_path / "journal/reverted/T-010/round-1/spec/tickets/010.md"
     assert kept.read_text(encoding="utf-8") == "easier"
-    assert guard.restore("T-010/round-2") == []
+    assert guard.restore(keep) == []
+
+
+def _project(tmp_path: Path) -> Path:
+    root = tmp_path / "proj"
+    (root / "spec").mkdir(parents=True)
+    (root / "journal").mkdir()
+    for name in ("spec/concept.md", "journal/run.log", "requirements.md"):
+        (root / name).write_text("original\n", encoding="utf-8")
+    return root
+
+
+def test_directories_and_files_swapped_by_the_agent_are_restored(tmp_path: Path) -> None:
+    root = _project(tmp_path)
+    guard = Protected.take(root)
+    shutil.rmtree(root / "spec")
+    (root / "spec").write_text("a file", encoding="utf-8")
+    (root / "requirements.md").unlink()
+    (root / "requirements.md" / "sub").mkdir(parents=True)
+
+    changed = guard.restore(tmp_path / "kept")
+
+    assert changed == ["requirements.md", "spec", "spec/concept.md"]
+    for name in ("spec/concept.md", "requirements.md"):
+        assert (root / name).read_text(encoding="utf-8") == "original\n"
+    assert (tmp_path / "kept" / "spec").read_text(encoding="utf-8") == "a file"
+
+
+def test_the_run_log_may_grow_but_not_shrink(tmp_path: Path) -> None:
+    root = _project(tmp_path)
+    guard = Protected.take(root)
+    (root / "journal/run.log").write_text("original\nnext\n", encoding="utf-8")
+    assert guard.restore(tmp_path / "kept") == []
+
+    (root / "journal/run.log").write_text("next\n", encoding="utf-8")
+
+    assert guard.restore(tmp_path / "kept") == ["journal/run.log"]
+    assert (root / "journal/run.log").read_text(encoding="utf-8") == "original\nnext\n"
+
+
+def test_links_neither_lead_writes_outside_nor_get_lost(tmp_path: Path) -> None:
+    root = _project(tmp_path)
+    mine = tmp_path / "mine.md"
+    mine.write_text("mine", encoding="utf-8")
+    (root / "instructions.md").symlink_to(mine)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    guard = Protected.take(root)
+    (root / "instructions.md").unlink()
+    (root / "instructions.md").write_text("changed", encoding="utf-8")
+    (root / "journal" / "reverted").symlink_to(outside, target_is_directory=True)
+
+    changed = guard.restore(root / "journal" / "reverted" / "round-1")
+
+    assert changed == ["instructions.md", "journal/reverted"]
+    assert (root / "instructions.md").is_symlink() and not list(outside.iterdir())
+
+
+def test_earlier_copies_are_not_overwritten(tmp_path: Path) -> None:
+    root = _project(tmp_path)
+    for attempt in ("first", "second"):
+        guard = Protected.take(root)
+        (root / "spec/concept.md").write_text(attempt, encoding="utf-8")
+        guard.restore(tmp_path / "kept")
+
+    assert (tmp_path / "kept/spec/concept.md").read_text(encoding="utf-8") == "first"
+    assert (tmp_path / "kept-2/spec/concept.md").read_text(encoding="utf-8") == "second"

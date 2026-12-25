@@ -1,16 +1,17 @@
 """The harness's own files, which an implementer call must not change
 (PBH-54): the spec, the journal, the config and the user's input files. A
-change is undone, what the call left there is kept beside the journal, and
+change is undone, what the call left there is kept in another directory, and
 the caller turns the returned names into a review finding."""
 
 import os
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
 _DIRS = ("spec", "journal")
 _FILES = ("harness.config.yaml", "requirements.md", "instructions.md")
-# written by the harness itself while a call runs
-_LIVE = "journal/run.log"
+# the harness appends to it while a call runs: it may only grow
+_APPEND_ONLY = "journal/run.log"
 _KEPT = "journal/reverted"
 
 
@@ -19,68 +20,138 @@ class Protected:
     root: Path
     allowed: Path | None  # the directory this unit is meant to write
     files: dict[str, bytes]
-    links: frozenset[str]
+    links: dict[str, str]  # name -> target
+    unreadable: frozenset[str]
 
     @staticmethod
     def take(root: Path, allowed: Path | None = None) -> "Protected":
         paths, links = _walk(root, allowed)
-        files = {name: data for name in paths if (data := _read(root / name)) is not None}
-        return Protected(root, allowed, files, links)
+        contents = {name: _read(root / name) for name in paths}
+        return Protected(
+            root,
+            allowed,
+            {name: data for name, data in contents.items() if data is not None},
+            {name: os.readlink(root / name) for name in links},
+            frozenset(name for name, data in contents.items() if data is None),
+        )
 
-    def restore(self, keep_as: str) -> list[str]:
+    def restore(self, keep: Path) -> list[str]:
         """Undo every change since `take`; returns the changed names. What the
-        call left is saved under `journal/reverted/<keep_as>/`."""
+        call left is saved under `keep` (or `keep-2`, ...). Never raises for a
+        file it cannot restore: it says so in the returned name."""
+        number, target = 1, keep
+        while os.path.lexists(target):
+            number += 1
+            target = keep.with_name(f"{keep.name}-{number}")
         paths, links = _walk(self.root, self.allowed)
-        changed: set[str] = set()
-        for name in links - self.links:  # never write through a new link
-            (self.root / name).unlink(missing_ok=True)
-            changed.add(name)
-        current = {name: _read(self.root / name) for name in paths if name not in links}
-        for name in sorted(current.keys() | self.files.keys()):
-            now, before = current.get(name), self.files.get(name)
-            if now == before:
-                continue
-            changed.add(name)
-            path = self.root / name
-            if now is not None:
-                _write(self.root / _KEPT / keep_as / name, now)
-            if before is None:
-                path.unlink(missing_ok=True)
-            else:
-                _write(path, before)
-        return sorted(changed)
+        names = {*paths, *links, *self.files, *self.links}
+        changed: list[str] = []
+        # outer paths first: what stands in the way goes before what lies below
+        for name in sorted(names - self.unreadable):
+            try:
+                if self._restore_one(name, target):
+                    changed.append(name)
+            except OSError as exc:
+                changed.append(f"{name} (could not be restored: {exc.strerror})")
+        return changed
+
+    def _restore_one(self, name: str, keep: Path) -> bool:
+        path = self.root / name
+        linked = path.is_symlink()
+        if name in self.links:
+            if linked and os.readlink(path) == self.links[name]:
+                return False
+            self._clear(path, keep)
+            path.symlink_to(self.links[name])
+            return True
+        before = self.files.get(name)
+        now = _read(path) if path.is_file() and not linked else None
+        if before is None:
+            if not os.path.lexists(path) or name == _APPEND_ONLY and not linked:
+                return False
+            self._clear(path, keep)
+            return True
+        if now == before or (name == _APPEND_ONLY and now is not None and now.startswith(before)):
+            return False
+        if name == _APPEND_ONLY and now is not None:
+            old = set(before.splitlines(keepends=True))
+            before += b"".join(x for x in now.splitlines(keepends=True) if x not in old)
+        self._clear(path, keep)
+        path.write_bytes(before)
+        return True
+
+    def _clear(self, path: Path, keep: Path) -> None:
+        """Make room for `path`: move whatever is there, or stands where one of
+        its directories belongs, into `keep`."""
+        current = self.root
+        parts = path.relative_to(self.root).parts
+        for index, part in enumerate(parts):
+            current = current / part
+            last = index == len(parts) - 1
+            in_the_way = current.is_symlink() or (current.exists() and (last or current.is_file()))
+            if in_the_way:
+                _move(current, keep.joinpath(*parts[: index + 1]))
+        path.parent.mkdir(parents=True, exist_ok=True)
 
 
-def _walk(root: Path, allowed: Path | None) -> tuple[list[str], frozenset[str]]:
+def _move(source: Path, target: Path) -> None:
+    """Keep what is at `source` as `target`; a link is only removed."""
+    if source.is_symlink():
+        source.unlink()
+        return
+    try:
+        _no_links(target)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(source, target)
+    except OSError:
+        # e.g. `journal` itself was replaced, so there is nowhere to keep it
+        if source.is_dir():
+            shutil.rmtree(source)
+        else:
+            source.unlink()
+
+
+def _no_links(target: Path) -> None:
+    """A kept copy must not be written through a link the call made."""
+    for parent in reversed(target.parents):
+        if parent.is_symlink() and "journal" in parent.parts:
+            parent.unlink()
+
+
+def _walk(root: Path, allowed: Path | None) -> tuple[list[str], list[str]]:
     """The protected files under `root` and the symbolic links among or above
     them, as POSIX paths relative to it."""
     files: list[str] = []
-    links: set[str] = set()
+    links: list[str] = []
 
     def add(path: Path) -> None:
         name = path.relative_to(root).as_posix()
-        if name in (_LIVE, _KEPT) or name.startswith(f"{_KEPT}/"):
+        if name == _KEPT and path.is_dir() and not path.is_symlink():
+            return
+        if name.startswith(f"{_KEPT}/"):
             return
         if allowed is not None and (path == allowed or allowed in path.parents):
             return
-        if path.is_symlink():
-            links.add(name)
-        else:
-            files.append(name)
+        (links if path.is_symlink() else files).append(name)
 
     for top in _DIRS:
-        if (root / top).is_symlink():
-            add(root / top)
+        base = root / top
+        if base.is_symlink() or base.is_file():
+            add(base)
             continue
-        for directory, subdirs, names in os.walk(root / top):
-            for entry in [d for d in subdirs if (Path(directory) / d).is_symlink()]:
-                add(Path(directory) / entry)
+        for directory, subdirs, names in os.walk(base):
+            for entry in list(subdirs):
+                child = Path(directory) / entry
+                if child.is_symlink():
+                    add(child)
+                elif child.relative_to(root).as_posix() == _KEPT:
+                    subdirs.remove(entry)
             for entry in names:
                 add(Path(directory) / entry)
     for name in _FILES:
         if (root / name).is_symlink() or (root / name).is_file():
             add(root / name)
-    return files, frozenset(links)
+    return files, links
 
 
 def _read(path: Path) -> bytes | None:
@@ -88,10 +159,3 @@ def _read(path: Path) -> bytes | None:
         return path.read_bytes()
     except OSError:
         return None
-
-
-def _write(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if path.is_symlink():
-        path.unlink()
-    path.write_bytes(data)
