@@ -534,6 +534,17 @@ stdout needs the rest.
    report's `decisions` are written by the orchestrator. An implementer's open
    question is an `ambiguity` escalation **before** any review (§10.1: never guess).
 
+**Changed files.** The reviewer gets the files the implementer call added, changed or
+deleted (deleted ones are marked). The implementer must not write the harness's own files:
+`spec/` (except the pending acceptance tests an acceptance-test unit writes), `journal/`,
+`harness.config.yaml`, `requirements.md` and `instructions.md`. Changes there during a call
+are undone, what was written is kept under `journal/reverted/<unit>/round-N/`, and the round
+fails with the finding `F-OBJ-H1`. This also catches your own edits to these files made
+while a call is running; they are kept there too. It is a safety net, not a sandbox: it does
+not see writes outside the call's working directory (in parallel mode: the project root),
+files behind links that already existed, or a change made by a call during which the harness
+itself is killed.
+
 ### 10.4 Round cap and escalation with proposals
 
 At most `implementation.max_review_rounds` (default 3) rounds run per unit. On

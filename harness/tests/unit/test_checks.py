@@ -15,6 +15,7 @@ from harness.core.clock import FrozenClock
 from harness.core.errors import StageError
 from harness.folder import ProjectFolder
 from harness.freeze import freeze_spec, read_frozen
+from harness.journal import read_rounds
 from harness.sandbox import CommandResult, Sandbox
 from harness.stages.guidelines import (
     GuidelinesStage,
@@ -417,7 +418,7 @@ class CapturingReviewer:
         objective_results: str,
         prompt: str,
     ) -> ReviewResult:
-        self.diff_paths[ticket] = diff_paths
+        self.diff_paths.setdefault(ticket, diff_paths)  # the first round's
         return review_result(passed=True)
 
 
@@ -472,6 +473,10 @@ def test_tests_and_sources_both_reach_the_reviewer_but_journal_and_spec_writes_d
     seen = {p.relative_to(tmp_path).as_posix() for p in reviewer.diff_paths["T-010"]}
     assert {"src/x.py", "tests/test_x.py"} <= seen
     assert not any(p.startswith(("journal/", "spec/")) for p in seen)
+    # and those writes are undone and held against the round (PBH-54)
+    assert not (tmp_path / "spec" / "extra.md").exists()
+    first = read_rounds(folder, "T-010")[0]
+    assert [f.id for f in first.findings.findings] == ["F-OBJ-H1"]
 
 
 def test_a_round_that_changes_nothing_reports_an_empty_changed_set(tmp_path: Path) -> None:
