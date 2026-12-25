@@ -17,6 +17,7 @@ environment, so it never appears in the argv, a log line or an error message.
 
 import os
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -80,8 +81,11 @@ class Sandbox:
         default_timeout_s: float = 1800.0,
         agent_network: NetworkAccess = "full",
         run_as_host_user: bool = True,
+        read_only: Sequence[Path] = (),
     ) -> None:
         self._root = root.resolve()
+        # further host directories, mounted at their own path (PBH-58)
+        self._read_only = tuple(read_only)
         self._network: NetworkAccess = network
         self._agent_network: NetworkAccess = agent_network
         self._container_image = container_image
@@ -94,10 +98,11 @@ class Sandbox:
     def root(self) -> Path:
         return self._root
 
-    def for_root(self, root: Path) -> "Sandbox":
+    def for_root(self, root: Path, *, read_only: Sequence[Path] = ()) -> "Sandbox":
         """The same policy (network, image, timeouts) rooted at another
         directory — e.g. one git worktree per parallel session (PBH-6). The
-        new sandbox confines files to, and bind-mounts, `root` only."""
+        new sandbox confines files to `root`; besides it, only the `read_only`
+        paths are mounted."""
         return Sandbox(
             root=root,
             network=self._network,
@@ -107,6 +112,7 @@ class Sandbox:
             default_timeout_s=self._default_timeout_s,
             agent_network=self._agent_network,
             run_as_host_user=self._run_as_host_user,
+            read_only=read_only,
         )
 
     @property
@@ -199,6 +205,8 @@ class Sandbox:
             docker_command += ["--env=USER=harness", "--env=LOGNAME=harness"]
 
         docker_command += ["-v", f"{self._root}:{self._mount_path}"]
+        for path in self._read_only:
+            docker_command += ["-v", f"{path}:{path}:ro"]
         docker_command += ["-w", self._mount_path]
 
         if effective_network == "offline":

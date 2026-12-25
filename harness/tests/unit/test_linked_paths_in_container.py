@@ -1,0 +1,62 @@
+"""PBH-58: the dependencies linked into a session are in its container too."""
+
+from pathlib import Path
+
+import pytest
+
+from harness.sandbox import Sandbox
+from harness.workspace import Workspace
+from tests.unit.test_default_image import (
+    _default_image_built,  # pyright: ignore[reportPrivateUsage]
+)
+from tests.unit.test_parallel import make_project, make_stage
+
+
+def _session_sandbox(tmp_path: Path) -> tuple[Path, Path, Sandbox]:
+    folder, version = make_project(tmp_path, {10: []})
+    (folder.root / "node_modules").mkdir()
+    (folder.root / "node_modules" / "dependency.txt").write_text("installed", encoding="utf-8")
+    stage = make_stage(folder, version)
+    stage.sandbox = Sandbox(root=folder.root)
+    stage.parallel_link_paths = ("node_modules", ".venv")  # .venv does not exist
+    workspace = Workspace(folder.root, link_paths=stage.parallel_link_paths)
+    workspace.ensure_repo()
+    session = workspace.create_session("T-010")
+    return folder.root.resolve(), session.path, stage.session_view(session.path).sandbox
+
+
+def test_a_session_container_mounts_the_linked_dependencies_read_only(tmp_path: Path) -> None:
+    root, worktree, sandbox = _session_sandbox(tmp_path)
+
+    command = sandbox.build_docker_command(["true"])
+
+    source = root / "node_modules"
+    mounts = [command[i + 1] for i, part in enumerate(command) if part == "-v"]
+    # at the host's path, where the link in the session's folder points
+    assert mounts == [f"{worktree.resolve()}:/workspace", f"{source}:{source}:ro"]
+
+
+def test_only_links_the_harness_made_are_mounted(tmp_path: Path) -> None:
+    _root, worktree, _sandbox = _session_sandbox(tmp_path)
+    (worktree / "node_modules").unlink()
+    (worktree / "node_modules").symlink_to(tmp_path, target_is_directory=True)
+    folder, version = make_project(tmp_path / "other", {10: []})
+    stage = make_stage(folder, version)
+    stage.sandbox = Sandbox(root=folder.root)
+    stage.parallel_link_paths = ("node_modules",)
+
+    command = stage.session_view(worktree).sandbox.build_docker_command(["true"])
+
+    assert command.count("-v") == 1
+
+
+@pytest.mark.skipif(not _default_image_built(), reason="needs Docker and the built default image")
+def test_a_real_container_reads_but_cannot_change_the_linked_dependencies(tmp_path: Path) -> None:
+    root, _worktree, sandbox = _session_sandbox(tmp_path)
+
+    read = sandbox.run(["cat", "node_modules/dependency.txt"])
+    write = sandbox.run(["sh", "-c", "echo changed > node_modules/dependency.txt"])
+
+    assert read.exit_code == 0 and read.stdout == "installed", read.stderr
+    assert write.exit_code != 0
+    assert (root / "node_modules" / "dependency.txt").read_text(encoding="utf-8") == "installed"
