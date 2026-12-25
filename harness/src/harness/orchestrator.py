@@ -22,6 +22,8 @@ from harness.config import HarnessConfig, ModelRoute
 from harness.contracts import InterviewAnswers, InterviewRound
 from harness.core.clock import Clock
 from harness.core.errors import (
+    AdapterError,
+    AgentCallFailed,
     EscalationRequired,
     GateRejected,
     SandboxSetupError,
@@ -182,6 +184,34 @@ class _RecordingTextAdapter:
         return result
 
 
+def _record_failed_call(
+    folder: ProjectFolder,
+    clock: Clock,
+    guard: BudgetGuard,
+    failed: AgentCallFailed,
+    stage: str,
+    model: str,
+    start: float,
+) -> None:
+    """Run-log a failed agent call and count what it cost."""
+    append_run_log(
+        folder,
+        RunLogEntry(
+            timestamp=clock.now(),
+            stage=stage,
+            provider_or_agent="claude-code",
+            model=model,
+            prompt_template="failed_call",
+            prompt_version="-",
+            input_tokens=failed.input_tokens,
+            output_tokens=failed.output_tokens,
+            estimated_cost_usd=failed.cost_usd,
+            wall_time_s=time.perf_counter() - start,
+        ),
+    )
+    guard.record_direct_cost(f"{stage}.failed_call", failed.cost_usd)
+
+
 @dataclass
 class _RecordingCodingAdapter:
     """Wraps a `CodingAgentAdapter` to run-log each `run()` call and route
@@ -197,7 +227,13 @@ class _RecordingCodingAdapter:
 
     def run(self, workdir: Path, prompt: str, sandbox: Sandbox) -> AgentResult:
         start = time.perf_counter()
-        result = self.inner.run(workdir, prompt, sandbox)
+        try:
+            result = self.inner.run(workdir, prompt, sandbox)
+        except AgentCallFailed as failed:
+            _record_failed_call(
+                self.folder, self.clock, self.guard, failed, "implement", self.model, start
+            )
+            raise
         elapsed = time.perf_counter() - start
         append_run_log(
             self.folder,
@@ -247,7 +283,13 @@ class _RecordingReviewerAdapter:
         prompt: str,
     ) -> ReviewerVerdictLike:
         start = time.perf_counter()
-        result = self.inner.review(ticket, diff_paths, criteria, objective_results, prompt)
+        try:
+            result = self.inner.review(ticket, diff_paths, criteria, objective_results, prompt)
+        except AgentCallFailed as failed:
+            _record_failed_call(
+                self.folder, self.clock, self.guard, failed, "implement", self.model, start
+            )
+            raise
         elapsed = time.perf_counter() - start
         usage = getattr(result, "usage", None)
         input_tokens = usage.input_tokens if usage is not None else 0
@@ -288,7 +330,13 @@ class _RecordingInspector:
 
     def inspect(self, prompt: str) -> AgentResult:
         start = time.perf_counter()
-        result = self.inner.inspect(prompt)
+        try:
+            result = self.inner.inspect(prompt)
+        except AgentCallFailed as failed:
+            _record_failed_call(
+                self.folder, self.clock, self.guard, failed, self.stage, self.model, start
+            )
+            raise
         elapsed = time.perf_counter() - start
         append_run_log(
             self.folder,
@@ -351,6 +399,15 @@ class Orchestrator:
             return self._run_stages(completed)
         except UsageLimitReached as limit:
             return self._pause_for_usage_limit(limit, completed)
+        except AdapterError as problem:
+            # PBH-42: the call gave no answer to judge; finished work and
+            # review rounds are on disk and the next run retries
+            return OrchestratorResult(
+                completed_stages=completed,
+                halted=True,
+                halt_reason="call_failed",
+                warnings=[str(problem)],
+            )
         except SandboxSetupError as problem:
             # PBH-40: nothing was judged and no review round is recorded, so
             # the next `harness run` simply retries

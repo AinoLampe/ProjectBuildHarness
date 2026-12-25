@@ -78,7 +78,13 @@ _USAGE_LIMIT_RE = re.compile(
     re.IGNORECASE,
 )
 _RATE_LIMIT_RE = re.compile(
-    r"rate_limit_error|API Error: (?:429|529)|overloaded_error|too many requests",
+    r"rate_limit_error|API Error: (?:429|529)|overloaded_error|too many requests"
+    r"|rejected \(429\)|temporarily limiting requests|529 Overloaded",
+    re.IGNORECASE,
+)
+_TRANSIENT_RE = re.compile(
+    r"API Error: 5\d\d|API Error: Connection|connection error|ECONNRESET|ECONNREFUSED|ETIMEDOUT"
+    r"|socket hang up",
     re.IGNORECASE,
 )
 _EPOCH_RE = re.compile(r"\|\s*(\d{9,13})\b")
@@ -120,6 +126,18 @@ def detect_usage_limit(*texts: str) -> UsageLimitReached | None:
     return UsageLimitReached(
         f"Claude subscription {label} reached{when} ({excerpt})", kind=kind, resets_at=resets_at
     )
+
+
+def api_error_status(envelope: Mapping[str, object]) -> int | None:
+    """The HTTP status an error envelope reports, if any."""
+    status = envelope.get("api_error_status")
+    return status if isinstance(status, int) else None
+
+
+def is_transient_error(text: str) -> bool:
+    """A server or connection error that is worth retrying (rate limits are
+    recognised by `detect_usage_limit`)."""
+    return _TRANSIENT_RE.search(text) is not None
 
 
 def rate_limit_delay_s(attempt: int) -> float:

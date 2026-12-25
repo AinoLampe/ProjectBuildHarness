@@ -25,7 +25,7 @@ from harness.contracts import (
     parse_structured,
 )
 from harness.core.clock import Clock
-from harness.core.errors import EscalationRequired, StageError
+from harness.core.errors import AgentCallFailed, EscalationRequired, StageError
 from harness.dag import (
     TicketNode,
     normalise_ticket_id,
@@ -39,9 +39,11 @@ from harness.journal import (
     DecisionRecord,
     EscalationRecord,
     ProgressEntry,
+    clear_round_baseline,
     latest_escalation_for,
     latest_round,
     read_progress,
+    read_round_baseline,
     read_rounds,
     record_decision,
     record_escalation,
@@ -49,6 +51,7 @@ from harness.journal import (
     record_round,
     resume_state,
     write_acceptance_baseline,
+    write_round_baseline,
 )
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.sandbox import Sandbox
@@ -645,11 +648,11 @@ class ImplementStage:
                 },
                 template_dir=self.template_dir,
             )
-            result = self.proposals_inspector.inspect(prompt)
             try:
+                result = self.proposals_inspector.inspect(prompt)
                 return parse_structured(result.summary, EscalationProposals).proposals
-            except StageError:
-                pass
+            except (AgentCallFailed, StageError):
+                pass  # the escalation is recorded with the standard proposals
         open_ids = [f.id for f in ledger.unresolved()]
         return [
             Proposal(id=i, title=title, description=text, action=action, finding_ids=open_ids)  # type: ignore[arg-type]  # fixed literals
@@ -706,8 +709,13 @@ class ImplementStage:
                 # point them at this session's checkout of the same files
                 prompt = prompt.replace(str(self.folder.root), str(self.work_root))
             watched = unit.watch_dir or workdir
-            before = snapshot_tree(watched)
+            before = self._round_baseline(unit.unit_id, watched)
             agent_result = adapter.run(workdir, prompt, self.sandbox)
+            if not agent_result.success:
+                # PBH-42: a failed call is not a piece of work to review
+                raise AgentCallFailed(
+                    f"{unit.unit_id}: the implementer call failed: {agent_result.summary}"
+                )
             changed = diff_changed_paths(before, snapshot_tree(watched))
             agent_summary = agent_result.summary
 
@@ -770,6 +778,7 @@ class ImplementStage:
                 self.blocking_severities
             )
             record_round(self.folder, unit.unit_id, round_number, report, ledger)
+            clear_round_baseline(self.folder, unit.unit_id)
 
             if gate.passed and ledger.verdict == "pass":
                 summary = (report.summary if report else "") or agent_summary
@@ -800,6 +809,20 @@ class ImplementStage:
             f"to the user. Unresolved: {[f.render() for f in prior.unresolved()]}. "
             "Pick a proposal with `harness resolve --choose N`."
         )
+
+    def _round_baseline(self, unit_id: str, watched: Path) -> dict[Path, tuple[int, int]]:
+        """The snapshot to diff this round against: the one of the interrupted
+        attempt of the same round, if there was one (PBH-42)."""
+        stored = read_round_baseline(self.folder, unit_id)
+        if stored is not None:
+            return {watched / name: state for name, state in stored.items()}
+        snapshot = snapshot_tree(watched)
+        write_round_baseline(
+            self.folder,
+            unit_id,
+            {path.relative_to(watched).as_posix(): state for path, state in snapshot.items()},
+        )
+        return snapshot
 
     # -- epic units (T-670) --------------------------------------------------
 

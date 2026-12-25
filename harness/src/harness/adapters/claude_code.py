@@ -29,14 +29,16 @@ from typing import cast
 from harness.adapters.claude_cli import (
     RATE_LIMIT_RETRIES,
     UsageLimitReached,
+    api_error_status,
     detect_usage_limit,
+    is_transient_error,
     rate_limit_delay_s,
     scrubbed_env,
 )
 from harness.adapters.coding import AgentResult
 from harness.adapters.text import TokenUsage
 from harness.contracts import Finding, ReviewFindings, parse_structured
-from harness.core.errors import AdapterError, StageError
+from harness.core.errors import AdapterError, AgentCallFailed, StageError
 from harness.sandbox import Sandbox
 
 _IMPLEMENT_TOOLS = ("Read", "Edit", "Write", "Bash", "Glob", "Grep")
@@ -299,38 +301,65 @@ class ClaudeCodeAdapter:
             assert box is not None  # guaranteed by __post_init__
             command = self._container_command(command, cwd, box)
         for attempt in range(RATE_LIMIT_RETRIES + 1):
+            last = attempt == RATE_LIMIT_RETRIES
             try:
                 completed = self.process_runner(command, cwd)
             except subprocess.TimeoutExpired as exc:
-                raise AdapterError(
-                    f"claude -p timed out after {self.command_timeout_s}s running {command}"
+                raise AgentCallFailed(
+                    f"claude -p timed out after {self.command_timeout_s}s"
                 ) from exc
             except OSError as exc:
-                raise AdapterError(f"failed to invoke claude -p: {exc}") from exc
+                raise AgentCallFailed(f"failed to invoke claude -p: {exc}") from exc
             if box is not None:
                 # PBH-40: a container that cannot run the agent is a setup
                 # problem, not an unparseable answer
                 box.check_setup(["claude"], completed.returncode, completed.stderr)
-            limit = self._usage_limit(completed) if self.subscription else None
-            if limit is None:
+            failure = self._failure(completed)
+            if failure is None:
                 return completed
-            if limit.kind == "usage" or attempt == RATE_LIMIT_RETRIES:
-                raise limit
+            # PBH-42: temporary errors are retried in both backends
+            status = failure.api_status
+            limit = detect_usage_limit(str(failure), completed.stderr)
+            if limit is None and status == 429:
+                limit = UsageLimitReached(str(failure), kind="rate")
+            if limit is not None and self.subscription:
+                if limit.kind == "usage" or last:
+                    raise limit
+            elif last or not (
+                (limit is not None and limit.kind == "rate")
+                or (status is not None and status >= 500)
+                or is_transient_error(str(failure))
+            ):
+                raise failure
             self.sleep(rate_limit_delay_s(attempt))
         raise AssertionError("unreachable")  # pragma: no cover
 
-    def _usage_limit(
-        self, completed: "subprocess.CompletedProcess[str]"
-    ) -> UsageLimitReached | None:
-        """A subscription limit in a *failed* invocation's output (PBH-15)."""
+    def _failure(self, completed: "subprocess.CompletedProcess[str]") -> AgentCallFailed | None:
+        """The error of a call that produced no answer: a non-zero exit or an
+        error envelope. An answer that merely cannot be parsed is not one."""
         envelope = self._parse_json(completed.stdout)
-        if envelope is not None:
-            if not envelope_is_error(envelope) and completed.returncode == 0:
+        if envelope is None:
+            if completed.returncode == 0:
                 return None
-            return detect_usage_limit(str(envelope.get("result", "")), completed.stderr)
-        if completed.returncode == 0:
+            reason = (completed.stderr or completed.stdout).strip()
+            return AgentCallFailed(
+                f"claude -p failed (exit code {completed.returncode}): {reason[:1000]}"
+            )
+        subtype = str(envelope.get("subtype") or "")
+        if not (
+            completed.returncode != 0 or envelope.get("is_error") or subtype.startswith("error")
+        ):
             return None
-        return detect_usage_limit(completed.stdout, completed.stderr)
+        reason = str(envelope.get("result") or completed.stderr.strip() or subtype)
+        usage = usage_from_envelope(envelope)
+        failed = AgentCallFailed(
+            f"claude -p reported an error: {reason[:1000]}",
+            input_tokens=usage.input_tokens,
+            output_tokens=usage.output_tokens,
+            cost_usd=as_float(envelope.get("total_cost_usd")),
+        )
+        failed.api_status = api_error_status(envelope)
+        return failed
 
     @staticmethod
     def _parse_json(text: str) -> dict[str, object] | None:

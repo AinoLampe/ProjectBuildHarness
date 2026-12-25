@@ -42,6 +42,22 @@ class AdapterError(HarnessError):
     """Raised when a provider/agent adapter call fails."""
 
 
+class AgentCallFailed(AdapterError):
+    """An implementer, reviewer or survey call failed (bad credentials, a
+    server error, a timeout): there is no answer to judge, so the run stops
+    without using a review round (PBH-42). Carries what the call still cost."""
+
+    def __init__(
+        self, message: str, *, input_tokens: int = 0, output_tokens: int = 0, cost_usd: float = 0.0
+    ) -> None:
+        super().__init__(message)
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
+        self.cost_usd = cost_usd
+        # the HTTP status of the API error, when the CLI reported one
+        self.api_status: int | None = None
+
+
 class DagCycleError(HarnessError):
     """Raised when the ticket dependency graph contains a cycle."""
 

@@ -246,8 +246,8 @@ def test_crash_and_resume_continues_from_first_incomplete_unit(tmp_path: Path) -
         ask_user=auto_answers,
         budget_guard=BudgetGuard(max_usd_per_run=1000, warn_at_usd=900),
     )
-    with pytest.raises(Exception):  # noqa: B017, PT011 -- the fake's exhausted-script error
-        crashing_orchestrator.run()
+    # the fake's exhausted-script AdapterError halts the run cleanly (PBH-42)
+    assert crashing_orchestrator.run().halt_reason == "call_failed"
 
     # spec stages already completed and frozen before the crash
     assert folder.spec_concept_md.exists()

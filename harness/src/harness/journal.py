@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 from pydantic import BaseModel
 
@@ -455,6 +455,31 @@ class RoundRecord(BaseModel):
     findings: ReviewFindings
 
 
+# What the tree looked like before the current round's implementer call, kept
+# until the round is recorded (PBH-42): a round that is run again after a failed
+# call still shows the reviewer everything that was changed for it.
+_ROUND_BASELINE = "round-baseline.tmp"
+
+
+def read_round_baseline(folder: ProjectFolder, unit_id: str) -> dict[str, tuple[int, int]] | None:
+    path = folder.journal_unit_dir(unit_id) / _ROUND_BASELINE
+    raw = folder.read_json(path, required=False)
+    if raw is None:
+        return None
+    entries = cast("dict[str, list[int]]", raw)
+    return {name: (mtime, size) for name, (mtime, size) in entries.items()}
+
+
+def write_round_baseline(
+    folder: ProjectFolder, unit_id: str, baseline: dict[str, tuple[int, int]]
+) -> None:
+    folder.write_json_atomic(folder.journal_unit_dir(unit_id) / _ROUND_BASELINE, baseline)
+
+
+def clear_round_baseline(folder: ProjectFolder, unit_id: str) -> None:
+    (folder.journal_unit_dir(unit_id) / _ROUND_BASELINE).unlink(missing_ok=True)
+
+
 @_serialised
 def record_round(
     folder: ProjectFolder,
@@ -508,7 +533,8 @@ def archive_rounds(folder: ProjectFolder, unit_id: str) -> None:
     """Move the unit's round files into `archive-NN/` (never delete) so a
     resolved escalation restarts the unit at round 1 with a fresh cap."""
     directory = folder.journal_unit_dir(unit_id)
-    files = sorted(directory.glob("round-*")) if directory.is_dir() else []
+    clear_round_baseline(folder, unit_id)
+    files = sorted(directory.glob("round-[0-9]*")) if directory.is_dir() else []
     if not files:
         return
     index = 1 + sum(1 for p in directory.glob("archive-*") if p.is_dir())

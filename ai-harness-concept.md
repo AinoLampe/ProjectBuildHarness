@@ -664,6 +664,15 @@ the in-container agent and reviewer. Exit codes 126/127 that come from inside a
 running command (for example a test script calling a missing binary) stay an
 ordinary failed check.
 
+**A failed model call is not a result.** An implementer, reviewer or final-check call
+that returns an error (or times out) uses no review round and is not recorded as done:
+the run stops with the original message (exit code 8) and the next `harness run`
+resumes. Rate limits and server or connection errors are first retried a few times with
+backoff, in both backends. A timed-out implementer or reviewer call is not retried
+automatically (it already ran for up to `implementation.agent_timeout_s`); running
+again resumes it. An answer that arrived but is not the expected JSON is still
+judged as before.
+
 **A red acceptance baseline means that tests ran and failed.** For a test command
 that names pytest directly (`pytest`, `python -m pytest`, `uv run pytest`), only
 exit code 1 counts; collection errors and "no tests
