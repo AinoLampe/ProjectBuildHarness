@@ -40,6 +40,7 @@ from harness.journal import (
     EscalationRecord,
     GateOutcome,
     RoundRecord,
+    active_increment,
     choose_proposal,
     latest_gate_outcome,
     open_escalations,
@@ -443,6 +444,8 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     typer.echo("Pipeline:")
     for stage in _STAGE_ARTIFACTS[:-1]:  # concept, guidelines, tickets — gated stages
         outcome = latest_gate_outcome(folder, stage)
+        if outcome is not None and outcome.increment not in (None, active_increment(folder)):
+            outcome = None  # approved for an earlier increment (PBH-46)
         typer.echo(f"  - {stage}: {outcome.decision if outcome is not None else 'pending'}")
     typer.echo(f"  - implement: {'done' if progress else 'pending'} ({len(progress)} ticket(s))")
     _echo_epics(

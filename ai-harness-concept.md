@@ -741,8 +741,9 @@ be authored as the first implementation ticket of the harness itself.)
   implemented and reviewed again. The code stays; in such a rebuild an epic
   acceptance test that already passes is not a finding. Acceptance tests the earlier
   build added to `tests/e2e/` are moved aside with the results. A hand-edited ticket
-  or epic is noticed by the hash kept with its result and is built again. (Open
-  escalations are not yet tied to a build; see PBH-46.)
+  or epic is noticed by the hash kept with its result and is built again. An
+  escalation and its answer apply only to the increment and the set of tickets they
+  were raised for; older ones stay in the journal.
 - **Interrupted stage** → a stage counts as created only when all its steps have
   finished. It is marked in `journal/unfinished-stages.json` while it runs; an
   interrupted stage runs again and its partial output is moved to
