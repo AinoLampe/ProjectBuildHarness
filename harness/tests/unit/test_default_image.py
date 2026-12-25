@@ -1,0 +1,113 @@
+"""PBH-41: the default container image is provided, built with one documented
+command, and runs commands as the host user."""
+
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from harness.adapters.text import TokenUsage
+from harness.config import SandboxConfig
+from harness.core.errors import SandboxSetupError
+from harness.journal import read_progress
+from harness.sandbox import DEFAULT_IMAGE, DEFAULT_IMAGE_BUILD, Sandbox
+from harness.stages.review import run_objective_checks
+from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
+from tests.fakes.fake_reviewer import review_result
+from tests.unit.test_implement_stage import FakeReviewerAdapter, make_stage, setup_project
+
+HARNESS_DIR = Path(__file__).resolve().parents[2]
+REAL_PREFLIGHT = Sandbox.preflight
+
+
+def test_the_image_definition_and_its_build_command_are_in_the_repository() -> None:
+    assert (HARNESS_DIR / "docker" / "devcontainer" / "Dockerfile").is_file()
+    assert DEFAULT_IMAGE_BUILD in (HARNESS_DIR / "docs" / "container-image.md").read_text("utf-8")
+    assert SandboxConfig().container_image == DEFAULT_IMAGE
+
+
+@pytest.mark.skipif(not hasattr(os, "getuid"), reason="needs POSIX user ids")
+def test_containers_run_as_the_host_user(tmp_path: Path) -> None:
+    command = Sandbox(root=tmp_path).build_docker_command(["pytest"])
+    assert command[command.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
+    assert "--env=HOME=/tmp" in command
+    per_session = Sandbox(root=tmp_path, run_as_host_user=False).for_root(tmp_path)
+    assert "--user" not in per_session.build_docker_command(["pytest"])
+
+
+def test_the_default_image_is_never_pulled(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def _run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, int(argv[1] == "image"), "", "")
+
+    monkeypatch.setattr("harness.sandbox.subprocess.run", _run)
+    with pytest.raises(SandboxSetupError, match="docker build -t harness/devcontainer"):
+        REAL_PREFLIGHT(Sandbox(root=tmp_path))
+    assert [c[1] for c in calls] == ["info", "image"]
+    command = Sandbox(root=tmp_path).build_docker_command(["pytest"])
+    assert command[command.index("--pull") + 1] == "never"
+    assert "--pull" not in Sandbox(root=tmp_path, container_image="x").build_docker_command(["y"])
+
+
+def test_rootless_docker_needs_the_image_user(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 0, '["name=rootless"]', "")
+
+    monkeypatch.setattr("harness.sandbox.subprocess.run", _run)
+    with pytest.raises(SandboxSetupError, match="sandbox.user: image"):
+        REAL_PREFLIGHT(Sandbox(root=tmp_path))
+    REAL_PREFLIGHT(Sandbox(root=tmp_path, run_as_host_user=False))
+
+
+def _default_image_built() -> bool:
+    if shutil.which("docker") is None:
+        return False
+    inspect = ["docker", "image", "inspect", DEFAULT_IMAGE]
+    return subprocess.run(inspect, capture_output=True, check=False).returncode == 0
+
+
+@pytest.mark.skipif(not _default_image_built(), reason="needs Docker and the built default image")
+def test_the_default_checks_pass_on_a_new_project_without_a_network(tmp_path: Path) -> None:
+    (tmp_path / "src" / "app").mkdir(parents=True)
+    (tmp_path / "src" / "app" / "__init__.py").write_text(
+        "def add(a: int, b: int) -> int:\n    return a + b\n", encoding="utf-8"
+    )
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_add.py").write_text(
+        "import pytest\n\nfrom app import add\n\n\n"
+        '@pytest.mark.parametrize("a", [1])\n'
+        "def test_add(a: int) -> None:\n    assert add(a, 2) == 3\n",
+        encoding="utf-8",
+    )
+
+    result = run_objective_checks(Sandbox(root=tmp_path), [])
+
+    assert result.all_passed, result.output
+    if hasattr(os, "getuid"):
+        assert {p.stat().st_uid for p in tmp_path.rglob("*")} == {os.getuid()}
+
+
+@pytest.mark.skipif(not _default_image_built(), reason="needs Docker and the built default image")
+def test_the_implementation_stage_runs_with_the_default_sandbox(tmp_path: Path) -> None:
+    """The stage with real containers; only the agent and reviewer are fakes."""
+    folder, version = setup_project(tmp_path)
+    stage = make_stage(folder, version)
+    stage.sandbox = Sandbox(root=folder.root)
+    stage.reviewer = FakeReviewerAdapter(
+        verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]
+    )
+    module = "def one() -> int:\n    return 1\n"
+    test = "from app import one\n\n\ndef test_one() -> None:\n    assert one() == 1\n"
+    writes = {"src/app/__init__.py": module, "tests/test_one.py": test}
+    agent = FakeCodingAgent([ScriptedRun(agent_ok(), writes=writes), ScriptedRun(agent_ok())])
+
+    stage.run(folder, agent, "")
+
+    assert {e.ticket for e in read_progress(folder)} >= {"T-010", "T-020", "E01::close"}

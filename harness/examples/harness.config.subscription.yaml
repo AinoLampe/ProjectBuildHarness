@@ -31,6 +31,7 @@ gates:
 # CLAUDE_CODE_OAUTH_TOKEN (by name) instead of ANTHROPIC_API_KEY.
 sandbox:
   agent_in_container: false
+  # The default image is built once, see docs/container-image.md.
 
 # Not enforced in subscription mode: spend is reported for information only.
 budget:

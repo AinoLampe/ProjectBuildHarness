@@ -17,6 +17,7 @@ name only (`docker run -e KEY`): Docker reads the value from the host
 environment, so it never appears in the argv, a log line or an error message.
 """
 
+import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -40,6 +41,12 @@ _DAEMON_MESSAGES = ("failed to connect to the docker API", "Cannot connect to th
 _PROBE_TIMEOUT_S = 60.0
 
 
+# Built locally from docker/devcontainer/Dockerfile. It is never pulled: the name
+# is not ours on a public registry.
+DEFAULT_IMAGE = "harness/devcontainer:latest"
+DEFAULT_IMAGE_BUILD = f"docker build -t {DEFAULT_IMAGE} harness/docker/devcontainer"
+
+
 @dataclass(frozen=True)
 class CommandResult:
     exit_code: int
@@ -57,11 +64,12 @@ class Sandbox:
         *,
         root: Path,
         network: list[str] | None = None,
-        container_image: str = "harness/devcontainer:latest",
+        container_image: str = DEFAULT_IMAGE,
         ephemeral: bool = True,
         mount_path: str = "/workspace",
         default_timeout_s: float = 1800.0,
         agent_network: list[str] | None = None,
+        run_as_host_user: bool = True,
     ) -> None:
         self._root = root.resolve()
         self._network = list(network) if network is not None else []
@@ -72,6 +80,7 @@ class Sandbox:
         self._ephemeral = ephemeral
         self._mount_path = mount_path
         self._default_timeout_s = default_timeout_s
+        self._run_as_host_user = run_as_host_user
 
     @property
     def root(self) -> Path:
@@ -89,6 +98,7 @@ class Sandbox:
             mount_path=self._mount_path,
             default_timeout_s=self._default_timeout_s,
             agent_network=self._agent_network,
+            run_as_host_user=self._run_as_host_user,
         )
 
     @property
@@ -111,15 +121,26 @@ class Sandbox:
         """Check, before any paid call, that Docker runs and the configured
         image is available (pulling it if it is not local yet). Raises
         `SandboxSetupError` with what to do (PBH-40)."""
-        info = self._docker(["info"], _PROBE_TIMEOUT_S)
+        info = self._docker(["info", "--format", "{{json .SecurityOptions}}"], _PROBE_TIMEOUT_S)
         if info.exit_code != 0:
             raise SandboxSetupError(
                 f"Docker is not running or not reachable. Start Docker and try again.\n"
                 f"{info.stderr.strip()[-500:]}"
             )
+        if self._run_as_host_user and "rootless" in info.stdout:
+            raise SandboxSetupError(
+                "Docker runs rootless, where the container's own user already is you. "
+                "Set sandbox.user: image in harness.config.yaml."
+            )
         image = self._container_image
         if self._docker(["image", "inspect", image], _PROBE_TIMEOUT_S).exit_code == 0:
             return
+        if image == DEFAULT_IMAGE:
+            raise SandboxSetupError(
+                f"the default container image {image} has not been built. In the harness "
+                f"repository, run:\n  {DEFAULT_IMAGE_BUILD}\n"
+                "or set sandbox.container_image in harness.config.yaml."
+            )
         pulled = self._docker(["pull", image], self._default_timeout_s)
         if pulled.exit_code != 0:
             raise SandboxSetupError(
@@ -157,6 +178,12 @@ class Sandbox:
         docker_command = ["docker", "run"]
         if self._ephemeral:
             docker_command.append("--rm")
+        if self._container_image == DEFAULT_IMAGE:
+            docker_command += ["--pull", "never"]
+        if self._run_as_host_user and hasattr(os, "getuid"):
+            # PBH-41: files written to the bind mount belong to the user, not
+            # to root. That user has no home in the image.
+            docker_command += ["--user", f"{os.getuid()}:{os.getgid()}", "--env=HOME=/tmp"]
 
         docker_command += ["-v", f"{self._root}:{self._mount_path}"]
         docker_command += ["-w", self._mount_path]

@@ -199,7 +199,8 @@ sandbox:
   agent_network: [api.anthropic.com]   # network policy for the agent process itself (T-740)
   agent_in_container: false        # opt-in: run `claude -p` inside the container (T-740)
   agent_env_passthrough: [ANTHROPIC_API_KEY]   # env names passed to the in-container agent
-  container_image: harness/devcontainer:latest
+  container_image: harness/devcontainer:latest   # built from harness/docker/devcontainer
+  user: host                       # host uid/gid, or `image` (rootless Docker)
 
 budget:
   max_usd_per_run: 25
@@ -789,8 +790,8 @@ each stage. That is a legitimate v0.
 
 ## 20. Open items for future refinement
 
-- Concrete container image / devcontainer definition (including a `claude` binary for
-  `agent_in_container`) and non-Python toolchains in the image.
+- Non-Python toolchains in the default container image (the Python image with `claude` is
+  in `harness/docker/devcontainer`; see `harness/docs/container-image.md`).
 - Per-domain network allowlist **enforcement** inside the container (a proxy or DNS
   filter in the image); today a non-empty allowlist falls back to the bridge network.
 - Epic-level parallelism (the epic DAG already exposes independent epics).
