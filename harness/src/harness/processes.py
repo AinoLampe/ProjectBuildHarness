@@ -9,6 +9,7 @@ what stopping a whole run needs.
 
 import contextlib
 import os
+import shutil
 import signal
 import subprocess
 import sys
@@ -127,6 +128,15 @@ def _remove_container(name: str) -> None:
         )
 
 
+def resolved(argv: Sequence[str]) -> list[str]:
+    """Windows only finds `.exe` files by name; `claude` installed by npm is
+    `claude.cmd` (PBH-61)."""
+    command = list(argv)
+    if sys.platform == "win32":
+        command[0] = shutil.which(command[0]) or command[0]
+    return command
+
+
 def _named(argv: Sequence[str]) -> tuple[list[str], str | None]:
     """A `docker run` gets a name, so that its container can be removed."""
     command = list(argv)
@@ -164,7 +174,7 @@ def run_process(
             if _stopping.is_set():
                 raise ProcessStopped("the run is being stopped")
             process = subprocess.Popen(  # noqa: S603 -- argv is built, never a shell string
-                command,
+                resolved(command),
                 cwd=cwd,
                 env=environment,
                 stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,

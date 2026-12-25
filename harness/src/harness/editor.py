@@ -11,6 +11,17 @@ import sys
 import tempfile
 from pathlib import Path
 
+from harness.processes import resolved
+
+
+def editor_command(editor: str) -> list[str]:
+    """`VISUAL` / `EDITOR` as program and arguments. On Windows a backslash is
+    part of a path, not an escape, and `code.cmd` needs to be resolved."""
+    if sys.platform != "win32":
+        return shlex.split(editor)
+    parts = [part.strip('"') for part in shlex.split(editor, posix=False)]
+    return resolved(parts)
+
 
 def edit_text(initial: str) -> str | None:
     """Open `initial` in the editor and return the saved text, or `None` if
@@ -21,7 +32,7 @@ def edit_text(initial: str) -> str | None:
         path = Path(directory) / "harness-edit.md"
         path.write_text(initial, encoding="utf-8")
         try:
-            completed = subprocess.run([*shlex.split(editor), str(path)], check=False)
+            completed = subprocess.run([*editor_command(editor), str(path)], check=False)
         except (OSError, ValueError) as exc:
             print(
                 f"Could not start the editor {editor!r} ({exc}); set VISUAL or EDITOR.",

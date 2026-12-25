@@ -81,7 +81,8 @@ class Workspace:
             ["git", *_GIT_IDENTITY, *args],
             cwd=cwd or self.root,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if check and completed.returncode != 0:
@@ -241,7 +242,8 @@ class Workspace:
             ],
             cwd=merge_session.path,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         conflicts = self.conflicted_files(merge_session)
@@ -252,8 +254,9 @@ class Workspace:
         return conflicts
 
     def conflicted_files(self, session: Session) -> list[str]:
-        out = self.git("diff", "--name-only", "--diff-filter=U", cwd=session.path)
-        return sorted(line for line in out.splitlines() if line)
+        # -z: otherwise git quotes names with special characters
+        out = self.git("diff", "--name-only", "-z", "--diff-filter=U", cwd=session.path)
+        return sorted(name for name in out.split("\0") if name)
 
     def leftover_markers(self, session: Session, paths: list[str]) -> list[str]:
         """Of `paths`, those still containing conflict markers."""
