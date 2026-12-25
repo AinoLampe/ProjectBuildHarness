@@ -100,7 +100,8 @@ A subscription has rate limits and usage windows (for example the 5-hour window)
 `implementation.parallel_implementation_enabled` works in subscription mode, but all
 sessions share one subscription's limits, so more sessions mean hitting a limit sooner.
 A limit hit inside a parallel batch lets running sessions finish, then pauses the run
-as above; unfinished units are retried on resume. Start with `max_parallel_sessions: 2`.
+as above; unfinished units are retried on resume, and finished ones that could not
+be merged because of the limit are merged then without being implemented again. Start with `max_parallel_sessions: 2`.
 
 ## Tests
 

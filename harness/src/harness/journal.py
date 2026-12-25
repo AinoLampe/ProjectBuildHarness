@@ -610,6 +610,36 @@ def clear_kept_code(folder: ProjectFolder, unit_id: str) -> None:
     (folder.journal_unit_dir(unit_id) / _KEPT_CODE).unlink(missing_ok=True)
 
 
+_PENDING_MERGE = "pending-merge.json"
+
+
+class PendingMerge(BaseModel):
+    """A finished parallel unit whose merge did not happen (PBH-57): the next
+    run merges `commit` instead of implementing the unit again."""
+
+    commit: str
+    base_commit: str
+    basis: str  # what the unit was judged against; other bases discard it
+    summary: str
+    rounds: int
+    report: ResolutionReport | None = None
+
+
+def read_pending_merge(folder: ProjectFolder, unit_id: str) -> PendingMerge | None:
+    raw = folder.read_json(folder.journal_unit_dir(unit_id) / _PENDING_MERGE, required=False)
+    return None if raw is None else PendingMerge.model_validate(raw)
+
+
+def write_pending_merge(folder: ProjectFolder, unit_id: str, pending: PendingMerge) -> None:
+    folder.write_json_atomic(
+        folder.journal_unit_dir(unit_id) / _PENDING_MERGE, pending.model_dump(mode="json")
+    )
+
+
+def clear_pending_merge(folder: ProjectFolder, unit_id: str) -> None:
+    (folder.journal_unit_dir(unit_id) / _PENDING_MERGE).unlink(missing_ok=True)
+
+
 @_serialised
 def record_round(
     folder: ProjectFolder,

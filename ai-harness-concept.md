@@ -635,7 +635,11 @@ one described above, unchanged. Turning it on is recorded as a decision.
 - **Failure isolation and resume.** An escalated unit blocks only its transitive dependents
   (and later epics depending on its epic); independent work continues and all open
   escalations are returned as blocking questions at the end. On resume, merged units are
-  skipped and leftover worktrees and unit branches are removed, so unmerged units start over.
+  skipped and leftover worktrees and unit branches are removed, so unfinished units start over.
+  An error while merging (usage limit, budget, failed call) starts no new ticket, lets
+  running sessions finish and ends the run; a finished unit that could not be merged is kept
+  on `harness/pending-<unit>` and merged by the next run without implementing it again,
+  unless what it was judged against has changed.
 - **Prerequisites and limits.** The first parallel run turns the project root into a git
   repository on `harness/integration` and commits it as a baseline (except `journal/`,
   caches and secret files). An existing repository (also a git worktree) must have no
