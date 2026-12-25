@@ -8,6 +8,10 @@ root of the harness repository:
 docker build -t harness/devcontainer:latest harness/docker/devcontainer
 ```
 
+This needs BuildKit (the `docker buildx` plugin, part of current Docker installations).
+The name `harness/devcontainer` is not ours on Docker Hub: the harness never pulls it, and
+you should not either. Build it before any image that starts `FROM` it.
+
 It contains Python 3.12 with pytest, ruff and pyright (the default checks), git, and Node
 with Claude Code (for `sandbox.agent_in_container: true`). `PYTHONPATH` is
 `/workspace/src:/workspace`, so a `src/` layout is importable without installing it.
@@ -39,11 +43,16 @@ sandbox:
 
 Rebuild it when the dependencies change.
 
+The project itself is importable but not installed: tests that need its console scripts or
+`importlib.metadata` need it installed in the image too.
+
 ## Other languages
 
 Set `sandbox.container_image` to any image that has the tools of the declared checks and the
-project's dependencies, for example one built `FROM node:22` or `FROM golang:1.23` with the
-packages installed during the build. A configured image that is not local is pulled before the
+project's dependencies, for example one built `FROM node:22` or `FROM golang:1.23`. The
+project folder is mounted over `/workspace`, so install dependencies outside it: for Node
+in `/node_modules` (`WORKDIR /`, copy `package.json`, `npm install`), which Node finds from
+`/workspace`; for Go, download the modules into the image's module cache. A configured image that is not local is pulled before the
 run; the default image is only ever built locally. `sandbox.agent_in_container` additionally
 needs `claude` in the image.
 
@@ -52,3 +61,7 @@ needs `claude` in the image.
 Commands run with your own user and group id (`sandbox.user: host`), with `HOME=/tmp`, so
 files the tests create belong to you. An image therefore must not rely on running as root.
 With rootless Docker, set `sandbox.user: image` (the harness says so at start).
+
+Upgrading an existing project: this now also applies to your own `container_image`. If its
+tools live under `/root`, set `sandbox.user: image`. Files that earlier runs left in the
+project owned by root need a `sudo chown -R $USER .` once.

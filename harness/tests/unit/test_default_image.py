@@ -54,6 +54,26 @@ def test_the_default_image_is_never_pulled(tmp_path: Path, monkeypatch: pytest.M
     assert "--pull" not in Sandbox(root=tmp_path, container_image="x").build_docker_command(["y"])
 
 
+@pytest.mark.parametrize(
+    "spelling", ["harness/devcontainer", "docker.io/harness/devcontainer:latest"]
+)
+def test_other_spellings_of_the_default_image_are_not_pulled_either(
+    tmp_path: Path, spelling: str
+) -> None:
+    command = Sandbox(root=tmp_path, container_image=spelling).build_docker_command(["y"])
+    assert command[command.index("--pull") + 1] == "never"
+
+
+def test_preflight_works_without_the_security_options_field(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, int("--format" in argv), "", "")
+
+    monkeypatch.setattr("harness.sandbox.subprocess.run", _run)
+    REAL_PREFLIGHT(Sandbox(root=tmp_path))
+
+
 def test_rootless_docker_needs_the_image_user(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

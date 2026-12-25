@@ -47,6 +47,12 @@ DEFAULT_IMAGE = "harness/devcontainer:latest"
 DEFAULT_IMAGE_BUILD = f"docker build -t {DEFAULT_IMAGE} harness/docker/devcontainer"
 
 
+def _is_default_image(image: str) -> bool:
+    """Whether `image` names the default image in any of Docker's spellings."""
+    name = image.removeprefix("docker.io/")
+    return name in (DEFAULT_IMAGE, DEFAULT_IMAGE.removesuffix(":latest"))
+
+
 @dataclass(frozen=True)
 class CommandResult:
     exit_code: int
@@ -122,6 +128,8 @@ class Sandbox:
         image is available (pulling it if it is not local yet). Raises
         `SandboxSetupError` with what to do (PBH-40)."""
         info = self._docker(["info", "--format", "{{json .SecurityOptions}}"], _PROBE_TIMEOUT_S)
+        if info.exit_code != 0:  # a `docker` without that field, e.g. a podman shim
+            info = self._docker(["info"], _PROBE_TIMEOUT_S)
         if info.exit_code != 0:
             raise SandboxSetupError(
                 f"Docker is not running or not reachable. Start Docker and try again.\n"
@@ -135,7 +143,7 @@ class Sandbox:
         image = self._container_image
         if self._docker(["image", "inspect", image], _PROBE_TIMEOUT_S).exit_code == 0:
             return
-        if image == DEFAULT_IMAGE:
+        if _is_default_image(image):
             raise SandboxSetupError(
                 f"the default container image {image} has not been built. In the harness "
                 f"repository, run:\n  {DEFAULT_IMAGE_BUILD}\n"
@@ -178,12 +186,14 @@ class Sandbox:
         docker_command = ["docker", "run"]
         if self._ephemeral:
             docker_command.append("--rm")
-        if self._container_image == DEFAULT_IMAGE:
+        if _is_default_image(self._container_image):
             docker_command += ["--pull", "never"]
         if self._run_as_host_user and hasattr(os, "getuid"):
             # PBH-41: files written to the bind mount belong to the user, not
             # to root. That user has no home in the image.
             docker_command += ["--user", f"{os.getuid()}:{os.getgid()}", "--env=HOME=/tmp"]
+            # without a passwd entry, `getpass.getuser()` needs these
+            docker_command += ["--env=USER=harness", "--env=LOGNAME=harness"]
 
         docker_command += ["-v", f"{self._root}:{self._mount_path}"]
         docker_command += ["-w", self._mount_path]
