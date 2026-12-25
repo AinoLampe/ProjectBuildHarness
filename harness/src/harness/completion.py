@@ -180,19 +180,23 @@ def write_rounds_basis(folder: ProjectFolder, unit_id: str, basis: str) -> None:
     folder.write_json_atomic(folder.journal_unit_dir(unit_id) / _BASIS, {"basis": basis})
 
 
-def outdated_units(folder: ProjectFolder, bases: dict[str, str]) -> set[str]:
+def outdated_units(
+    folder: ProjectFolder, bases: dict[str, str], also: dict[str, str] | None = None
+) -> set[str]:
     """Units whose latest result was made from another text than `bases` has
     now. Their stored rounds are archived. Results without a basis (older
-    projects) count."""
+    projects) count, and so do those made from `also`'s basis of the unit."""
+    also = also or {}
     latest = {entry.ticket: entry.basis for entry in read_progress(folder)}
     outdated: set[str] = set()
     for unit, basis in bases.items():
         path = folder.journal_unit_dir(unit) / _BASIS
         raw = cast("dict[str, str] | None", folder.read_json(path, required=False))
-        if raw is not None and raw["basis"] != basis:
+        current = (basis, also.get(unit, basis))
+        if raw is not None and raw["basis"] not in current:
             archive_rounds(folder, unit)
             write_rounds_basis(folder, unit, basis)
             outdated.add(unit)
-        if latest.get(unit) not in (None, basis):
+        if latest.get(unit) not in (None, *current):
             outdated.add(unit)
     return outdated

@@ -71,6 +71,7 @@ from harness.journal import (
     write_acceptance_baseline,
     write_round_baseline,
 )
+from harness.phases import DeferredTicket, deferred_tickets, epic_note, final_check_note
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.sandbox import Sandbox
 from harness.stages.base import StageResult, declared_io_for
@@ -132,6 +133,7 @@ class EpicSpec:
     scenarios: list[str]
     goal: str = ""
     text: str = ""
+    requirement_ids: list[str] = field(default_factory=list[str])
 
 
 def _parse_ids(raw: str) -> list[str]:
@@ -236,6 +238,11 @@ def parse_epic_file(path: Path, text: str) -> EpicSpec:
         scenarios=scenarios,
         goal=_section(text, "Goal"),
         text=text,
+        requirement_ids=[
+            bullet.group(1).strip()
+            for line in _section(text, "Requirements").splitlines()
+            if (bullet := _BULLET_LINE_RE.match(line.strip()))
+        ],
     )
 
 
@@ -631,6 +638,8 @@ class ImplementStage:
         frozen: FrozenSpecContent,
         epics: list[EpicSpec],
         drift: EscalationRecord | None,
+        deferred: list[DeferredTicket],
+        later_requirements: set[str],
     ) -> list[str]:
         """The final check; returns the open question it raises, if any. It
         counts as done only when it passes."""
@@ -647,10 +656,13 @@ class ImplementStage:
         checklist = "\n".join(
             f"- {line.id} ({line.priority}): {line.text}"
             for line in parse_requirement_lines(frozen.requirements_text)
+            if line.id not in later_requirements
         )
-        prompt = self._render_final_acceptance(
-            requirements_text, frozen.concept_text, epics, checklist
-        ) + decision_section(drift)
+        prompt = (
+            self._render_final_acceptance(requirements_text, frozen.concept_text, epics, checklist)
+            + final_check_note(deferred)
+            + decision_section(drift)
+        )
         # read-only: validating the assembled implementation is a judgment
         # call, not an edit — uses the reviewer path (T-410), never the
         # write-capable implementer.
@@ -658,6 +670,12 @@ class ImplementStage:
             FINAL_ACCEPTANCE_MARKER, [folder.src_dir], frozen.concept_text, "", prompt
         )
         ledger = verdict.findings
+        if later_requirements:
+            now = [f for f in ledger.findings if f.location not in later_requirements]
+            if now != ledger.findings:
+                ledger = ledger.model_copy(update={"findings": now})
+                if not self._blocking(now):
+                    ledger = ledger.model_copy(update={"verdict": "pass"})
         if drift is not None and drift.closed:
             findings = without_accepted(ledger.findings, drift.closed)
             if findings != ledger.findings:
@@ -1493,7 +1511,22 @@ class ImplementStage:
             parse_epic_file(p, guard.read_text(p) or "")
             for p in sorted(folder.spec_tickets_epics_dir.glob("E*.md"))
         ]
-        grouped_order = plan_build_order(list(specs.values()), epic_specs)
+        # PBH-60: an epic whose tickets all belong to later phases is not
+        # started, and a split one says which part is still to come
+        deferred = deferred_tickets(folder)
+        grouped_order = [
+            group for group in plan_build_order(list(specs.values()), epic_specs) if group[1]
+        ]
+        active = {epic_id for epic_id, _ticket_ids in grouped_order}
+        waiting = {r for e in epic_specs if e.id not in active for r in e.requirement_ids}
+        waiting -= {r for e in epic_specs if e.id in active for r in e.requirement_ids}
+        later_requirements = waiting if deferred else set[str]()
+        unmarked = {epic.id: epic.text for epic in epic_specs}
+        epic_specs = [
+            replace(epic, text=epic.text + epic_note(deferred, epic.id))
+            for epic in epic_specs
+            if epic.id in active
+        ]
         units = expand_units(grouped_order, acceptance_tests=self.epics_acceptance_tests)
         if not self.epics_acceptance_tests:
             record_decision(
@@ -1523,7 +1556,14 @@ class ImplementStage:
             self._bases[acceptance_unit_id(epic.id)] = basis_of(epic.text)
             self._bases[close_unit_id(epic.id)] = basis_of(epic.text, *texts)
         self._bases[FINAL_ACCEPTANCE_MARKER] = basis_of(*sorted(self._bases.values()))
-        outdated = outdated_units(folder, self._bases)
+        # results from before PBH-60 know nothing of the note about later phases
+        plain = {spec_id: self._bases[spec_id] for spec_id in specs}
+        for epic in epic_specs:
+            texts = [specs[t].text for t in sorted(specs) if specs[t].epic == epic.id]
+            plain[acceptance_unit_id(epic.id)] = basis_of(unmarked[epic.id])
+            plain[close_unit_id(epic.id)] = basis_of(unmarked[epic.id], *texts)
+        plain[FINAL_ACCEPTANCE_MARKER] = basis_of(*sorted(plain.values()))
+        outdated = outdated_units(folder, self._bases, plain)
         self._rebuilt = built_units(folder) | outdated
         for epic in epic_specs:
             if acceptance_unit_id(epic.id) in outdated:
@@ -1566,7 +1606,7 @@ class ImplementStage:
             blocking_questions = [self._drift_question(drift.context)]
         elif FINAL_ACCEPTANCE_MARKER not in completed or self._drift_unsettled(drift):
             blocking_questions = self._final_acceptance(
-                requirements_text, frozen, epic_specs, drift
+                requirements_text, frozen, epic_specs, drift, deferred, later_requirements
             )
 
         return StageResult(

@@ -55,6 +55,7 @@ from harness.journal import (
     record_gate_outcome,
     write_increment,
 )
+from harness.phases import later_phase_waits, left_over_warning
 from harness.sandbox import Sandbox
 from harness.stages.concept import ConceptStage
 from harness.stages.guidelines import GuidelinesStage, sync_checks_yaml
@@ -538,6 +539,11 @@ class Orchestrator:
             )
         completed.append("implement")
 
+        if self.config.implementation.phasing != "single" and not later_phase_waits(self.folder):
+            left_over = left_over_warning(self.folder)
+            if left_over is not None:
+                warnings.append(left_over)
+
         # an unanswered difference ends the run with its warning, not the boundary
         if not is_open(latest_drift(self.folder)) and self._should_stop_at_phase_boundary():
             return OrchestratorResult(
@@ -753,6 +759,8 @@ class Orchestrator:
             return False  # no phase boundary exists in single-phase mode (T-620)
         if self.config.gates.phase_boundary != "stop":
             return False
+        if not later_phase_waits(self.folder):
+            return False  # the last phase ends the build like a single one (PBH-60)
         phasing_text = self.folder.read_text(self.folder.spec_phasing_yaml, required=False)
         if not phasing_text:
             return False

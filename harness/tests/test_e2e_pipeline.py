@@ -30,7 +30,13 @@ from tests.fakes.fake_guidelines import with_checks
 from tests.fakes.fake_interview import ALL_READY_JSON, NO_BLOCKING_JSON, auto_answers
 from tests.fakes.fake_reviewer import review_result
 from tests.fakes.fake_text import FakeTextAdapter
-from tests.fakes.fake_tickets import single_epic_script
+from tests.fakes.fake_tickets import (
+    epic_json,
+    plan_result,
+    single_epic_script,
+    ticket_json,
+    tickets_result,
+)
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -60,6 +66,7 @@ No phasing is needed for this project.
 PHASED_CONCEPT = READY_CONCEPT.replace(
     "No phasing is needed for this project.",
     "```yaml\nphases:\n  - id: phase-1\n    name: MVP\n    scope: core\n    active: true\n"
+    "  - id: phase-2\n    name: Later\n    scope: rest\n    active: false\n"
     "stop_after_active_phase: true\n```",
 )
 
@@ -342,8 +349,16 @@ def test_auto_approve_gate_path_never_prompts(tmp_path: Path) -> None:
 def test_phase_stop_halts_after_implementing_the_active_phase(tmp_path: Path) -> None:
     # concept §6.3/§11: implement the active phase, *then* stop at the
     # boundary — implementation must not be skipped entirely.
+    later = [
+        plan_result(epic_json()),
+        tickets_result(
+            ticket_json("010", "thing", phase="phase-1"),
+            ticket_json("020", "later", phase="phase-2"),
+        ),
+    ]
     orchestrator, _folder, _text, coding_agent = build_orchestrator(
         tmp_path,
+        text_script_override=[*text_script(PHASED_CONCEPT)[:-2], *later],
         concept_text=PHASED_CONCEPT,
         config_text=CONFIG_YAML + "  phasing: concept_decides\n",
     )

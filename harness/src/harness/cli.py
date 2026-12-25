@@ -380,7 +380,7 @@ def run(
         raise typer.Exit(code=5)
 
     if result.warnings:
-        typer.echo("Warnings (final acceptance pass found drift from the original requirements):")
+        typer.echo("Warnings:")
         for warning in result.warnings:
             typer.echo(f"  - {warning}")
 

@@ -536,6 +536,12 @@ after an edit of the ticket or a rebuild nothing is closed any more. Failed
 tests, lint or type checks cannot be closed. All other answers are passed on as an
 instruction only; the harness does not split or change tickets itself.
 
+**Phases (§9.4).** Each phase ends with the gates of all epics that got new tickets, the
+full test run and the final check. An epic without tickets in the active phase is not
+started; a split epic's prompts and the final check name the tickets of later phases, so
+that they are not judged yet. Only a phase that is followed by another one stops at the
+boundary; after the last one the run ends as finished.
+
 **Differences in the final check (§10.6).** When the final check finds unmet
 requirements, the run finishes its work and ends with a warning (exit 4). The check does
 not count as done, and every further `harness run` shows the difference until the user
