@@ -71,8 +71,10 @@ def test_an_unset_max_tokens_uses_the_adapter_default_everywhere(tmp_path: Path)
 def test_a_call_that_only_fits_at_the_placeholder_ceiling_halts_before_the_adapter(
     tmp_path: Path,
 ) -> None:
-    # 4096 output tokens fit under this cap, 32000 do not
-    cap = estimate_cost_usd("claude-opus-4-8", input_tokens=20_000, output_tokens=4096)
+    # the default output tokens fit under this cap, 32000 do not
+    cap = estimate_cost_usd(
+        "claude-opus-4-8", input_tokens=20_000, output_tokens=DEFAULT_MAX_TOKENS
+    )
     assert estimate_cost_usd("claude-opus-4-8", input_tokens=0, output_tokens=32000) > cap
     orchestrator, folder, text, _spy = spied(tmp_path, TICKETS_32K, max_usd=cap)
 
@@ -80,13 +82,15 @@ def test_a_call_that_only_fits_at_the_placeholder_ceiling_halts_before_the_adapt
         orchestrator.run()
 
     templates = [name for name, _v in text.templates]
-    assert "guidelines" in templates  # earlier 4096-ceiling stages ran fine
+    assert "guidelines" in templates  # earlier default-ceiling stages ran fine
     assert "epic_plan" not in templates  # the tickets call never reached the adapter
     assert not (folder.spec_tickets_dir / "000-overview.md").exists()
 
 
 def test_the_same_cap_lets_the_default_ceiling_through(tmp_path: Path) -> None:
-    cap = estimate_cost_usd("claude-opus-4-8", input_tokens=20_000, output_tokens=4096)
+    cap = estimate_cost_usd(
+        "claude-opus-4-8", input_tokens=20_000, output_tokens=DEFAULT_MAX_TOKENS
+    )
     orchestrator, _folder, text, _spy = spied(tmp_path, CONFIG_YAML, max_usd=cap)
 
     orchestrator.run()
@@ -122,7 +126,7 @@ def test_the_placeholder_constant_is_gone() -> None:
 
 
 def test_default_max_tokens_lives_in_the_text_seam_and_is_re_exported() -> None:
-    assert anthropic_text.DEFAULT_MAX_TOKENS is DEFAULT_MAX_TOKENS == 4096
+    assert anthropic_text.DEFAULT_MAX_TOKENS is DEFAULT_MAX_TOKENS == 16_000
 
 
 def test_cli_builds_a_separate_adapter_for_a_configured_requirements_route(

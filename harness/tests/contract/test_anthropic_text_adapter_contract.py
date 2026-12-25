@@ -8,6 +8,8 @@ abstract `TextStageAdapter` protocol (`GenerationResult` carries only text +
 usage), so these cases live here rather than in the shared contract suite.
 """
 
+from collections.abc import Generator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import httpx
@@ -38,7 +40,30 @@ class _FakeMessage:
     stop_reason: str | None = "end_turn"
 
 
-class _FakeMessagesApi:
+class _StreamingApi:
+    """`stream(...)` over a fake's `create(...)`."""
+
+    def create(
+        self, *, model: str, max_tokens: int, messages: list[dict[str, str]]
+    ) -> _FakeMessage:
+        raise NotImplementedError
+
+    @contextmanager
+    def stream(
+        self, *, model: str, max_tokens: int, messages: list[dict[str, str]]
+    ) -> Generator["_FakeStream"]:
+        yield _FakeStream(self.create(model=model, max_tokens=max_tokens, messages=messages))
+
+
+@dataclass
+class _FakeStream:
+    message: _FakeMessage
+
+    def get_final_message(self) -> _FakeMessage:
+        return self.message
+
+
+class _FakeMessagesApi(_StreamingApi):
     def __init__(self, *, fail: bool) -> None:
         self._fail = fail
 
@@ -66,7 +91,7 @@ class TestAnthropicTextAdapterContract(TextAdapterContract):
 def test_declared_files_are_injected_ahead_of_the_prompt() -> None:
     captured: dict[str, object] = {}
 
-    class _CapturingMessagesApi:
+    class _CapturingMessagesApi(_StreamingApi):
         def create(
             self, *, model: str, max_tokens: int, messages: list[dict[str, str]]
         ) -> _FakeMessage:
@@ -99,7 +124,7 @@ def _connection_error() -> APIConnectionError:
 
 
 def test_truncated_response_raises_adapter_error_not_returned_as_complete() -> None:
-    class _TruncatingMessagesApi:
+    class _TruncatingMessagesApi(_StreamingApi):
         def create(
             self, *, model: str, max_tokens: int, messages: list[dict[str, str]]
         ) -> _FakeMessage:
@@ -127,7 +152,7 @@ def test_normal_end_turn_response_is_unaffected_by_truncation_check() -> None:
 def test_transient_error_is_retried_then_succeeds() -> None:
     calls = {"count": 0}
 
-    class _FlakyMessagesApi:
+    class _FlakyMessagesApi(_StreamingApi):
         def create(
             self, *, model: str, max_tokens: int, messages: list[dict[str, str]]
         ) -> _FakeMessage:
@@ -151,7 +176,7 @@ def test_transient_error_is_retried_then_succeeds() -> None:
 
 
 def test_transient_error_exhausting_retries_raises_adapter_error() -> None:
-    class _AlwaysFlakyMessagesApi:
+    class _AlwaysFlakyMessagesApi(_StreamingApi):
         def create(
             self, *, model: str, max_tokens: int, messages: list[dict[str, str]]
         ) -> _FakeMessage:
@@ -171,7 +196,7 @@ def test_transient_error_exhausting_retries_raises_adapter_error() -> None:
 def test_non_transient_error_is_not_retried() -> None:
     calls = {"count": 0}
 
-    class _BadRequestMessagesApi:
+    class _BadRequestMessagesApi(_StreamingApi):
         def create(
             self, *, model: str, max_tokens: int, messages: list[dict[str, str]]
         ) -> _FakeMessage:
