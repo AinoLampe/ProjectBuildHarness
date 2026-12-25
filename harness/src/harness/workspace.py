@@ -200,6 +200,16 @@ class Workspace:
         self.git("branch", "-M", session.branch, kept)
         return kept
 
+    def restore(self, session: Session, commit: str) -> bool:
+        """Bring an escalated unit's kept work into its fresh session. `False`
+        if the commit is gone or no longer merges."""
+        if not self._git_ok("rev-parse", "--verify", "-q", f"{commit}^{{commit}}"):
+            return False
+        if self._git_ok("merge", "--no-edit", "-q", commit, cwd=session.path):
+            return True
+        self._git_ok("merge", "--abort", cwd=session.path)
+        return False
+
     def delete_branch(self, branch: str) -> None:
         if self._git_ok("rev-parse", "--verify", "-q", branch):
             self.git("branch", "-D", branch)

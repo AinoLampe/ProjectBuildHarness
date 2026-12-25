@@ -32,15 +32,18 @@ from harness.journal import (
     MergeStatus,
     SessionRecord,
     archive_rounds,
+    clear_kept_code,
     clear_sessions,
     latest_escalation_for,
     open_escalations,
+    read_kept_code,
     read_progress,
     record_decision,
     record_escalation,
     record_merge,
     resolve_escalation,
     update_session,
+    write_kept_code,
 )
 from harness.prompts import render_prompt
 from harness.stages.implement import (
@@ -162,7 +165,8 @@ class Integrator:
         stage = self.stage
         unit_id = merge_unit_id(spec.id)
         escalation = latest_escalation_for(stage.folder, unit_id)
-        human = escalation.resolution if escalation is not None else None
+        decision = stage._decision_for(unit_id, escalation)  # pyright: ignore[reportPrivateUsage]
+        human = decision.resolution if decision is not None else None
         integration_summary = (
             "\n".join(
                 f"- {t}: {self._summary(t)}\n{self.specs[t].text.strip()[:1200]}"
@@ -214,6 +218,7 @@ class Integrator:
         the current integration branch, with a note about what went wrong."""
         stage = self.stage
         archive_rounds(stage.folder, spec.id)
+        clear_kept_code(stage.folder, spec.id)  # no longer the latest attempt
         record_decision(
             stage.folder,
             DecisionRecord(
@@ -226,7 +231,9 @@ class Integrator:
         )
         session = self.ws.create_session(spec.id)
         view = stage.session_view(session.path)
-        unit = view._ticket_unit(spec, None)  # pyright: ignore[reportPrivateUsage]
+        escalation = latest_escalation_for(stage.folder, spec.id)
+        resolution = escalation.resolution if escalation is not None else None
+        unit = view._ticket_unit(spec, resolution)  # pyright: ignore[reportPrivateUsage]
         note = (
             "\n\n## Integration note\nA first implementation of this ticket could not be merged "
             "into the integration branch other tickets have been merged into in the meantime "
@@ -298,6 +305,7 @@ class Integrator:
             stage.folder,
             EscalationRecord(
                 timestamp=stage.clock.now(),
+                basis=stage._decision_key(ticket),  # pyright: ignore[reportPrivateUsage]
                 kind="merge_conflict",
                 ticket=ticket,
                 context=(
@@ -318,7 +326,10 @@ class Integrator:
                     Proposal(
                         id=2,
                         title="Split the ticket",
-                        description="Split the ticket so the overlapping part is its own unit.",
+                        description=(
+                            "Retry with the instruction to keep the overlapping part separate. "
+                            "The harness does not split the ticket itself."
+                        ),
                         action="split_ticket",
                     ),
                     Proposal(
@@ -434,6 +445,7 @@ class _TicketScheduler:
         token = current_session.set(spec.id)
         try:
             view = self.stage.session_view(session.path)
+            self._restore_code(view, session)
             outcome = view._implement_one_ticket(self.adapter, spec)  # pyright: ignore[reportPrivateUsage]
             self.ws.commit_session(session, f"{spec.id}: {outcome.summary[:70]}")
             return outcome
@@ -521,6 +533,7 @@ class _TicketScheduler:
                             self._mark(ticket, session, "merged")
                             done.add(ticket)
                     elif isinstance(error, EscalationRequired):
+                        self._keep(session)
                         self._mark(ticket, session, "failed")
                         fail(ticket)
                     elif isinstance(error, BudgetExceeded):
@@ -539,11 +552,41 @@ class _TicketScheduler:
             )
         return failed | blocked
 
+    def _restore_code(self, view: ImplementStage, session: Session) -> None:
+        """To finish a unit on the user's decision, its session needs the code
+        the decision is about."""
+        stage, unit = self.stage, session.unit_id
+        escalation = latest_escalation_for(stage.folder, unit)
+        kept = read_kept_code(stage.folder, unit)
+        if escalation is None or kept is None:
+            return
+        view.code_restored = True
+        settles = view._settles(escalation)  # pyright: ignore[reportPrivateUsage]
+        current = kept[1] == stage._decision_key(unit)  # pyright: ignore[reportPrivateUsage]
+        view.code_restored = settles and current and self.ws.restore(session, kept[0])
+
+    def _keep(self, session: Session) -> None:
+        """Keep an escalated unit's code on its `harness/escalated-*` branch. A
+        session without new work leaves what was kept before alone."""
+        if not session.path.exists():
+            return
+        head = self.ws.commit_session(session, f"{session.unit_id}: escalated")
+        if head == session.base_commit:
+            return
+        self.ws.preserve_branch(session)
+        write_kept_code(
+            self.stage.folder,
+            session.unit_id,
+            head,
+            self.stage._decision_key(session.unit_id),  # pyright: ignore[reportPrivateUsage]
+        )
+
     def _escalate_git_failure(self, ticket: str, error: WorkspaceError) -> None:
         record_escalation(
             self.stage.folder,
             EscalationRecord(
                 timestamp=self.stage.clock.now(),
+                basis=self.stage._decision_key(ticket),  # pyright: ignore[reportPrivateUsage]
                 kind="merge_conflict",
                 ticket=ticket,
                 context=f"integrating {ticket} failed with a git error: {error}",

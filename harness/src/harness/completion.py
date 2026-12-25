@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import cast
 
 from harness.folder import ProjectFolder
-from harness.journal import archive_rounds, build_number, read_progress
+from harness.journal import archive_rounds, build_number, read_progress, set_aside_count
 
 _UNFINISHED = "unfinished-stages.json"
 _BUILD = "build.json"
@@ -150,6 +150,10 @@ def set_aside_results(
             tests += [folder.root / name for name in _activated_tests(folder, epic.name)]
     if folder.journal_tickets_dir.is_dir():
         units |= {p.name for p in folder.journal_tickets_dir.iterdir() if p.is_dir()}
+    folder.write_json_atomic(
+        folder.journal_dir / _BUILD,
+        {**_record(folder), "moves": set_aside_count(folder) + 1},
+    )
     _move(folder, [*tests, *results], units, destination)
     return True
 

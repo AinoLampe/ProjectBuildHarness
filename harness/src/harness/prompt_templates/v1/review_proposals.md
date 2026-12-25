@@ -16,5 +16,14 @@ Respond with exactly one JSON object, no prose, no fencing:
 "action": "accept_argument|waive|split_ticket|change_approach|amend_criteria|other",
 "finding_ids": ["F-001"]}]}
 
+What choosing a proposal does:
+- `accept_argument`, `waive`: the findings in `finding_ids` are closed for good.
+- `split_ticket`, `change_approach`, `amend_criteria`, `other`: your description is only
+  passed on as an instruction to the implementer and the reviewer. No ticket is split or
+  changed for them, so do not say it is.
+- Failed tests, lint or type checks (`F-OBJ-*`) cannot be closed; they have to pass.
+
+Write each description so that it says exactly this.
+
 Give at least 2 concrete proposals, each tied to finding ids and each
 actionable by a human in one sentence.

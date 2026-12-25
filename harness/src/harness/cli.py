@@ -37,11 +37,13 @@ from harness.folder import ProjectFolder
 from harness.freeze import latest_version
 from harness.gates import GateResponse, apply_gate
 from harness.journal import (
+    CLOSING_ACTIONS,
     EscalationRecord,
     GateOutcome,
     RoundRecord,
     active_increment,
     choose_proposal,
+    latest_escalation_for,
     latest_gate_outcome,
     open_escalations,
     read_decisions,
@@ -738,6 +740,12 @@ def resolve(
     except ValueError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
+    record = latest_escalation_for(folder, ticket)
+    chosen = record.chosen if record is not None else None
+    if record is not None and chosen is not None and chosen.action in CLOSING_ACTIONS:
+        closed = ", ".join(f.id for f in record.closed)
+        closed = closed or "none (failed checks and missing reports cannot be closed)"
+        typer.echo(f"Closed findings: {closed}")
     typer.echo(f"Resolved the escalation for {ticket or 'the run'}. Run `harness run` to retry.")
 
 
