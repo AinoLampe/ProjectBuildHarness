@@ -352,8 +352,19 @@ def test_unmergeable_reimplementation_escalates_the_merge_conflict(tmp_path: Pat
         text=True,
         check=True,
     ).stdout
-    assert "harness/escalated-T-020" in branches  # the unit's work stays recoverable
-    assert "harness/escalated-T-020" in escalation.context
+    # both attempts stay recoverable, under the names the message gives
+    names = {line.strip() for line in branches.splitlines()}
+    assert names == {"harness/escalated-T-020", "harness/escalated-T-020-2"}
+    assert f"branch(es): {', '.join(sorted(names))}." in escalation.context
+    for name in names:
+        shown = subprocess.run(
+            ["git", "show", f"{name}:src/shared.py"],
+            cwd=folder.root,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        assert "twenty" in shown
 
 
 def test_reimplementation_failing_review_escalates_once(tmp_path: Path) -> None:
