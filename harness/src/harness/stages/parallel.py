@@ -20,6 +20,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass, replace
 from datetime import datetime
 
+from harness.adapters.claude_cli import UsageLimitReached
 from harness.adapters.coding import CodingAgentAdapter
 from harness.budget import BudgetGuard
 from harness.contracts import Proposal
@@ -93,7 +94,7 @@ class Integrator:
         self.specs = specs
         self.merged: list[str] = []  # tickets integrated so far, in order
         # the newest finished work of the unit being integrated
-        self.latest: tuple[Session, DialogueOutcome] | None = None
+        self.latest: tuple[str, Session, DialogueOutcome] | None = None
 
     # -- public ----------------------------------------------------------------
 
@@ -103,7 +104,11 @@ class Integrator:
         `None` if the unit is escalated and must block its dependents."""
         ticket = session.unit_id
         spec = self.specs[ticket]
-        self.latest = (session, outcome)
+        self.latest = (
+            (self.ws.head(session.path), session, outcome)
+            if session.path.exists()
+            else (self.ws.git("rev-parse", session.branch), session, outcome)
+        )
         pending = latest_escalation_for(self.stage.folder, merge_unit_id(ticket))
         if pending is not None and pending.resolution is None:
             return None  # an unanswered merge escalation from an earlier run
@@ -119,7 +124,7 @@ class Integrator:
         kept = self.ws.preserve_branch(session)  # the first attempt stays recoverable
         try:
             fresh_session, fresh_outcome = self._reimplement(spec, reason)
-            self.latest = (fresh_session, fresh_outcome)
+            self.latest = (self.ws.head(fresh_session.path), fresh_session, fresh_outcome)
         except EscalationRequired:
             self._escalate(ticket, first, "the re-implementation did not pass review either", kept)
             return None
@@ -363,6 +368,13 @@ def latest_open(stage: ImplementStage, ticket: str) -> bool:
 # -- the scheduler ------------------------------------------------------------------
 
 
+def _worse(fatal: BaseException | None, error: BaseException) -> BaseException:
+    """The error the run ends with: a usage limit pauses it, so it wins."""
+    if fatal is None or isinstance(error, UsageLimitReached):
+        return error
+    return fatal
+
+
 def _as_is(outcome: DialogueOutcome) -> DialogueOutcome:
     """The "session" of a unit that only still has to be merged."""
     return outcome
@@ -583,7 +595,7 @@ class _TicketScheduler:
                             self._mark(ticket, session, "failed", began)
                         else:
                             self._mark(ticket, session, "failed", began)
-                            fatal = fatal or error
+                            fatal = _worse(fatal, error)
         finally:
             for ticket, session in running.values():
                 self._mark(ticket, session, "failed", started[ticket])
@@ -611,9 +623,7 @@ class _TicketScheduler:
 
     def _keep_for_next_run(self, ticket: str) -> None:
         assert self.integrator.latest is not None
-        session, outcome = self.integrator.latest
-        # by commit: the unit's branch may have been renamed while merging
-        commit = self.ws.session_commit(session)
+        commit, session, outcome = self.integrator.latest
         self.ws.keep_pending(ticket, commit)
         write_pending_merge(
             self.stage.folder,

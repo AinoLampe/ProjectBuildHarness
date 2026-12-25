@@ -364,14 +364,6 @@ class Workspace:
         self._git_ok("merge", "--abort", cwd=session.path)
         return False
 
-    def session_commit(self, session: Session) -> str:
-        """The commit a finished session ended on, also after its branch was
-        renamed by `preserve_branch`."""
-        for branch in (session.branch, f"{ESCALATED_BRANCH_PREFIX}{unit_slug(session.unit_id)}"):
-            if self._git_ok("rev-parse", "--verify", "-q", branch):
-                return self.git("rev-parse", branch)
-        raise WorkspaceError(f"the work of {session.unit_id} is gone")
-
     def keep_pending(self, unit_id: str, commit: str) -> None:
         """Hold a finished, unmerged unit's work on a branch `cleanup_stale`
         does not delete."""

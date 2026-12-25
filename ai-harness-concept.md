@@ -639,7 +639,8 @@ one described above, unchanged. Turning it on is recorded as a decision.
   An error while merging (usage limit, budget, failed call) starts no new ticket, lets
   running sessions finish and ends the run; a finished unit that could not be merged is kept
   on `harness/pending-<unit>` and merged by the next run without implementing it again,
-  unless what it was judged against has changed.
+  unless what it was judged against has changed. Only parallel mode picks such a unit up; a
+  sequential run implements it again.
 - **Prerequisites and limits.** The first parallel run turns the project root into a git
   repository on `harness/integration` and commits it as a baseline (except `journal/`,
   caches and secret files). An existing repository (also a git worktree) must have no
