@@ -11,6 +11,7 @@ DECISIONS.md (T-200) for why this function awaits it via
 """
 
 import asyncio
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -56,6 +57,15 @@ def _extract_acceptance_criteria(ticket_text: str) -> str:
         if level:
             section.append(line)
     return "\n".join(section).strip() or "(no explicit Acceptance criteria section found)"
+
+
+def render_changed_files(paths: list[Path]) -> str:
+    """One line per changed file; a deleted one says so (PBH-54). A relative
+    path, taken from an implementer's report, is listed as it is."""
+    return "\n".join(
+        f"{path} (deleted)" if path.is_absolute() and not os.path.lexists(path) else str(path)
+        for path in paths
+    )
 
 
 class SandboxLike(Protocol):
@@ -285,7 +295,7 @@ async def run_review_gate(
         {
             "ticket_text": ticket_text,
             "acceptance_criteria": _extract_acceptance_criteria(ticket_text),
-            "changed_files": "\n".join(str(p) for p in changed_paths) or "(no files changed)",
+            "changed_files": render_changed_files(changed_paths) or "(no files changed)",
             "objective_results": objective.output,
             "concept_path": concept_path,
             "guidelines_path": guidelines_path,
@@ -446,7 +456,7 @@ async def run_epic_review(
             "mode": mode,
             "epic_text": epic_text,
             "unit_context": unit_context,
-            "changed_files": "\n".join(str(p) for p in changed_paths) or "(none reported)",
+            "changed_files": render_changed_files(changed_paths) or "(none reported)",
             "objective_results": objective.output,
             "concept_path": concept_path,
             "guidelines_path": guidelines_path,

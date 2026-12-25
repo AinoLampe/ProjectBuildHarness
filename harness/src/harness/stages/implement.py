@@ -73,6 +73,7 @@ from harness.journal import (
 )
 from harness.phases import DeferredTicket, deferred_tickets, epic_note, final_check_note
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
+from harness.protected import Protected
 from harness.sandbox import TIMEOUT_EXIT_CODE, Sandbox
 from harness.stages.base import StageResult, declared_io_for
 from harness.stages.requirements import parse_requirement_lines
@@ -88,6 +89,7 @@ from harness.stages.review import (
     run_objective_checks,
     run_review_gate,
 )
+from harness.workspace import unit_slug
 
 _CONNECTIONS_LINE_RE = re.compile(r"-\s*(depends on|blocks)\s*:\s*(.*)", re.IGNORECASE)
 _FILENAME_NUMBER_RE = re.compile(r"^(\d{3})")
@@ -405,7 +407,13 @@ def snapshot_tree(
             if at_root and name in exclude:
                 continue
             path = Path(directory) / name
-            stat = path.stat()
+            try:
+                stat = path.stat()
+            except OSError:  # a link without a target, or gone meanwhile
+                try:
+                    stat = path.lstat()
+                except OSError:
+                    continue
             snapshot[path] = (stat.st_mtime_ns, stat.st_size)
     return snapshot
 
@@ -413,7 +421,9 @@ def snapshot_tree(
 def diff_changed_paths(
     before: dict[Path, tuple[int, int]], after: dict[Path, tuple[int, int]]
 ) -> list[Path]:
-    return sorted(p for p, fingerprint in after.items() if before.get(p) != fingerprint)
+    """The files added, changed or deleted between the two snapshots."""
+    changed = {p for p, fingerprint in after.items() if before.get(p) != fingerprint}
+    return sorted(changed | (before.keys() - after.keys()))
 
 
 _FALLBACK_PROPOSALS = (
@@ -485,6 +495,21 @@ class DialogueOutcome:
     report: ResolutionReport | None
     summary: str
     rounds: int
+
+
+def _tamper_finding(changed: list[str]) -> Finding:
+    """PBH-54: the implementer wrote where only the harness and the user may."""
+    return Finding(
+        id="F-OBJ-H1",
+        severity="blocker",
+        category="other",
+        location=", ".join(changed[:10]),
+        description=(
+            f"the implementer changed {len(changed)} file(s) of the harness; the changes were "
+            "undone (copies are under journal/reverted/)"
+        ),
+        required_action="do not write to spec/, journal/, the config or the requirements",
+    )
 
 
 def _without_objective(ledger: ReviewFindings | None) -> ReviewFindings | None:
@@ -937,7 +962,12 @@ class ImplementStage:
                 prompt = prompt.replace(str(self.folder.root), str(self.work_root))
             watched = unit.watch_dir or workdir
             before = self._round_baseline(unit.unit_id, watched)
-            agent_result = adapter.run(workdir, prompt, self.sandbox)
+            protected = Protected.take(workdir, unit.watch_dir)
+            try:
+                agent_result = adapter.run(workdir, prompt, self.sandbox)
+            finally:
+                # also after a failed call: it may have written before failing
+                tampered = protected.restore(f"{unit_slug(unit.unit_id)}/round-{round_number}")
             if not agent_result.success:
                 # PBH-42: a failed call is not a piece of work to review
                 raise AgentCallFailed(
@@ -1009,6 +1039,14 @@ class ImplementStage:
                 ledger.model_copy(update={"round": round_number}), gate, closed
             )
             ledger = ledger.validate_verdict(self.blocking_severities)
+            if tampered:
+                passed = False
+                ledger = ledger.model_copy(
+                    update={
+                        "verdict": "changes_requested",
+                        "findings": [*ledger.findings, _tamper_finding(tampered)],
+                    }
+                )
             if unit.unit_id in self._bases:
                 write_rounds_basis(self.folder, unit.unit_id, self._bases[unit.unit_id])
             record_round(self.folder, unit.unit_id, round_number, report, ledger)
