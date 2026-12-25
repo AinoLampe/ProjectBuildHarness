@@ -223,6 +223,7 @@ def preflight_sandbox(folder: ProjectFolder, config: HarnessConfig) -> None:
         root=folder.root,
         container_image=config.sandbox.container_image,
         default_timeout_s=config.sandbox.command_timeout_s,
+        run_as_host_user=config.sandbox.user == "host",
     )
     try:
         sandbox.preflight()
@@ -246,6 +247,7 @@ def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Cloc
         ephemeral=config.sandbox.ephemeral,
         default_timeout_s=config.sandbox.command_timeout_s,
         agent_network=config.sandbox.agent_network,
+        run_as_host_user=config.sandbox.user == "host",
     )
     coding_adapter = ClaudeCodeAdapter(
         project_root=folder.root,

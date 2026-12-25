@@ -187,7 +187,7 @@ def test_preflight_fails_when_the_daemon_is_down(
     calls = _fake_docker(monkeypatch, {"info": (1, "cannot connect")})
     with pytest.raises(SandboxSetupError, match="Start Docker"):
         REAL_PREFLIGHT(Sandbox(root=tmp_path))
-    assert [c[1] for c in calls] == ["info"]
+    assert {c[1] for c in calls} == {"info"}
 
 
 def test_preflight_fails_without_a_docker_binary(

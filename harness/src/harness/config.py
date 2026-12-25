@@ -16,6 +16,7 @@ from harness.adapters.claude_cli import API_CREDENTIAL_ENV_VARS
 from harness.budget import RATE_TABLE
 from harness.contracts import Severity
 from harness.core.errors import ConfigError
+from harness.sandbox import DEFAULT_IMAGE
 
 GatePolicy = Literal["interactive", "auto_approve"]
 # `api`: text stages call the Anthropic API (API key, USD-budgeted) — today's
@@ -228,7 +229,11 @@ class SandboxConfig(_Strict):
     file_confinement: Literal["project_root"] = "project_root"
     code_execution: Literal["container"] = "container"
     network: list[str] = []
-    container_image: str = "harness/devcontainer:latest"
+    container_image: str = DEFAULT_IMAGE
+    # Which user runs the commands in the container: "host" passes your own
+    # uid/gid (Linux/macOS), so created files are yours; "image" keeps the
+    # image's user (needed for rootless Docker).
+    user: Literal["host", "image"] = "host"
     # Fixed-in-v0: `file_confinement`/`code_execution` accept only the
     # literal values above; the two fields below are the tunable knobs.
     ephemeral: bool = True
