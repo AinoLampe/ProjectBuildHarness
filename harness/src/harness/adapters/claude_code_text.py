@@ -32,7 +32,7 @@ from harness.adapters.claude_cli import (
 )
 from harness.adapters.claude_code import as_float, envelope_is_error, usage_from_envelope
 from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult
-from harness.core.errors import AdapterError
+from harness.core.errors import AdapterError, AnswerTruncated
 from harness.processes import run_process
 
 # (command, cwd, stdin text, environment) -> completed process
@@ -96,10 +96,14 @@ class ClaudeCodeTextAdapter:
         envelope = self._call_with_retry(message)
 
         if self._is_truncated(envelope) or self._hit_output_ceiling(envelope):
-            raise AdapterError(
+            usage = usage_from_envelope(envelope)
+            raise AnswerTruncated(
                 f"response truncated at max_tokens={self._max_tokens} output tokens "
                 "(stop_reason='max_tokens'); the harness never treats truncated text as "
-                "complete — raise models.<stage>.max_tokens or shorten the expected output"
+                "complete — raise models.<stage>.max_tokens or shorten the expected output",
+                input_tokens=usage.input_tokens,
+                output_tokens=usage.output_tokens,
+                cost_usd=as_float(envelope.get("total_cost_usd")),
             )
         result = envelope.get("result")
         return GenerationResult(

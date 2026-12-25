@@ -63,7 +63,8 @@ class UsageResult:
 class BudgetGuard:
     """Tracks cumulative spend across a run; warns once at `warn_at_usd`;
     raises `BudgetExceeded` pre-emptively when the *next* call would breach
-    `max_usd_per_run` (never after overspending).
+    `max_usd_per_run`. A call that was made is always counted, also when it
+    turned out to exceed the cap; after that no call is allowed (PBH-51).
 
     `rate_table` overrides/extends the module-default `RATE_TABLE` — a
     project can configure rates for models not shipped by default, or
@@ -152,6 +153,16 @@ class BudgetGuard:
         with self._lock:
             return self._record_direct_cost(source, cost_usd)
 
+    def ensure_not_exceeded(self) -> None:
+        """Before a call without a price estimate: once the budget is
+        exceeded, nothing more is started, also not by parallel sessions."""
+        with self._lock:
+            if self._enforce and self._total_spent_usd > self._max_usd_per_run:
+                raise BudgetExceeded(
+                    f"spend ${self._total_spent_usd:.4f} already exceeds "
+                    f"max_usd_per_run=${self._max_usd_per_run:.4f} — call not made"
+                )
+
     @property
     def max_usd_per_run(self) -> float:
         return self._max_usd_per_run
@@ -197,14 +208,14 @@ class BudgetGuard:
             output_tokens=output_tokens,
             rate_table=self._rate_table,
         )
-        projected = self._total_spent_usd + cost
-        if projected > self._max_usd_per_run:
+        self._total_spent_usd += cost
+        if self._total_spent_usd > self._max_usd_per_run:
             raise BudgetExceeded(
-                f"projected spend ${projected:.4f} would exceed "
-                f"max_usd_per_run=${self._max_usd_per_run:.4f}"
+                f"spend ${self._total_spent_usd:.4f} exceeds "
+                f"max_usd_per_run=${self._max_usd_per_run:.4f}",
+                cost_usd=cost,
             )
 
-        self._total_spent_usd = projected
         warned_this_call = False
         if not self._has_warned and self._total_spent_usd >= self._warn_at_usd:
             self._has_warned = True
@@ -222,21 +233,20 @@ class BudgetGuard:
         accounting models must never both apply to the same spend).
         `source` names the caller for the error message only. Same
         pre-emptive-halt-before-the-cap and warn-once semantics as
-        `record_usage`, except the cost of *this* call is already realised
-        (the agent has already run) — what this halts is the *next* one."""
+        `record_usage`."""
         if not self._enforce:
             self._total_spent_usd += cost_usd
             return UsageResult(
                 cost_usd=cost_usd, total_spent_usd=self._total_spent_usd, warned=False
             )
-        projected = self._total_spent_usd + cost_usd
-        if projected > self._max_usd_per_run:
+        self._total_spent_usd += cost_usd
+        if self._total_spent_usd > self._max_usd_per_run:
             raise BudgetExceeded(
                 f"direct cost ${cost_usd:.4f} from {source} brings total spend to "
-                f"${projected:.4f}, exceeding max_usd_per_run=${self._max_usd_per_run:.4f}"
+                f"${self._total_spent_usd:.4f}, exceeding "
+                f"max_usd_per_run=${self._max_usd_per_run:.4f}",
+                cost_usd=cost_usd,
             )
-
-        self._total_spent_usd = projected
         warned_this_call = False
         if not self._has_warned and self._total_spent_usd >= self._warn_at_usd:
             self._has_warned = True

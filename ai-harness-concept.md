@@ -766,9 +766,11 @@ models where the chosen provider supports it.
   time, and the content hash of each artifact written. This is what makes prompt
   optimisation (an explicit project goal) measurable and A/B-testable.
 - **Budget guard.** The orchestrator tracks cumulative spend against
-  `budget.max_usd_per_run`, warns at `warn_at_usd`, and halts before exceeding the
-  cap — important because a multi-stage, multi-model pipeline with review gates
-  can be expensive.
+  `budget.max_usd_per_run` and warns at `warn_at_usd` — important because a multi-stage,
+  multi-model pipeline with review gates can be expensive. It starts no call whose worst
+  case would exceed the cap. A call that was made is always counted and logged, also when
+  it cost more than expected; after that no further call is started, in parallel sessions
+  either.
 
 ---
 

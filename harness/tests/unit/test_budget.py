@@ -51,19 +51,18 @@ def test_warn_signal_fires_exactly_once_when_crossing_threshold() -> None:
     assert third.warned is False  # already warned once; does not fire again
 
 
-def test_budget_exceeded_raised_preemptively_before_overspending() -> None:
+def test_the_call_that_exceeds_the_cap_is_counted_and_raises() -> None:
     rate = RATE_TABLE["claude-sonnet-4-6"]
     per_call_cost = rate.input_per_mtok_usd
     guard = BudgetGuard(max_usd_per_run=per_call_cost * 1.5, warn_at_usd=per_call_cost * 1.5)
 
     guard.record_usage("claude-sonnet-4-6", input_tokens=1_000_000, output_tokens=0)
-    spent_before = guard.total_spent_usd
 
     with pytest.raises(BudgetExceeded):
         guard.record_usage("claude-sonnet-4-6", input_tokens=1_000_000, output_tokens=0)
 
-    # the rejected call must not have been accumulated (raised *before* the cap)
-    assert guard.total_spent_usd == spent_before
+    # it was paid for, so it counts (PBH-51)
+    assert guard.total_spent_usd == pytest.approx(per_call_cost * 2)
 
 
 def test_model_rate_is_a_plain_value_object() -> None:
@@ -130,8 +129,8 @@ def test_record_direct_cost_halts_before_exceeding_the_cap() -> None:
     with pytest.raises(BudgetExceeded):
         guard.record_direct_cost("implement:T-020", 5.0)
 
-    # the second (rejected) call was never accumulated
-    assert guard.total_spent_usd == pytest.approx(8.0)
+    # the second call ran and was paid for
+    assert guard.total_spent_usd == pytest.approx(13.0)
 
 
 def test_record_direct_cost_warns_once_when_crossing_the_threshold() -> None:
