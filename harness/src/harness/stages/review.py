@@ -27,17 +27,35 @@ from harness.contracts import (
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.sandbox import CommandResult
 
-_ACCEPTANCE_CRITERIA_RE = re.compile(
-    r"##\s*Acceptance criteria\s*\n(.*?)(?=\n##\s|\Z)", re.IGNORECASE | re.DOTALL
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+# the other sections of a ticket (`epic_tickets.md`, `render_ticket_md`)
+_TICKET_SECTIONS = frozenset(
+    {"goal", "creates/changes", "out of scope", "epic", "phase", "tests", "connections"}
 )
 
 
 def _extract_acceptance_criteria(ticket_text: str) -> str:
-    """Pull just the '## Acceptance criteria' section out of the ticket, so
+    """Pull just the 'Acceptance criteria' section out of the ticket, so
     the reviewer prompt can highlight the objective pass/fail bar
-    separately from the ticket's full context (T-550)."""
-    match = _ACCEPTANCE_CRITERIA_RE.search(ticket_text)
-    return match.group(1).strip() if match else "(no explicit Acceptance criteria section found)"
+    separately from the ticket's full context (T-550). Deeper headings
+    belong to the section (PBH-52)."""
+    section: list[str] = []
+    level = 0  # of the criteria heading, once found
+    fenced = False
+    for line in ticket_text.splitlines():
+        heading = None if fenced else _HEADING_RE.match(line)
+        if line.lstrip().startswith("```"):
+            fenced = not fenced
+        if heading is not None:
+            depth, title = len(heading[1]), heading[2].rstrip(":").lower()
+            if level and (depth <= level or (depth <= 3 and title in _TICKET_SECTIONS)):
+                break
+            if not level and depth >= 2 and title == "acceptance criteria":
+                level = depth
+                continue
+        if level:
+            section.append(line)
+    return "\n".join(section).strip() or "(no explicit Acceptance criteria section found)"
 
 
 class SandboxLike(Protocol):
