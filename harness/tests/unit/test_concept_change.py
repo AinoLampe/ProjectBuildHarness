@@ -211,3 +211,27 @@ def test_a_proposal_with_unusable_phasing_is_not_taken(tmp_path: Path) -> None:
     orchestrator.run()
 
     assert folder.read_text(folder.spec_concept_md) == READY_CONCEPT
+
+
+def test_a_second_proposal_after_an_edit_is_asked_before_the_freeze(tmp_path: Path) -> None:
+    mine = REVISED + "\nMine.\n"
+    second = CONFLICT.replace("Storage is relational.", "Storage is a file.")
+    orchestrator, folder, _text = _setup(
+        tmp_path, "interactive", GUIDELINES_TEXT, second, GUIDELINES_TEXT, NO_CONFLICT
+    )
+    asked: list[str] = []
+
+    def answer(artifact: str) -> GateResponse:
+        if "proposes to change" not in artifact:
+            return GateResponse("approve")
+        asked.append(artifact)
+        if len(asked) == 1:
+            return GateResponse("edit", edited_artifact=mine)
+        return GateResponse("reject", feedback="no")
+
+    orchestrator.gate_io = answer
+
+    orchestrator.run()
+
+    assert len(asked) == 2
+    assert _frozen_concept(folder) == mine

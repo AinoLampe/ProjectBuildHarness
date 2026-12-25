@@ -950,6 +950,9 @@ class Orchestrator:
         if not unchanged:
             # the guidelines were checked against the proposal, not this text
             self._generate_stage("guidelines", self._generate_guidelines, None)
+            # that check may propose again; only an edit leads here, so the
+            # user ends it by approving or rejecting
+            self._settle_concept_change()
 
     def _keep_concept(self, change: ConceptChange, reason: str) -> None:
         instruction = keep_concept_instruction(change, reason)
