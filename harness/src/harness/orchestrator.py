@@ -899,21 +899,23 @@ class Orchestrator:
             if feedback is not None and stage == "tickets":
                 self._set_aside_rejected_tickets()
             generate(feedback)
-            if feedback is not None:
-                rejected = latest_gate_outcome(self.folder, stage)
-                if rejected is not None and rejected.decision == "reject":
-                    record_gate_outcome(
-                        self.folder,
-                        rejected.model_copy(
-                            update={"timestamp": self.clock.now(), "feedback_used": True}
-                        ),
-                    )
+        # only now is the feedback used up: an interruption above keeps it
+        if feedback is not None:
+            rejected = latest_gate_outcome(self.folder, stage)
+            if rejected is not None and rejected.decision == "reject":
+                record_gate_outcome(
+                    self.folder,
+                    rejected.model_copy(
+                        update={"timestamp": self.clock.now(), "feedback_used": True}
+                    ),
+                )
 
     def _set_aside_rejected_tickets(self) -> None:
         """Ticket files of a rejected attempt must not mix with the new ones."""
         version = f"rejected-{self.clock.now().strftime('%Y%m%dT%H%M%S%fZ')}"
         self._move_aside(version, self.folder.spec_tickets_dir, "tickets")
         self._move_aside(version, self.folder.root / "tickets.zip", "tickets.zip")
+        self.on_notice(f"the rejected tickets are in spec/.invalidated/{version}/")
 
     def _rejection_feedback(self, stage: str) -> str | None:
         outcome = latest_gate_outcome(self.folder, stage)
