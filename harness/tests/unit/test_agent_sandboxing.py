@@ -43,7 +43,7 @@ def option_value(command: list[str], flag: str) -> str:
 def test_an_agent_network_omits_network_none_and_passes_the_key_by_name(tmp_path: Path) -> None:
     sandbox = Sandbox(root=tmp_path)
     command = sandbox.build_docker_command(
-        ["claude", "-p", "hi"], network=["api.anthropic.com"], env=["ANTHROPIC_API_KEY"]
+        ["claude", "-p", "hi"], network="full", env=["ANTHROPIC_API_KEY"]
     )
     assert "--network" not in command
     assert option_value(command, "-e") == "ANTHROPIC_API_KEY"  # a name, never KEY=value
@@ -51,8 +51,8 @@ def test_an_agent_network_omits_network_none_and_passes_the_key_by_name(tmp_path
 
 
 def test_an_empty_network_override_means_network_none(tmp_path: Path) -> None:
-    sandbox = Sandbox(root=tmp_path, network=["pypi.org"])  # the instance policy allows a network
-    command = sandbox.build_docker_command(["x"], network=[])
+    sandbox = Sandbox(root=tmp_path, network="full")  # the instance policy allows a network
+    command = sandbox.build_docker_command(["x"], network="offline")
     assert option_value(command, "--network") == "none"
 
 
@@ -60,7 +60,7 @@ def test_without_an_override_the_instance_policy_applies(tmp_path: Path) -> None
     assert option_value(Sandbox(root=tmp_path).build_docker_command(["pytest"]), "--network") == (
         "none"
     )
-    open_box = Sandbox(root=tmp_path, network=["pypi.org"])
+    open_box = Sandbox(root=tmp_path, network="full")
     assert "--network" not in open_box.build_docker_command(["pytest"])
 
 
@@ -80,9 +80,9 @@ def test_the_env_flags_come_before_the_image_and_the_command(tmp_path: Path) -> 
     assert command.count("-e") == 2
 
 
-def test_the_default_agent_network_is_the_api_host(tmp_path: Path) -> None:
-    assert Sandbox(root=tmp_path).agent_network == ["api.anthropic.com"]
-    assert Sandbox(root=tmp_path, agent_network=[]).agent_network == []
+def test_the_agent_has_network_access_by_default(tmp_path: Path) -> None:
+    assert Sandbox(root=tmp_path).agent_network == "full"
+    assert Sandbox(root=tmp_path, agent_network="offline").agent_network == "offline"
 
 
 class CapturedRun:
@@ -99,7 +99,7 @@ def test_test_commands_are_unaffected_by_the_agent_network(
 ) -> None:
     captured = CapturedRun()
     monkeypatch.setattr("harness.sandbox.run_process", captured)
-    sandbox = Sandbox(root=tmp_path, agent_network=["api.anthropic.com"])
+    sandbox = Sandbox(root=tmp_path, agent_network="full")
 
     sandbox.run(["pytest"])
 
@@ -112,7 +112,7 @@ def test_run_agent_uses_the_agent_network_and_the_named_env(
 ) -> None:
     captured = CapturedRun()
     monkeypatch.setattr("harness.sandbox.run_process", captured)
-    sandbox = Sandbox(root=tmp_path, agent_network=["api.anthropic.com"])
+    sandbox = Sandbox(root=tmp_path, agent_network="full")
 
     result = sandbox.run_agent(["claude", "-p", "hi"], env=["ANTHROPIC_API_KEY"])
 
@@ -298,10 +298,10 @@ def test_a_docker_timeout_surfaces_as_an_adapter_error(tmp_path: Path) -> None:
 
 def test_sandbox_config_defaults() -> None:
     config = SandboxConfig()
-    assert config.agent_network == ["api.anthropic.com"]
+    assert config.agent_network == "full"
     assert config.agent_in_container is False
     assert config.agent_env_passthrough == ["ANTHROPIC_API_KEY"]
-    assert config.network == []  # tests stay offline
+    assert config.network == "offline"  # tests stay offline
 
 
 def test_build_orchestrator_wires_the_agent_sandbox_fields(
@@ -315,8 +315,7 @@ def test_build_orchestrator_wires_the_agent_sandbox_fields(
     folder.write_text(folder.requirements_md, "x")
     folder.write_text(
         folder.harness_config_yaml,
-        VALID_CONFIG
-        + "\nsandbox:\n  agent_in_container: true\n  agent_network: [api.example.com]\n"
+        VALID_CONFIG + "\nsandbox:\n  agent_in_container: true\n  agent_network: offline\n"
         "  agent_env_passthrough: [MY_KEY]\n",
     )
     config = load_config(folder.harness_config_yaml)
@@ -328,7 +327,7 @@ def test_build_orchestrator_wires_the_agent_sandbox_fields(
     assert adapter.agent_in_container is True
     assert adapter.agent_env_passthrough == ["MY_KEY"]
     assert adapter.sandbox is built.sandbox
-    assert built.sandbox.agent_network == ["api.example.com"]
+    assert built.sandbox.agent_network == "offline"
 
 
 def test_status_prints_the_sandbox_mode(tmp_path: Path) -> None:
@@ -341,4 +340,4 @@ def test_status_prints_the_sandbox_mode(tmp_path: Path) -> None:
         folder.harness_config_yaml, VALID_CONFIG + "\nsandbox:\n  agent_in_container: true\n"
     )
     result = CliRunner().invoke(app, ["status", "--project", str(tmp_path)])
-    assert "Sandbox: tests offline; agent in container (api.anthropic.com)" in result.stdout
+    assert "Sandbox: tests offline; agent in container (full network access)" in result.stdout

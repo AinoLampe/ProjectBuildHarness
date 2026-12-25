@@ -1,17 +1,15 @@
 """File confinement + container code-execution (concept §12). Two distinct
 guarantees: (1) the agent may only read/write inside the project root, and
 (2) untrusted generated code runs inside a container, bind-mounted to the
-project root, network disabled by default (or restricted to an allowlist).
+project root, offline by default.
 
-The exact allowlist enforcement mechanism (DNS/proxy-level filtering) is a
-concept §20 open item; v0 implements the binary case precisely (`network:
-[]` → `--network none`, fully offline) and documents the allowlist case as a
-best-effort placeholder (falls back to the default bridge network) pending
-that follow-up.
+Network access is all or nothing (PBH-63): `offline` -> `--network none`,
+`full` -> Docker's default bridge network. Limiting it to certain addresses is
+a concept §20 open item.
 
 Two network policies (T-740): test commands run with the instance policy
 (`network`, offline by default); the coding agent runs with `agent_network`
-(by default just its API host), through `run_agent`, when it is opted in to
+(full access by default, as it needs its API), through `run_agent`, when it is opted in to
 run inside the container. The agent's credential reaches the container by
 name only (`docker run -e KEY`): Docker reads the value from the host
 environment, so it never appears in the argv, a log line or an error message.
@@ -21,6 +19,7 @@ import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from harness.core.errors import SandboxError, SandboxSetupError
 from harness.processes import ProcessStopped, run_process
@@ -43,6 +42,8 @@ _DOCKER_REPORT = "docker: Error response"
 _DAEMON_MESSAGES = ("failed to connect to the docker API", "Cannot connect to the Docker daemon")
 _PROBE_TIMEOUT_S = 60.0
 
+
+NetworkAccess = Literal["offline", "full"]
 
 # Built locally from docker/devcontainer/Dockerfile. It is never pulled: the name
 # is not ours on a public registry.
@@ -72,19 +73,17 @@ class Sandbox:
         self,
         *,
         root: Path,
-        network: list[str] | None = None,
+        network: NetworkAccess = "offline",
         container_image: str = DEFAULT_IMAGE,
         ephemeral: bool = True,
         mount_path: str = "/workspace",
         default_timeout_s: float = 1800.0,
-        agent_network: list[str] | None = None,
+        agent_network: NetworkAccess = "full",
         run_as_host_user: bool = True,
     ) -> None:
         self._root = root.resolve()
-        self._network = list(network) if network is not None else []
-        self._agent_network = (
-            list(agent_network) if agent_network is not None else ["api.anthropic.com"]
-        )
+        self._network: NetworkAccess = network
+        self._agent_network: NetworkAccess = agent_network
         self._container_image = container_image
         self._ephemeral = ephemeral
         self._mount_path = mount_path
@@ -115,8 +114,8 @@ class Sandbox:
         return self._mount_path
 
     @property
-    def agent_network(self) -> list[str]:
-        return list(self._agent_network)
+    def agent_network(self) -> NetworkAccess:
+        return self._agent_network
 
     def confine(self, path: Path) -> Path:
         """Resolve `path` and reject it with `SandboxError` if it falls
@@ -174,14 +173,13 @@ class Sandbox:
         self,
         command: list[str],
         *,
-        network: list[str] | None = None,
+        network: NetworkAccess | None = None,
         env: list[str] | None = None,
         stdin: bool = False,
     ) -> list[str]:
         """Construct (without executing) the `docker run` invocation for
         `command`, scoped to this sandbox's root and image. `network`
-        overrides the instance policy for this invocation (`[]` -> `--network
-        none`; non-empty -> the default bridge network); `env` names host
+        overrides the instance policy for this invocation; `env` names host
         environment variables to pass through (`-e KEY`, value taken from the
         host environment by Docker — never placed in the argv). `stdin` keeps
         the container's standard input open (`-i`)."""
@@ -203,11 +201,8 @@ class Sandbox:
         docker_command += ["-v", f"{self._root}:{self._mount_path}"]
         docker_command += ["-w", self._mount_path]
 
-        if not effective_network:
+        if effective_network == "offline":
             docker_command += ["--network", "none"]
-        # else: best-effort — falls back to the default bridge network; true
-        # per-domain allowlisting is a concept §20 open item (a proxy or DNS
-        # filter in the image).
 
         for name in env or []:
             docker_command += ["-e", name]

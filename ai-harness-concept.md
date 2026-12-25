@@ -195,8 +195,8 @@ implementation:
 sandbox:
   file_confinement: project_root   # agent cannot read/write outside root
   code_execution: container        # untrusted generated code runs in a container
-  network: []                      # [] = offline; or allowed domains, e.g. ["pypi.org"]
-  agent_network: [api.anthropic.com]   # network policy for the agent process itself (T-740)
+  network: offline                 # test commands: offline or full
+  agent_network: full              # the agent process itself (T-740): offline or full
   agent_in_container: false        # opt-in: run `claude -p` inside the container (T-740)
   agent_env_passthrough: [ANTHROPIC_API_KEY]   # env names passed to the in-container agent
   container_image: harness/devcontainer:latest   # built from harness/docker/devcontainer
@@ -690,18 +690,19 @@ therefore execute generated code):
 2. **Code-execution isolation.** Because the generated code is untrusted, tests
    and build commands run inside a **container** (a devcontainer/Docker image),
    with the project folder bind-mounted and **network disabled by default** (or
-   restricted to an allowlist for dependency installation). The strongest setting
+   full access only where dependency installation needs it). The strongest setting
    uses an ephemeral container per run.
 
 The agent process itself needs the Anthropic API, so there are **two network
 policies**: `sandbox.network` (test execution, offline by default) and
-`sandbox.agent_network` (the agent; default `api.anthropic.com`). With
+`sandbox.agent_network` (the agent; default `full`, as it needs its API). With
 `sandbox.agent_in_container: true` the agent (`claude -p`) runs inside the container,
 with credentials passed by environment *name* only (`sandbox.agent_env_passthrough`),
 so confinement is enforced by the container rather than by tool deny-lists (T-740).
 
-`sandbox` in the config selects the level. `network: []` means fully offline;
-package installation that needs the registry uses a minimal allowlist.
+`sandbox` in the config selects the level. Both settings are `offline` or `full`; package
+installation that needs the registry needs `full`. Limiting access to certain addresses is
+not possible yet (§20).
 
 **Setup problems are not test failures.** Before the first paid call, `harness run`
 checks that Docker runs and the configured image is available (it pulls a missing
@@ -870,8 +871,9 @@ each stage. That is a legitimate v0.
 
 - Non-Python toolchains in the default container image (the Python image with `claude` is
   in `harness/docker/devcontainer`; see `harness/docs/container-image.md`).
-- Per-domain network allowlist **enforcement** inside the container (a proxy or DNS
-  filter in the image); today a non-empty allowlist falls back to the bridge network.
+- Limiting the container's network to certain addresses (a proxy or DNS filter in the
+  image) is still open: `sandbox.network` and `sandbox.agent_network` are `offline` or
+  `full`.
 - Epic-level parallelism (the epic DAG already exposes independent epics).
 - Optimised first-draft text for each prompt template (best produced as the
   harness's own first ticket).

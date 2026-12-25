@@ -9,14 +9,14 @@ from pathlib import Path
 from typing import Literal, cast
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from pydantic_core import ErrorDetails
 
 from harness.adapters.claude_cli import API_CREDENTIAL_ENV_VARS
 from harness.budget import RATE_TABLE
 from harness.contracts import Severity
 from harness.core.errors import ConfigError
-from harness.sandbox import DEFAULT_IMAGE
+from harness.sandbox import DEFAULT_IMAGE, NetworkAccess
 
 GatePolicy = Literal["interactive", "auto_approve"]
 # `api`: text stages call the Anthropic API (API key, USD-budgeted) — today's
@@ -228,7 +228,8 @@ class ImplementationConfig(_Strict):
 class SandboxConfig(_Strict):
     file_confinement: Literal["project_root"] = "project_root"
     code_execution: Literal["container"] = "container"
-    network: list[str] = []
+    # all or nothing; limiting addresses is a concept §20 open item (PBH-63)
+    network: NetworkAccess = "offline"
     container_image: str = DEFAULT_IMAGE
     # Which user runs the commands in the container: "host" passes your own
     # uid/gid (Linux/macOS), so created files are yours; "image" keeps the
@@ -239,9 +240,8 @@ class SandboxConfig(_Strict):
     ephemeral: bool = True
     command_timeout_s: float = 1800.0
     # The coding agent's network policy (T-740): it must reach its API. Test
-    # commands keep `network` (offline by default). Best-effort until a proxy
-    # or DNS filter enforces the domain list (concept §20).
-    agent_network: list[str] = ["api.anthropic.com"]
+    # commands keep `network` (offline by default).
+    agent_network: NetworkAccess = "full"
     # Run `claude -p` itself inside the container (opt-in until the image —
     # which must contain a `claude` binary — is validated).
     agent_in_container: bool = False
@@ -250,6 +250,20 @@ class SandboxConfig(_Strict):
     # ANTHROPIC_API_KEY for `api`, CLAUDE_CODE_OAUTH_TOKEN for
     # `claude_subscription` (see `HarnessConfig.agent_env_passthrough`).
     agent_env_passthrough: list[str] = ["ANTHROPIC_API_KEY"]
+
+    @field_validator("network", "agent_network", mode="before")
+    @classmethod
+    def _no_address_lists(cls, value: object) -> object:
+        """A list of addresses never limited anything; it must not silently
+        become full access (PBH-63)."""
+        if value == []:
+            return "offline"
+        if isinstance(value, list):
+            raise ValueError(
+                "a list of addresses is no longer accepted, because access could not be "
+                "limited to them: any entry gave full access. Use `offline` or `full`."
+            )
+        return value
 
 
 class ModelRateConfig(_Strict):

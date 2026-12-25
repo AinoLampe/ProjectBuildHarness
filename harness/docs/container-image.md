@@ -1,7 +1,7 @@
 # The container image
 
 Tests and checks of the generated project run in a container, offline by default
-(`sandbox.network: []`). The default image is not on any registry; build it once, from the
+(`sandbox.network: offline`). The default image is not on any registry; build it once, from the
 root of the harness repository:
 
 ```
