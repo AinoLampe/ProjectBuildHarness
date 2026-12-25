@@ -35,6 +35,7 @@ from harness.core.errors import (
     SandboxSetupError,
     StageError,
 )
+from harness.drift import ADD_TICKETS, GapTickets, is_open, latest_drift
 from harness.folder import ProjectFolder
 from harness.freeze import freeze_spec, latest_version, read_frozen
 from harness.gates import GateIO, GatePolicy, apply_gate
@@ -537,7 +538,8 @@ class Orchestrator:
             )
         completed.append("implement")
 
-        if self._should_stop_at_phase_boundary():
+        # an unanswered difference ends the run with its warning, not the boundary
+        if not is_open(latest_drift(self.folder)) and self._should_stop_at_phase_boundary():
             return OrchestratorResult(
                 completed_stages=completed,
                 halted=True,
@@ -1054,7 +1056,26 @@ class Orchestrator:
         stage.run(self.folder, adapter, rendered_prompt="")
         self._record_stage_artifacts("tickets", stage.outputs)
 
+    def _add_confirmed_tickets(self, frozen_version: str) -> None:
+        """PBH-44: the user asked for tickets for what the final check missed."""
+        drift = latest_drift(self.folder)
+        if drift is None or drift.chosen is None or drift.chosen.action != ADD_TICKETS:
+            return
+        adapter = self._wrap_text_adapter(
+            self.tickets_adapter, stage="tickets", route=self.config.models.tickets
+        )
+        epic = GapTickets(
+            self.folder,
+            frozen_version,
+            self.clock,
+            adapter,
+            self.config.prompts.version,
+            self.config.prompts.template_dir,
+        ).run(drift)
+        self.on_notice(f"wrote additional tickets for the missing requirements as {epic}")
+
     def _run_implement(self, frozen_version: str) -> list[str]:
+        self._add_confirmed_tickets(frozen_version)
         coding_adapter = _RecordingCodingAdapter(
             self.coding_adapter,
             self.config.models.implement.model,
