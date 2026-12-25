@@ -375,7 +375,7 @@ imply them; and an explicit phasing decision (in `single` mode: the statement th
 
 **Inputs:** `spec/concept.md` and `spec/project-state.md` (fresh context — no
 brainstorming history).
-**Outputs:** revised `spec/concept.md` (if consolidation changed it),
+**Outputs:** `spec/concept.md` revised only with the user's approval,
 `spec/guidelines.md`.
 **Gate:** interactive, but may be configured to `auto_approve`.
 
@@ -392,6 +392,10 @@ brainstorming history).
 2. **Consolidation check.** The guidelines and concept are checked for conflicts.
    If any exist, a harmonisation step resolves them — **the concept always wins**
    ("what" outranks "how"). Any change to the concept is recorded.
+   A change to the concept is only proposed: it is shown with its reason and a diff and
+   approved under the concept gate before anything is frozen. If the user rejects it, the
+   approved concept stays exactly as it is and the guidelines are written again to fit it.
+   `spec/phasing.yaml` follows every newly approved concept; the active phase stays.
 3. The guidelines declare the project's **check commands** (test, lint, format, types,
    optional e2e) in a fenced YAML `checks:` block, extracted to `spec/checks.yaml`
    and frozen (T-700). They are seeded from the survey's detected commands.

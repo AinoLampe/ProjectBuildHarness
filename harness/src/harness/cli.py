@@ -60,6 +60,7 @@ from harness.journal import (
 )
 from harness.orchestrator import Orchestrator
 from harness.sandbox import Sandbox
+from harness.stages.concept import sync_phasing
 from harness.stages.implement import (
     acceptance_unit_id,
     close_unit_id,
@@ -809,6 +810,12 @@ def gate(
 
     if approved != text:
         folder.write_text(path, approved)
+    if stage == "concept":
+        try:
+            sync_phasing(folder)
+        except StageError as exc:
+            typer.echo(f"Not approved: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
     record_gate_outcome(
         folder,
         GateOutcome(

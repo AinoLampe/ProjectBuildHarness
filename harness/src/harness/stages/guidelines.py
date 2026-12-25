@@ -13,6 +13,14 @@ import yaml
 from pydantic import ValidationError
 
 from harness.adapters.text import TextStageAdapter
+from harness.concept_change import (
+    ConceptChange,
+    change_path,
+    concept_hash,
+    drop_change,
+    read_change,
+    write_change,
+)
 from harness.contracts import CheckCommands, ConsolidationVerdict, parse_structured
 from harness.core.clock import Clock
 from harness.core.errors import StageError
@@ -95,7 +103,7 @@ class GuidelinesStage:
         return [
             self.folder.spec_guidelines_md,
             self.folder.spec_checks_yaml,
-            self.folder.spec_concept_md,
+            change_path(self.folder),
             self.folder.journal_decisions_md,
             self.folder.journal_decisions_json,
         ]
@@ -153,6 +161,13 @@ class GuidelinesStage:
         )
         guard.write_text(folder.spec_guidelines_md, guidelines_text)
         guard.write_text(folder.spec_checks_yaml, render_checks_yaml(checks))
+        outputs_written = [folder.spec_guidelines_md, folder.spec_checks_yaml]
+
+        change = read_change(folder)
+        if change is not None and change.base == concept_hash(concept_text) and change.rejected:
+            # the user keeps the concept: do not propose to change it again
+            return StageResult(outputs_written=outputs_written)
+        drop_change(folder)
 
         consolidation_prompt = self._render(
             "guidelines_consolidation", {"concept": concept_text, "guidelines": guidelines_text}
@@ -175,8 +190,6 @@ class GuidelinesStage:
 
         outcome = parse_consolidation(consolidation_text, re_ask=_re_ask)
 
-        outputs_written = [folder.spec_guidelines_md, folder.spec_checks_yaml]
-
         if outcome.conflict_found:
             record_decision(
                 folder,
@@ -190,8 +203,17 @@ class GuidelinesStage:
             )
             outputs_written += [folder.journal_decisions_md, folder.journal_decisions_json]
 
-            if outcome.revised_concept is not None:
-                guard.write_text(folder.spec_concept_md, outcome.revised_concept)
-                outputs_written.append(folder.spec_concept_md)
+            revised = outcome.revised_concept
+            if revised is not None and revised != concept_text:
+                write_change(
+                    folder,
+                    ConceptChange(
+                        conflict=outcome.conflict or "",
+                        resolution=outcome.resolution or "",
+                        revised_concept=revised,
+                        base=concept_hash(concept_text),
+                    ),
+                )
+                outputs_written.append(change_path(folder))
 
         return StageResult(outputs_written=outputs_written)

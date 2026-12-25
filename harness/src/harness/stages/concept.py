@@ -112,6 +112,29 @@ def extract_phasing_yaml(concept_md: str) -> str:
     )
 
 
+def sync_phasing(folder: ProjectFolder) -> None:
+    """Keep `phasing.yaml` in line with a newly approved concept (PBH-47).
+    The phase activated with `harness phase` stays active."""
+    concept = folder.read_text(folder.spec_concept_md, required=False) or ""
+    if _PHASING_SECTION_RE.search(concept) is None:
+        return
+    derived = extract_phasing_yaml(concept)
+    current = folder.read_text(folder.spec_phasing_yaml, required=False) or ""
+    new = cast("dict[str, object]", yaml.safe_load(derived) or {})
+    old = cast("dict[str, object]", yaml.safe_load(current) or {})
+    active = next((p.get("id") for p in _phase_list(old) if p.get("active") is True), None)
+    phases = _phase_list(new)
+    if any(p.get("id") == active for p in phases):
+        for phase in phases:
+            phase["active"] = phase.get("id") == active
+    if new != old:
+        folder.write_text(folder.spec_phasing_yaml, yaml.safe_dump(new, sort_keys=False))
+
+
+def _phase_list(phasing: dict[str, object]) -> list[dict[str, object]]:
+    return cast("list[dict[str, object]]", phasing.get("phases") or [])
+
+
 def _ignore_decision(_text: str) -> None:
     return None
 
