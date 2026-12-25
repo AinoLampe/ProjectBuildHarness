@@ -80,9 +80,8 @@ def project_files(root: Path) -> Iterator[Path]:
         if at_root:
             ignored |= _AT_ROOT
         # build output is a directory; a file of such a name is the project's
-        output: frozenset[str] = frozenset()
-        at_root or any(f in MANIFESTS for f in files):
-            output = _BUILD_OUTPUT
+        packaged = at_root or any(name in MANIFESTS for name in files)
+        output: frozenset[str] = _BUILD_OUTPUT if packaged else frozenset()
         own_spec = here == root / "spec"
 
         subdirs[:] = [
