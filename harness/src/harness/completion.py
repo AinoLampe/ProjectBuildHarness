@@ -117,15 +117,18 @@ def _move(folder: ProjectFolder, paths: list[Path], units: set[str], destination
     finish_set_aside(folder)
 
 
-def set_aside_results(folder: ProjectFolder, destination: Path) -> bool:
+def set_aside_results(
+    folder: ProjectFolder, destination: Path, *, new_tickets: bool = False
+) -> bool:
     """Move every unit result (progress, review rounds, activated acceptance
     tests) to `destination`, so that all units are implemented again.
-    Returns whether there was anything to move. Either way a new build starts,
-    so escalations raised before no longer apply (PBH-46)."""
+    Returns whether there was anything to move. With `new_tickets` a new build
+    starts either way: escalations raised before no longer apply (PBH-46)."""
     finish_set_aside(folder)
-    folder.write_json_atomic(
-        folder.journal_dir / _BUILD, {**_record(folder), "number": build_number(folder) + 1}
-    )
+    if new_tickets:
+        folder.write_json_atomic(
+            folder.journal_dir / _BUILD, {**_record(folder), "number": build_number(folder) + 1}
+        )
     epics = folder.journal_epics_dir
     results = [
         path

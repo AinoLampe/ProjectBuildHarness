@@ -1045,7 +1045,8 @@ class Orchestrator:
         )
         # new tickets: whatever was done for earlier ones does not count (PBH-38)
         version = f"rebuild-{self.clock.now().strftime('%Y%m%dT%H%M%S%fZ')}"
-        if set_aside_results(self.folder, self.folder.spec_invalidated_dir / version):
+        destination = self.folder.spec_invalidated_dir / version
+        if set_aside_results(self.folder, destination, new_tickets=True):
             self.on_notice(
                 "the tickets are written anew, so all of them are implemented again; "
                 f"earlier results are in spec/.invalidated/{version}/"
