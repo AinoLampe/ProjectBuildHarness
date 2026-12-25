@@ -421,11 +421,11 @@ class DialogueOutcome:
 
 
 def _without_objective(ledger: ReviewFindings | None) -> ReviewFindings | None:
-    """Drop synthetic `F-OBJ-*` findings: they are regenerated from the
-    checks of each round, never carried over."""
+    """Drop the harness's own `F-OBJ-*` and `F-RPT-*` findings: they are
+    created anew from the checks and report of each round, never carried over."""
     if ledger is None:
         return None
-    kept = [f for f in ledger.findings if not f.id.startswith("F-OBJ-")]
+    kept = [f for f in ledger.findings if not f.id.startswith(("F-OBJ-", "F-RPT-"))]
     return ledger.model_copy(update={"findings": kept})
 
 

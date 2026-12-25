@@ -35,6 +35,8 @@ Round rules:
   declined: accept the argument (`declined_accepted`) or reject it
   (`declined_rejected`, with a `note` saying why). THEN add new findings only
   for code changed since the last round, or of severity `major` or higher.
+- Give a status for every prior finding. One you leave out stays `open`; a note
+  in the ledger says where that happened.
 - Keep finding ids stable across rounds; new findings continue the numbering
   (`F-001`, `F-002`, ...).
 - A missing acceptance-criterion item or an out-of-scope implementation is
