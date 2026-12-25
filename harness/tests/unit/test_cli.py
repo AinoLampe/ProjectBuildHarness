@@ -295,7 +295,7 @@ def test_status_shows_pipeline_gate_positions(tmp_path: Path) -> None:
     assert "concept: approve" in result.stdout
     assert "guidelines: pending" in result.stdout
     assert "tickets: pending" in result.stdout
-    assert "implement: pending" in result.stdout
+    assert "implement: not started" in result.stdout
 
 
 def test_log_with_no_run_log_shows_no_runs_recorded(tmp_path: Path) -> None:

@@ -4,6 +4,7 @@
 
 import functools
 import threading
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -57,6 +58,8 @@ class RunLogEntry(BaseModel):
     artifact_hashes: dict[str, str] = {}
     event: str | None = None
     increment: str | None = None
+    # which run made the call (PBH-66); `None` in logs written before
+    run: str | None = None
     # the parallel session (unit id) that made the call, `None` when sequential (PBH-10)
     session: str | None = None
 
@@ -149,6 +152,24 @@ def next_increment_id(folder: ProjectFolder) -> str:
     return format_increment_id(archived + 1)
 
 
+# one CLI invocation = one budget = one run
+_current_run: list[str] = []
+
+
+def begin_run() -> str:
+    """Every run-log entry written from now on belongs to a new run."""
+    _current_run[:] = [uuid.uuid4().hex[:12]]
+    return _current_run[0]
+
+
+def latest_run(entries: list[RunLogEntry]) -> list[RunLogEntry] | None:
+    """The entries of the run that made the last call, or `None` if the log
+    does not say."""
+    if not entries or entries[-1].run is None:
+        return None
+    return [entry for entry in entries if entry.run == entries[-1].run]
+
+
 def _stamped[T: (RunLogEntry, DecisionRecord, ProgressEntry, GateOutcome, EscalationRecord)](
     folder: ProjectFolder, record: T
 ) -> T:
@@ -159,6 +180,8 @@ def _stamped[T: (RunLogEntry, DecisionRecord, ProgressEntry, GateOutcome, Escala
         if record.increment is not None
         else record.model_copy(update={"increment": active_increment(folder)})
     )
+    if isinstance(stamped, RunLogEntry) and stamped.run is None and _current_run:
+        stamped = stamped.model_copy(update={"run": _current_run[0]})
     if isinstance(stamped, RunLogEntry) and stamped.session is None:
         session = current_session.get()
         if session is not None:

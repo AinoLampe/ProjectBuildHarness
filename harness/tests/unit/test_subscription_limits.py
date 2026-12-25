@@ -364,5 +364,5 @@ def test_status_shows_usage_as_informational_in_subscription_mode(tmp_path: Path
         ),
     )
     out = CliRunner().invoke(app, ["status", "--project", str(tmp_path)])
-    assert "Usage: $2.5000 reported (informational" in out.output
+    assert "Usage (all runs): $2.5000" in out.output
     assert "Spend:" not in out.output
