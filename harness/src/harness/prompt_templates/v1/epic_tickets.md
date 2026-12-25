@@ -40,6 +40,6 @@ Rules:
 
 Respond with exactly one JSON object, no prose, no fencing:
 
-{"tickets": [{"id": "010", "slug": "kebab-case", "body": "### Goal\n...", "epic": "{{epic_id}}",
+{"tickets": [{"id": "010", "slug": "kebab-case (a-z, 0-9, hyphens)", "body": "### Goal\n...", "epic": "{{epic_id}}",
               "tests": ["tests/unit/test_x.py"], "phase": null,
               "connections": {"depends_on": [], "blocks": [], "relates_to": []}}]}

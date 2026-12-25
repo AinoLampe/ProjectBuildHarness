@@ -296,9 +296,32 @@ class Epic(BaseModel):
     @field_validator("id")
     @classmethod
     def _valid_id(cls, value: str) -> str:
-        if _EPIC_ID_RE.match(value) is None:
+        if _EPIC_ID_RE.fullmatch(value) is None:
             raise ValueError(f"epic id must look like E01, got {value!r}")
         return value
+
+
+_SLUG_RE = re.compile(r"[a-z0-9-]{1,80}")
+
+
+def _check_slugs(slugs: list[str]) -> None:
+    """A slug from the model becomes part of a file name (PBH-65). Checked on
+    the model's answer only: existing files keep the names they have."""
+    bad = [slug for slug in slugs if not _SLUG_RE.fullmatch(slug)]
+    if bad:
+        raise ValueError(
+            f"invalid slug(s) {bad}: use 1 to 80 lowercase letters, digits and hyphens"
+        )
+
+
+def is_folder_name(name: str) -> bool:
+    """Whether a phase id can safely name a directory (PBH-65)."""
+    return (
+        0 < len(name) <= 80
+        and name not in (".", "..")
+        and name.isprintable()
+        and not {"/", "\\"} & set(name)
+    )
 
 
 class EpicPlan(BaseModel):
@@ -309,6 +332,7 @@ class EpicPlan(BaseModel):
 
     @model_validator(mode="after")
     def _unique_epic_ids(self) -> Self:
+        _check_slugs([epic.slug for epic in self.epics])
         ids = [epic.id for epic in self.epics]
         if len(set(ids)) != len(ids):
             raise ValueError(f"duplicate epic ids in the epic plan: {ids}")
@@ -327,7 +351,7 @@ class TicketItem(BaseModel):
     @field_validator("id")
     @classmethod
     def _valid_id(cls, value: str) -> str:
-        if _TICKET_ID_RE.match(value) is None:
+        if _TICKET_ID_RE.fullmatch(value) is None:
             raise ValueError(f"ticket id must be 3 digits, got {value!r}")
         return value
 
@@ -337,6 +361,14 @@ class TicketSet(BaseModel):
     ticket here — it comes from the `EpicPlan`."""
 
     tickets: list[TicketItem]
+
+    @model_validator(mode="after")
+    def _safe_slugs(self) -> Self:
+        _check_slugs([ticket.slug for ticket in self.tickets])
+        phases = [t.phase for t in self.tickets if t.phase and not is_folder_name(t.phase)]
+        if phases:
+            raise ValueError(f"invalid phase name(s) {phases}: use the id of a declared phase")
+        return self
 
 
 Severity = Literal["blocker", "major", "minor", "nit"]

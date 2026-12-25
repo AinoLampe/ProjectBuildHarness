@@ -118,9 +118,10 @@ def test_an_invalid_ticket_name_writes_no_ticket_at_all(tmp_path: Path) -> None:
     bad = GenerationResult(last.text.replace('"slug": "', '"slug": "' + "x" * 260, 1), last.usage)
     assert bad.text != last.text
     script[-1] = bad
+    script.append(bad)  # the name is also invalid when asked again (PBH-65)
     first, folder, _text, _coding = build_orchestrator(tmp_path, text_script_override=script)
 
-    with pytest.raises(Exception, match="name is too long"):
+    with pytest.raises(Exception, match="invalid slug"):
         first.run()
 
     assert not folder.spec_tickets_dir.exists()
