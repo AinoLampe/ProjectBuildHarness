@@ -867,14 +867,19 @@ class Orchestrator:
         it is not yet approved against its *current* content — never gated,
         or edited by hand since the last approval — apply the gate directly
         to what is already on disk, without regenerating. Only a rejection
-        triggers regeneration: once, with the rejection's feedback; a second
-        rejection propagates and halts the run (bounded, no thrashing)."""
-        feedback: str | None = None
+        triggers regeneration with its feedback, also one recorded by
+        `harness gate` or by an earlier run (PBH-37), and only once: a second
+        rejection in the same run propagates and halts it (bounded, no
+        thrashing)."""
+        feedback = self._rejection_feedback(stage)
         if stage in unfinished_stages(self.folder):
-            # an interrupted regeneration after a rejection keeps its feedback
-            feedback = self._rejection_feedback(stage)
+            # an interrupted regeneration keeps its feedback
             self._set_aside_partial_output(stage)
-        if not path.exists():
+        elif feedback is not None and path.is_file():
+            rejected = latest_gate_outcome(self.folder, stage)
+            if rejected is not None and rejected.artifact_hash != _sha256_text_file(path):
+                feedback = None  # edited since: the user's version is gated
+        if feedback is not None or not path.exists():
             self._generate_stage(stage, generate, feedback)
         if self._stage_is_approved(stage, path):
             return
@@ -891,11 +896,28 @@ class Orchestrator:
         self, stage: str, generate: Callable[[str | None], None], feedback: str | None
     ) -> None:
         with stage_steps(self.folder, stage):
+            if feedback is not None and stage == "tickets":
+                self._set_aside_rejected_tickets()
             generate(feedback)
+            if feedback is not None:
+                rejected = latest_gate_outcome(self.folder, stage)
+                if rejected is not None and rejected.decision == "reject":
+                    record_gate_outcome(
+                        self.folder,
+                        rejected.model_copy(
+                            update={"timestamp": self.clock.now(), "feedback_used": True}
+                        ),
+                    )
+
+    def _set_aside_rejected_tickets(self) -> None:
+        """Ticket files of a rejected attempt must not mix with the new ones."""
+        version = f"rejected-{self.clock.now().strftime('%Y%m%dT%H%M%S%fZ')}"
+        self._move_aside(version, self.folder.spec_tickets_dir, "tickets")
+        self._move_aside(version, self.folder.root / "tickets.zip", "tickets.zip")
 
     def _rejection_feedback(self, stage: str) -> str | None:
         outcome = latest_gate_outcome(self.folder, stage)
-        if outcome is None or outcome.decision != "reject":
+        if outcome is None or outcome.decision != "reject" or outcome.feedback_used:
             return None
         if outcome.increment not in (None, active_increment(self.folder)):
             return None
@@ -969,6 +991,7 @@ class Orchestrator:
             mode=self.config.project.mode,
             prompt_version=self.config.prompts.version,
             template_dir=self.config.prompts.template_dir,
+            regeneration_feedback=feedback,
         )
         # the inspector is only resolved (and so only required) when the
         # survey actually has to call a model

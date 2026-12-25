@@ -1,0 +1,169 @@
+"""PBH-37: feedback from a rejected approval is used, once."""
+
+from functools import partial
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from harness.adapters.text import GenerationResult, TokenUsage
+from harness.cli import app
+from harness.core.errors import GateRejected
+from harness.folder import ProjectFolder
+from harness.freeze import latest_version
+from harness.gates import GatePolicy, GateResponse
+from harness.orchestrator import Orchestrator
+from tests.fakes.fake_inspector import FakeInspector, inspect_result
+from tests.fakes.fake_text import FakeTextAdapter
+from tests.fakes.fake_tickets import epic_json, plan_result, ticket_json, tickets_result
+from tests.unit.test_orchestrator import (
+    ALL_READY_JSON,
+    CONFIG_YAML,
+    CONSOLIDATION_NO_CONFLICT,
+    GUIDELINES_TEXT,
+    NO_BLOCKING,
+    READY_CONCEPT,
+    setup_orchestrator,
+)
+
+FEEDBACK = "Use PostgreSQL"
+
+
+def _text(*texts: str) -> list[GenerationResult | Exception]:
+    return [GenerationResult(text=t, usage=TokenUsage(10, 10)) for t in texts]
+
+
+def _built(tmp_path: Path) -> tuple[Orchestrator, ProjectFolder, FakeTextAdapter]:
+    orchestrator, folder, text, _coding = setup_orchestrator(tmp_path)
+    orchestrator.run()
+    folder.write_text(folder.harness_config_yaml, CONFIG_YAML)
+    return orchestrator, folder, text
+
+
+def _reject(folder: ProjectFolder, stage: str) -> None:
+    result = CliRunner().invoke(
+        app, ["gate", "--project", str(folder.root), "--stage", stage, "--reject", FEEDBACK]
+    )
+    assert result.exit_code == 3, result.output
+
+
+def _ensure(orchestrator: Orchestrator, folder: ProjectFolder, stage: str, policy: GatePolicy):
+    path = {
+        "concept": folder.spec_concept_md,
+        "guidelines": folder.spec_guidelines_md,
+        "tickets": folder.spec_tickets_dir / "000-overview.md",
+    }[stage]
+    version = latest_version(folder)
+    assert version is not None
+    generate = {
+        "concept": orchestrator._generate_concept,  # pyright: ignore[reportPrivateUsage]
+        "guidelines": orchestrator._generate_guidelines,  # pyright: ignore[reportPrivateUsage]
+        "tickets": partial(
+            orchestrator._generate_tickets,  # pyright: ignore[reportPrivateUsage]
+            frozen_version=version,
+        ),
+    }[stage]
+    orchestrator._ensure_stage_gated(stage, path, policy, generate)  # pyright: ignore[reportPrivateUsage]
+
+
+ANSWERS = {
+    "concept": _text(NO_BLOCKING, READY_CONCEPT, NO_BLOCKING, ALL_READY_JSON),
+    "guidelines": _text(GUIDELINES_TEXT, CONSOLIDATION_NO_CONFLICT),
+    "tickets": [
+        plan_result(epic_json()),
+        tickets_result(ticket_json("010", "other-name")),
+    ],
+}
+
+
+@pytest.mark.parametrize("stage", ["concept", "guidelines", "tickets"])
+def test_a_rejection_by_harness_gate_is_used_once(tmp_path: Path, stage: str) -> None:
+    orchestrator, folder, text = _built(tmp_path)
+    _reject(folder, stage)
+    text.keep_pending(0)
+    text.queue(*ANSWERS[stage])
+    before = len(text.calls)
+
+    _ensure(orchestrator, folder, stage, "auto_approve")
+
+    assert any(FEEDBACK in prompt for prompt, _files in text.calls[before:])
+    after = len(text.calls)
+    _ensure(orchestrator, folder, stage, "auto_approve")
+    assert len(text.calls) == after
+    if stage == "tickets":
+        names = [p.name for p in folder.spec_tickets_dir.glob("[0-9]*.md")]
+        assert sorted(names) == ["000-overview.md", "010-other-name.md"]
+
+
+def test_an_edited_file_is_shown_and_not_overwritten(tmp_path: Path) -> None:
+    orchestrator, folder, text = _built(tmp_path)
+    _reject(folder, "concept")
+    folder.write_text(folder.spec_concept_md, READY_CONCEPT + "\nMy own change.\n")
+    shown: list[str] = []
+    orchestrator.gate_io = lambda artifact: (shown.append(artifact), GateResponse("approve"))[1]
+    before = len(text.calls)
+
+    _ensure(orchestrator, folder, "concept", "interactive")
+
+    assert len(text.calls) == before
+    assert "My own change." in shown[0]
+
+
+def test_feedback_is_used_after_a_second_rejection(tmp_path: Path) -> None:
+    orchestrator, folder, text = _built(tmp_path)
+    _reject(folder, "concept")
+    text.keep_pending(0)
+    text.queue(*ANSWERS["concept"], *ANSWERS["concept"])
+    answers = iter(["first", "second"])
+    orchestrator.gate_io = lambda artifact: GateResponse("reject", feedback=next(answers))
+
+    with pytest.raises(GateRejected):
+        _ensure(orchestrator, folder, "concept", "interactive")
+    text.queue(*ANSWERS["concept"])
+    before = len(text.calls)
+    orchestrator.gate_io = lambda artifact: GateResponse("approve")
+    _ensure(orchestrator, folder, "concept", "interactive")
+
+    assert any("second" in prompt for prompt, _files in text.calls[before:])
+
+
+def test_survey_feedback_is_part_of_the_second_prompt(tmp_path: Path) -> None:
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    config = CONFIG_YAML.replace("gates:\n", "gates:\n  survey: interactive\n")
+    orchestrator, _folder, _text_adapter, _coding = setup_orchestrator(tmp_path, config_text=config)
+    inspector = FakeInspector([inspect_result(), inspect_result()])
+    orchestrator.inspector_adapter = inspector
+    answers = iter([GateResponse("reject", feedback=FEEDBACK), GateResponse("approve")])
+    orchestrator.gate_io = lambda artifact: next(answers)
+
+    orchestrator.run()
+
+    assert FEEDBACK not in inspector.prompts[0] and FEEDBACK in inspector.prompts[1]
+
+
+def test_feedback_on_a_drafted_concept_revises_the_draft(tmp_path: Path) -> None:
+    config = CONFIG_YAML.replace("root: .\n", "root: .\n  concept_draft: draft.md\n")
+    (tmp_path / "draft.md").write_text(READY_CONCEPT, encoding="utf-8")
+    orchestrator, folder, text, _coding = setup_orchestrator(tmp_path, config_text=config)
+    orchestrator.inspector_adapter = FakeInspector([inspect_result()])
+    text.keep_pending(0)
+    text.queue(*_text(NO_BLOCKING, NO_BLOCKING, ALL_READY_JSON))
+    text.queue(*_text(NO_BLOCKING, READY_CONCEPT, NO_BLOCKING, ALL_READY_JSON))
+    answers = iter([GateResponse("reject", feedback=FEEDBACK), GateResponse("approve")])
+    orchestrator.gate_io = lambda artifact: GateResponse("approve")
+    orchestrator._ensure_survey()  # pyright: ignore[reportPrivateUsage]
+    orchestrator.gate_io = lambda artifact: next(answers)
+
+    orchestrator._ensure_stage_gated(  # pyright: ignore[reportPrivateUsage]
+        "concept",
+        folder.spec_concept_md,
+        "interactive",
+        orchestrator._generate_concept,  # pyright: ignore[reportPrivateUsage]
+    )
+
+    revisions = [
+        prompt
+        for (prompt, _files), (name, _v) in zip(text.calls, text.templates, strict=True)
+        if name == "concept_revise"
+    ]
+    assert len(revisions) == 1 and FEEDBACK in revisions[0]

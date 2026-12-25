@@ -416,8 +416,14 @@ class ConceptStage:
 
         if draft_text is not None:
             concept_text = draft_text
-            if resolved:
-                concept_text = self._revise(adapter, concept_text, resolved, draft_text)
+            changes = list(resolved)
+            if self.regeneration_feedback is not None:
+                changes.append(
+                    "Human feedback from a rejected prior attempt — address it:\n"
+                    f"{self.regeneration_feedback}"
+                )
+            if changes:
+                concept_text = self._revise(adapter, concept_text, changes, draft_text)
         else:
             concept_prompt = self._render(
                 "concept_write",

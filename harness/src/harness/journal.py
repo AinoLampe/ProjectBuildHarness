@@ -111,6 +111,8 @@ class GateOutcome(BaseModel):
     artifact_hash: str
     feedback: str | None = None
     increment: str | None = None
+    # the stage was generated again with this rejection's feedback (PBH-37)
+    feedback_used: bool = False
 
 
 class IncrementRecord(BaseModel):
@@ -296,7 +298,8 @@ def record_gate_outcome(folder: ProjectFolder, outcome: GateOutcome) -> None:
         f"## {outcome.stage} — {outcome.timestamp.isoformat()}\n"
         f"Decision: {outcome.decision}\n"
         f"Artifact hash: {outcome.artifact_hash}\n"
-        f"Feedback: {outcome.feedback or 'none'}\n\n"
+        f"Feedback: {outcome.feedback or 'none'}"
+        f"{' (used to generate the stage again)' if outcome.feedback_used else ''}\n\n"
     )
     if not folder.journal_gates_md.exists():
         folder.append_text(folder.journal_gates_md, "# Gates\n\n")
