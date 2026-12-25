@@ -74,6 +74,13 @@ from harness.stages.survey import read_survey_mode
 
 app = typer.Typer(help="AI harness for project initialisation.")
 
+
+@app.callback()
+def _stop_commands_on_signals(ctx: typer.Context) -> None:  # pyright: ignore[reportUnusedFunction]
+    # every command: also preflight checks start processes (PBH-55)
+    ctx.with_resource(stop_on_signals())
+
+
 _STAGE_ARTIFACTS = ("requirements", "concept", "guidelines", "tickets", "implement")
 # the stages with an approval, which `harness gate` can answer
 _GATE_STAGES = ("requirements", "survey", "concept", "guidelines", "tickets")
@@ -339,8 +346,7 @@ def run(
         orchestrator.ask_user = answers_file_ask_user(answers_file)
     if from_stage is not None:
         orchestrator.invalidate_from(from_stage)
-    with stop_on_signals():
-        result = orchestrator.run()
+    result = orchestrator.run()
 
     typer.echo(f"Completed stages: {', '.join(result.completed_stages)}")
 
@@ -678,8 +684,7 @@ def survey_command(
         preflight_sandbox(folder, config)
     orchestrator = build_orchestrator(folder, config, SystemClock())
     try:
-        with stop_on_signals():
-            orchestrator.rerun_survey()
+        orchestrator.rerun_survey()
     except UsageLimitReached as limit:
         typer.echo(f"Paused — the Claude subscription limit was reached: {limit}", err=True)
         raise typer.Exit(code=6) from limit

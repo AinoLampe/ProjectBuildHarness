@@ -73,7 +73,7 @@ from harness.journal import (
 )
 from harness.phases import DeferredTicket, deferred_tickets, epic_note, final_check_note
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
-from harness.sandbox import Sandbox
+from harness.sandbox import TIMEOUT_EXIT_CODE, Sandbox
 from harness.stages.base import StageResult, declared_io_for
 from harness.stages.requirements import parse_requirement_lines
 from harness.stages.review import (
@@ -1158,7 +1158,10 @@ class ImplementStage:
         # PBH-40: red means that tests ran and failed. pytest says so with exit
         # code 1; other tools only give zero / non-zero.
         is_pytest = any(Path(part).name in ("pytest", "py.test") for part in baseline_command)
-        expected_red = baseline.exit_code == 1 if is_pytest else baseline.exit_code != 0
+        timed_out = baseline.exit_code == TIMEOUT_EXIT_CODE
+        expected_red = (
+            baseline.exit_code == 1 if is_pytest else baseline.exit_code != 0 and not timed_out
+        )
         if expected_red:
             baseline_state = "red, as expected"
         elif baseline.exit_code == 0:
@@ -1191,7 +1194,8 @@ class ImplementStage:
                     location=rel,
                     description=(
                         f"the acceptance tests did not run (exit code {baseline.exit_code}: "
-                        "collection error or no tests), so they are not a red baseline:\n"
+                        f"{'time limit' if timed_out else 'collection error or no tests'}), "
+                        "so they are not a red baseline:\n"
                         f"{tail}"
                     ),
                     required_action=(

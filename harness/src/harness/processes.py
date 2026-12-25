@@ -37,9 +37,34 @@ class _Running:
             _remove_container(self.container)
 
 
-_lock = threading.Lock()
+# reentrant: the signal handler runs on the main thread, which may hold it
+_lock = threading.RLock()
 _running: set[_Running] = set()
 _stopping = threading.Event()
+
+
+class _MainThread:
+    """A signal that arrives while a process is being started waits until the
+    process is registered, or it would not be ended."""
+
+    spawning = False
+    signalled = False
+
+
+@contextlib.contextmanager
+def _signal_deferred() -> Generator[None]:
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    _MainThread.spawning = True
+    try:
+        yield
+    finally:
+        _MainThread.spawning = False
+        if _MainThread.signalled:
+            _MainThread.signalled = False
+            stop_all()
+            raise KeyboardInterrupt
 
 
 def _descendants(pid: int) -> list[int]:
@@ -111,41 +136,43 @@ def run_process(
     `subprocess.TimeoutExpired` after `timeout` seconds and `ProcessStopped`
     when the run is being stopped; either way nothing of it is left."""
     command, container = _named(argv)
-    with _lock:
-        if _stopping.is_set():
-            raise ProcessStopped("the run is being stopped")
-        process = subprocess.Popen(  # noqa: S603 -- argv is built, never a shell string
-            command,
-            cwd=cwd,
-            env=dict(env) if env is not None else None,
-            stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            # its own process group, so that the whole tree can be ended
-            start_new_session=sys.platform != "win32",
-        )
-        running = _Running(process, container)
-        _running.add(running)
+    running: _Running | None = None
     try:
+        with _signal_deferred(), _lock:
+            if _stopping.is_set():
+                raise ProcessStopped("the run is being stopped")
+            process = subprocess.Popen(  # noqa: S603 -- argv is built, never a shell string
+                command,
+                cwd=cwd,
+                env=dict(env) if env is not None else None,
+                stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                # its own process group, so that the whole tree can be ended
+                start_new_session=sys.platform != "win32",
+            )
+            running = _Running(process, container)
+            _running.add(running)
         try:
-            stdout, stderr = process.communicate(input, timeout=timeout)
-        except subprocess.TimeoutExpired as exc:
+            stdout, stderr = running.process.communicate(input, timeout=timeout)
+        except BaseException as exc:
             running.kill()
             out, err = _finish(running)
-            raise subprocess.TimeoutExpired(command, exc.timeout, out, err) from exc
-        except BaseException:
-            running.kill()
-            _finish(running)
+            if container is not None:
+                _remove_container(container)  # it may have been created meanwhile
+            if isinstance(exc, subprocess.TimeoutExpired):
+                raise subprocess.TimeoutExpired(command, exc.timeout, out, err) from exc
             raise
         if running.stopped:
             raise ProcessStopped("the command was stopped")
-        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+        return subprocess.CompletedProcess(command, running.process.returncode, stdout, stderr)
     finally:
-        with _lock:
-            _running.discard(running)
+        if running is not None:
+            with _lock:
+                _running.discard(running)
 
 
 def stop_all() -> None:
@@ -165,20 +192,30 @@ def allow_again() -> None:
 
 @contextlib.contextmanager
 def stop_on_signals() -> Generator[None]:
-    """Ctrl-C and SIGTERM end the commands too: they run in their own process
-    groups and would not get the signal, also not those of parallel sessions."""
+    """Ctrl-C, SIGTERM and a closed terminal end the commands too: they run in
+    their own process groups and would not get the signal, also not those of
+    parallel sessions. After a signal nothing new is started."""
     if threading.current_thread() is not threading.main_thread():
         yield
         return
+    allow_again()
 
     def handle(_signum: int, _frame: FrameType | None) -> None:
+        if _MainThread.spawning:
+            _MainThread.signalled = True
+            return
         stop_all()
         raise KeyboardInterrupt
 
-    previous = {s: signal.signal(s, handle) for s in (signal.SIGINT, signal.SIGTERM)}
+    names = ("SIGINT", "SIGTERM", "SIGHUP")  # Windows has no SIGHUP
+    numbers = [getattr(signal, n) for n in names if hasattr(signal, n)]
+    previous = {
+        number: signal.signal(number, handle)
+        for number in numbers
+        if signal.getsignal(number) != signal.SIG_IGN  # e.g. under nohup
+    }
     try:
         yield
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
-        allow_again()

@@ -78,6 +78,28 @@ def test_a_termination_signal_stops_the_commands(tmp_path: Path) -> None:
         run_process(_hanging(tmp_path), timeout=60, cwd=tmp_path)
     assert signal.getsignal(signal.SIGTERM) == previous
     assert not processes._running  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(ProcessStopped):
+        run_process([sys.executable, "-c", ""], timeout=60)
+    allow_again()
+    _no_late_write(tmp_path)
+
+
+@posix
+def test_a_signal_during_the_start_of_a_command_ends_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    start = subprocess.Popen
+
+    def interrupted(*args: object, **kwargs: object) -> "subprocess.Popen[str]":
+        process = start(*args, **kwargs)  # type: ignore[call-overload]
+        os.kill(os.getpid(), signal.SIGINT)
+        return process  # pyright: ignore[reportUnknownVariableType]
+
+    command = _hanging(tmp_path)
+    monkeypatch.setattr(processes.subprocess, "Popen", interrupted)
+    with pytest.raises(KeyboardInterrupt), stop_on_signals():
+        run_process(command, timeout=60, cwd=tmp_path)
+    allow_again()
     _no_late_write(tmp_path)
 
 
