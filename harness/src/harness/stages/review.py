@@ -281,7 +281,7 @@ def _unanswered(prior: ReviewFindings | None, answer: ReviewFindings) -> list[Fi
     answered = {f.id for f in answer.findings}
     note = f"the reviewer gave no status for this finding in round {answer.round}"
     return [
-        f.model_copy(update={"status": "open", "note": note})
+        f.model_copy(update={"status": "open", "note": f"{f.note}; {note}" if f.note else note})
         for f in prior.unresolved()
         if f.id not in answered and not f.id.startswith(_HARNESS_FINDINGS)
     ]

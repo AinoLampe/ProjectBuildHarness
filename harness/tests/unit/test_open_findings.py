@@ -107,3 +107,27 @@ def test_harness_findings_and_closed_findings_are_not_carried(tmp_path: Path, un
     )
 
     assert _review(unit, tmp_path, prior).findings == []
+
+
+def test_the_next_prompt_names_the_findings_without_a_status(tmp_path: Path) -> None:
+    lost = finding("F-001", "blocker", "no auth").model_copy(update={"note": "decline rejected"})
+    first = _review(
+        "ticket", tmp_path, ReviewFindings(verdict="changes_requested", findings=[lost])
+    )
+    reviewer = Silent()
+
+    asyncio.run(
+        run_review_gate(
+            ticket_id="T-010",
+            ticket_text="x",
+            test_paths=[],
+            changed_paths=[],
+            sandbox=RootSandbox(tmp_path),
+            adapter=reviewer,
+            round_number=3,
+            prior_findings=first,
+        )
+    )
+
+    note = "decline rejected; the reviewer gave no status for this finding in round 2"
+    assert note in reviewer.prompts[0]
