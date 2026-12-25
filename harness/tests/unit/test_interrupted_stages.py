@@ -4,15 +4,18 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from typer.testing import CliRunner
 
 from harness.adapters.text import GenerationResult
-from harness.completion import unfinished_stages
+from harness.cli import app
+from harness.completion import mark_unfinished, unfinished_stages
 from harness.folder import ProjectFolder
 from harness.freeze import latest_version, read_frozen
+from harness.gates import GateResponse
 from harness.journal import read_progress
 from harness.orchestrator import Orchestrator
 from tests.fakes.fake_text import FakeTextAdapter
-from tests.test_e2e_pipeline import build_orchestrator, text_script
+from tests.test_e2e_pipeline import CONFIG_YAML, build_orchestrator, text_script
 
 # the part of the full text script each stage starts at
 _FROM = {"requirements": 0, "survey": 0, "concept": 0, "guidelines": 4, "tickets": 6, "freeze": 6}
@@ -132,3 +135,73 @@ def test_an_incomplete_freeze_is_replaced(tmp_path: Path) -> None:
 
     assert not first.run().halted
     _assert_complete(folder)
+
+
+def test_an_interrupted_regeneration_keeps_the_rejection_feedback(tmp_path: Path) -> None:
+    decisions = ["reject"]
+
+    def io(artifact: str) -> GateResponse:
+        if decisions and artifact.startswith("# Guidelines"):
+            decisions.pop()
+            return GateResponse(decision="reject", feedback="use SQLite")
+        return GateResponse(decision="approve")
+
+    script = text_script()
+    script.insert(6, Interrupted("usage limit"))  # the regeneration after the rejection
+    config = CONFIG_YAML + "\ngates:\n  guidelines: interactive\n"
+    first, _folder, _text, _coding = build_orchestrator(
+        tmp_path, config_text=config, gate_io=io, text_script_override=script
+    )
+    assert first.run().halt_reason == "call_failed"
+
+    second, _folder, text, _coding = build_orchestrator(
+        tmp_path, config_text=config, gate_io=io, text_script_override=script_from_guidelines()
+    )
+    assert not second.run().halted
+
+    assert "use SQLite" in text.calls[0][0]
+
+
+def script_from_guidelines() -> list[GenerationResult | Exception]:
+    return text_script()[_FROM["guidelines"] :]
+
+
+def test_an_interrupted_refreeze_is_done_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, folder, _text, _coding = build_orchestrator(tmp_path)
+    assert not first.run().halted
+    old = latest_version(folder)
+    concept = folder.spec_concept_md
+    concept.write_text(concept.read_text("utf-8") + "\nOne more thing.\n", encoding="utf-8")
+    original = ProjectFolder.write_json_atomic
+
+    def _write(self: ProjectFolder, path: Path, data: Any) -> None:
+        if path.name == "manifest.json":
+            raise Interrupted("manifest")
+        original(self, path, data)
+
+    second, folder, _text, _coding = build_orchestrator(tmp_path)
+    monkeypatch.setattr(ProjectFolder, "write_json_atomic", _write)
+    with pytest.raises(Interrupted):
+        second.run()
+    assert latest_version(folder) == old
+    assert not folder.spec_tickets_dir.exists()  # already invalidated
+    monkeypatch.setattr(ProjectFolder, "write_json_atomic", original)
+
+    third, folder = _resume(tmp_path, "freeze")
+    assert not third.run().halted
+    assert latest_version(folder) != old
+    assert list(folder.spec_tickets_dir.glob("010-*.md"))
+
+
+def test_the_gate_command_refuses_an_unfinished_stage(tmp_path: Path) -> None:
+    folder = ProjectFolder(tmp_path)
+    mark_unfinished(folder, "guidelines")
+
+    result = CliRunner().invoke(
+        app, ["gate", "--project", str(tmp_path), "--stage", "guidelines", "--approve"]
+    )
+
+    assert result.exit_code == 1
+    assert "has not finished" in result.output

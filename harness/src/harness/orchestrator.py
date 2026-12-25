@@ -853,10 +853,13 @@ class Orchestrator:
         to what is already on disk, without regenerating. Only a rejection
         triggers regeneration: once, with the rejection's feedback; a second
         rejection propagates and halts the run (bounded, no thrashing)."""
+        feedback: str | None = None
         if stage in unfinished_stages(self.folder):
+            # an interrupted regeneration after a rejection keeps its feedback
+            feedback = self._rejection_feedback(stage)
             self._set_aside_partial_output(stage)
         if not path.exists():
-            self._generate_stage(stage, generate, None)
+            self._generate_stage(stage, generate, feedback)
         if self._stage_is_approved(stage, path):
             return
         # a callable policy is resolved *after* generation (the survey's
@@ -873,6 +876,14 @@ class Orchestrator:
     ) -> None:
         with stage_steps(self.folder, stage):
             generate(feedback)
+
+    def _rejection_feedback(self, stage: str) -> str | None:
+        outcome = latest_gate_outcome(self.folder, stage)
+        if outcome is None or outcome.decision != "reject":
+            return None
+        if outcome.increment not in (None, active_increment(self.folder)):
+            return None
+        return outcome.feedback
 
     def _set_aside_partial_output(self, stage: str) -> None:
         """An interrupted stage (PBH-43) starts over; what it had written is
@@ -893,10 +904,14 @@ class Orchestrator:
             "tickets": [folder.spec_tickets_dir, folder.root / "tickets.zip"],
         }.get(stage, [])
         version = f"interrupted-{self.clock.now().strftime('%Y%m%dT%H%M%SZ')}"
-        for path in outputs:
+        partial = [path for path in outputs if path.exists()]
+        for path in partial:
             self._move_aside(version, path, path.name)
-        if outputs:
-            self.on_notice(f"the {stage} stage was interrupted and runs again")
+        if partial:
+            self.on_notice(
+                f"the {stage} stage did not finish last time and runs again; what it had "
+                f"written is in spec/.invalidated/{version}/"
+            )
 
     def _survey_policy(self) -> GatePolicy:
         """The survey gate is skipped for a greenfield folder (T-610)."""

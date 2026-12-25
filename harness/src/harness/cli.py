@@ -19,6 +19,7 @@ from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.adapters.claude_code_text import ClaudeCodeTextAdapter
 from harness.adapters.text import DEFAULT_MAX_TOKENS, TextStageAdapter
 from harness.budget import RATE_TABLE, BudgetGuard, ModelRate
+from harness.completion import unfinished_stages
 from harness.config import HarnessConfig, ModelRoute, load_config
 from harness.contracts import CheckCommands, InterviewAnswers, InterviewRound, ItemDecision
 from harness.core.clock import Clock, SystemClock
@@ -767,6 +768,14 @@ def gate(
         response = GateResponse(decision="edit", edited_artifact=edit.read_text(encoding="utf-8"))
     else:
         response = GateResponse(decision="reject", feedback=reject)
+
+    if stage in unfinished_stages(folder):
+        typer.echo(
+            f"The {stage} stage has not finished; run `harness run` first, it runs the "
+            "stage again.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
 
     path = artifact_paths[stage]
     text = folder.read_text(path) or ""
