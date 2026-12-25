@@ -67,7 +67,8 @@ recorded one (the implicit default is `api`), and shown by `harness status`.
 | Survey, reviewer | `Read`, `Glob`, `Grep` | none: no user, project or local settings, no MCP servers |
 | Implementer | `Read`, `Edit`, `Write`, `Bash`, `Glob`, `Grep`, minus the harness's deny list | your user, project and local settings, as `claude` loads them, including CLAUDE.md and MCP servers |
 
-Because the survey and the reviewer load no settings, they also ignore an `apiKeyHelper`,
+This applies to both backends. The `Read(...)` deny rules of your user and project settings
+are still passed to the survey and the reviewer. Because they load no settings, they ignore an `apiKeyHelper`,
 `env` block or CLAUDE.md of yours; put what they need into the environment. Settings managed
 by your organisation still apply.
 

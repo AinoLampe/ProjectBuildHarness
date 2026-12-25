@@ -19,6 +19,7 @@ binary (the `harness/devcontainer` image, concept §20 image item).
 """
 
 import json
+import os
 import subprocess
 import time
 from collections.abc import Callable
@@ -64,6 +65,25 @@ _DISALLOWED_BASH_PATTERNS = (
     "Bash(curl * | sh)",
     "Bash(curl * | bash)",
 )
+
+
+def _read_deny_rules(project_root: Path) -> list[str]:
+    """The `Read(...)` deny rules of the user's and the project's settings. The
+    reviewer loads no settings, and must still not read what they protect."""
+    config_dir = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    rules: list[str] = []
+    for path in (
+        config_dir / "settings.json",
+        project_root / ".claude" / "settings.json",
+        project_root / ".claude" / "settings.local.json",
+    ):
+        try:
+            deny = json.loads(path.read_text(encoding="utf-8"))["permissions"]["deny"]
+            rules += [str(rule) for rule in deny if str(rule).startswith("Read")]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return list(dict.fromkeys(rules))
+
 
 # (command, cwd, stdin text) -> completed process. The prompt travels on stdin:
 # as an argument it is limited to 128 KiB on Linux and ~32,000 characters on
@@ -255,6 +275,8 @@ class ClaudeCodeAdapter:
             "--output-format",
             "json",
         ]
+        if denied := _read_deny_rules(self.project_root):
+            command += ["--disallowedTools", ",".join(denied)]
         completed = self._invoke(command, prompt, self.project_root)
         envelope = self._parse_json_or_raise(completed.stdout)
         return AgentResult(

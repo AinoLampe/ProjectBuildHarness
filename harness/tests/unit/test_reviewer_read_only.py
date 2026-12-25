@@ -36,6 +36,34 @@ def test_reviewer_and_survey_are_limited_to_reading_tools(tmp_path: Path, call: 
     assert "--strict-mcp-config" in command and "--mcp-config" not in command
 
 
+def test_the_reviewer_keeps_the_read_deny_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "config"
+    home.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home))
+    (home / "settings.json").write_text(
+        '{"permissions": {"deny": ["Read(~/.ssh/**)", "Bash(sudo:*)"]}}', encoding="utf-8"
+    )
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text(
+        '{"permissions": {"allow": ["Write(*)"], "deny": ["Read(./.env)"]}}', encoding="utf-8"
+    )
+    (tmp_path / ".claude" / "settings.local.json").write_text("not json", encoding="utf-8")
+    commands: list[list[str]] = []
+
+    def runner(command: list[str], cwd: Path, _stdin: str) -> "subprocess.CompletedProcess[str]":
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout='{"result": "ok"}', stderr="")
+
+    ClaudeCodeAdapter(
+        project_root=tmp_path, implement_model="m", review_model="r", process_runner=runner
+    ).inspect("survey")
+
+    assert _option(commands[0], "--disallowedTools") == "Read(~/.ssh/**),Read(./.env)"
+    assert "Write(*)" not in commands[0]
+
+
 @pytest.mark.skipif(
     not os.environ.get("HARNESS_REAL_CLAUDE") or shutil.which("claude") is None,
     reason="makes a real model call; set HARNESS_REAL_CLAUDE=1",
