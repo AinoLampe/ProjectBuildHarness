@@ -67,7 +67,10 @@ def has_own_spec_folder(root: Path) -> bool:
     """Whether the project has a `spec` folder of its own, where the harness
     writes too."""
     spec = root / "spec"
-    return spec.is_dir() and any(not is_harness_spec_entry(p.name) for p in spec.iterdir())
+    # hidden files (`.DS_Store`, editor swap files) are nobody's specification
+    return spec.is_dir() and any(
+        not p.name.startswith(".") and not is_harness_spec_entry(p.name) for p in spec.iterdir()
+    )
 
 
 def project_files(root: Path) -> Iterator[Path]:

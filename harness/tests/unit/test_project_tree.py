@@ -1,11 +1,15 @@
 """PBH-67: one set of rules for what belongs to the project."""
 
+import os
 from pathlib import Path
+
+import pytest
 
 from harness.core.clock import FrozenClock
 from harness.protected import Protected
 from harness.stages.implement import snapshot_tree
 from harness.stages.survey import SurveyStage, build_inventory, is_greenfield
+from harness.tree import project_files
 from tests.fakes.fake_inspector import FakeInspector, inspect_result
 from tests.unit.test_parallel import FIXED, make_project
 
@@ -46,11 +50,21 @@ def test_survey_and_change_detection_see_the_same_files(tmp_path: Path) -> None:
     assert {"packages/a/spec", "spec"} <= set(inventory.test_dirs)
 
 
-def test_ignored_folders_are_not_read(tmp_path: Path) -> None:
+def test_ignored_folders_are_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _tree(tmp_path)
-    (tmp_path / "packages/a/node_modules").chmod(0o000)  # walking in would fail
+    read: list[str] = []
+    scandir = os.scandir
 
-    assert build_inventory(tmp_path).total_files == len(_KEPT)
+    def recording(path: str) -> object:
+        read.append(Path(path).relative_to(tmp_path).as_posix())
+        return scandir(path)
+
+    monkeypatch.setattr(os, "scandir", recording)
+
+    assert len(list(project_files(tmp_path))) == len(_KEPT)
+
+    assert "packages/a/spec" in read
+    assert not [p for p in read if p.endswith(("node_modules", "dist", "target"))]
 
 
 def test_the_projects_own_spec_files_stay_writable(tmp_path: Path) -> None:

@@ -475,7 +475,10 @@ def _tamper_finding(changed: list[str]) -> Finding:
             f"the implementer changed {len(changed)} file(s) of the harness; the changes were "
             "undone (copies are under journal/reverted/)"
         ),
-        required_action="do not write to spec/, journal/, the config or the requirements",
+        required_action=(
+            "do not write to the harness's files in spec/, to journal/, the config or the "
+            "requirements"
+        ),
     )
 
 
