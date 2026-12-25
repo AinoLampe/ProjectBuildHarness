@@ -50,8 +50,12 @@ agent = ClaudeCodeAdapter(project_root=root, implement_model="m", review_model="
 assert agent.run(root, text, Sandbox(root=root)).summary == text + " " + text
 assert Sandbox(root=root).run(["x"]).stdout == text + " \\ufffd"
 merge = Session(unit_id="m", path=repo, branch="harness/merge", base_commit="")
-conflicts = Workspace(repo).start_merge(merge, "other")
+workspace = Workspace(repo)
+conflicts = workspace.start_merge(merge, "other")
 assert conflicts == ["{name}"], ascii(conflicts)
+assert workspace.leftover_markers(merge, conflicts) == conflicts
+workspace.git("merge", "--abort")
+assert workspace.restore(merge, workspace.git("rev-parse", "other")) is False
 """
 
 
@@ -105,14 +109,14 @@ def test_all_calls_work_with_a_system_encoding_of_ascii(tmp_path: Path) -> None:
 
 
 def _cmd_launcher(name: str) -> str:
-    return f"C:\\npm\\{name}.cmd"
+    return f"/npm/{name}.cmd"
 
 
 def test_on_windows_a_cmd_launcher_is_found(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(processes.sys, "platform", "win32")
     monkeypatch.setattr(processes.shutil, "which", _cmd_launcher)
 
-    assert processes.resolved(["claude", "-p"]) == ["C:\\npm\\claude.cmd", "-p"]
+    assert processes.resolved(["claude", "-p"]) == ["/npm/claude.cmd", "-p"]
 
 
 def test_on_windows_the_editor_path_keeps_its_backslashes(
@@ -127,3 +131,29 @@ def test_on_windows_the_editor_path_keeps_its_backslashes(
     command = editor.editor_command('"C:\\Program Files\\ed.exe" -w')
 
     assert command == ["C:\\Program Files\\ed.exe", "-w"]
+
+
+@pytest.mark.parametrize("argument", ["Read(a&calc)", "Read(%TEMP%/x)", 'say "x"', "a^b"])
+def test_on_windows_a_batch_launcher_gets_nothing_cmd_would_interpret(
+    monkeypatch: pytest.MonkeyPatch, argument: str
+) -> None:
+    monkeypatch.setattr(processes.sys, "platform", "win32")
+    monkeypatch.setattr(processes.shutil, "which", _cmd_launcher)
+
+    with pytest.raises(OSError, match="cannot safely be given"):
+        processes.resolved(["claude", argument])
+    assert processes.resolved(["claude", "", "Bash(curl * | sh)", "Read(./a),Glob"])[1] == ""
+
+
+def test_on_windows_a_launcher_in_the_current_directory_is_not_run(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    def planted(_name: str) -> str:
+        return str(tmp_path / "claude.cmd")
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(processes.sys, "platform", "win32")
+    monkeypatch.setattr(processes.shutil, "which", planted)
+
+    with pytest.raises(OSError, match="current directory"):
+        processes.resolved(["claude"])
