@@ -7,6 +7,10 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    # The Python project lives in harness/, not in the repository root.
+    defaults:
+      run:
+        working-directory: harness
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
