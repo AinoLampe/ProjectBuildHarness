@@ -232,6 +232,7 @@ class SurveyStage:
     mode: str = "auto"
     prompt_version: str = DEFAULT_TEMPLATE_VERSION
     template_dir: Path | None = None
+    regeneration_feedback: str | None = None
 
     @property
     def inputs(self) -> list[Path]:
@@ -290,6 +291,11 @@ class SurveyStage:
                 {"inventory": render_inventory_md(inventory), "requirements": requirements},
                 template_dir=self.template_dir,
             )
+            if self.regeneration_feedback is not None:
+                prompt += (
+                    "\n\n## Human feedback from a rejected prior attempt — address it:\n"
+                    f"{self.regeneration_feedback}"
+                )
             result = adapter.inspect(prompt)
             try:
                 if not result.success:

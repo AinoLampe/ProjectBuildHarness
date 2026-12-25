@@ -645,6 +645,12 @@ feedback). Gate policy is configurable per stage so a trusted, well-understood
 project can run more autonomously (e.g. `guidelines: auto_approve`). The phase
 boundary is itself a gate: `phase_boundary: stop` halts after the active phase.
 
+The feedback of a rejection is used to create the result again, once: right away
+during `harness run`, or on the next run after `harness gate --reject` or after a
+second rejection, also with `auto_approve`. A file edited since the rejection is not
+overwritten; it is shown for approval. Tickets of a rejected attempt are moved to
+`spec/.invalidated/`.
+
 | Gate            | Default     | Purpose                                            |
 |-----------------|-------------|----------------------------------------------------|
 | Requirements    | interactive | Show the normalised requirements (Stage 0a).       |
