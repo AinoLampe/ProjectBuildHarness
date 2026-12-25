@@ -9,9 +9,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from harness.adapters.text import TextStageAdapter
-from harness.contracts import Epic, Finding, Proposal, TicketSet, parse_structured
+from harness.contracts import (
+    Epic,
+    Finding,
+    Proposal,
+    TicketItem,
+    TicketSet,
+    parse_structured,
+)
 from harness.core.clock import Clock
-from harness.core.errors import StageError
+from harness.core.errors import DagReferenceError, StageError
+from harness.dag import TicketNode, topological_order
 from harness.folder import ProjectFolder
 from harness.freeze import read_frozen
 from harness.journal import EscalationRecord, current_escalations, record_escalation
@@ -41,7 +49,7 @@ def is_open(record: EscalationRecord | None) -> bool:
 
 def drift_proposals(findings: list[Finding]) -> list[Proposal]:
     ids = [f.id for f in findings]
-    return [
+    proposals = [
         Proposal(
             id=1,
             title="Create additional tickets",
@@ -63,6 +71,8 @@ def drift_proposals(findings: list[Finding]) -> list[Proposal]:
             finding_ids=ids,
         ),
     ]
+    # without a named difference there is nothing to write tickets for
+    return proposals if findings else proposals[1:]
 
 
 def _same(accepted: Finding, found: Finding) -> bool:
@@ -89,14 +99,36 @@ def decision_section(record: EscalationRecord | None) -> str:
     if record.closed:
         accepted = "\n".join(f"- {f.location}: {f.description}" for f in record.closed)
         parts.append(f"Accepted differences (do not report them again):\n{accepted}")
-    if record.kind == DRIFT and record.resolution is not None:
+    if record.answers:
+        answers = "\n".join(f"- {answer}" for answer in record.answers)
         parts.append(
-            f"The user answered the last report: {record.resolution}\n"
-            "Do not report a difference this answer accepts."
+            f"The user answered earlier reports:\n{answers}\n"
+            "Do not report a difference these answers accept."
         )
     if not parts:
         return ""
     return "\n\n## Decisions of the user (binding)\n" + "\n\n".join(parts)
+
+
+def _check_order(tickets: list[TicketItem], existing: set[str]) -> None:
+    """Known references and no cycle, checked before anything is written."""
+    new = {t.id for t in tickets}
+    for ticket in tickets:
+        for ref in (*ticket.connections.depends_on, *ticket.connections.blocks):
+            if ref not in new | existing:
+                raise DagReferenceError(
+                    f"ticket {ticket.id!r} references unknown ticket id {ref!r}"
+                )
+    topological_order(
+        [
+            TicketNode(
+                id=t.id,
+                depends_on=[d for d in t.connections.depends_on if d in new],
+                blocks=[b for b in t.connections.blocks if b in new],
+            )
+            for t in tickets
+        ]
+    )
 
 
 @dataclass
@@ -137,6 +169,7 @@ class GapTickets:
                 context=record.context,
                 resolution=f"additional tickets written as epic {epic_id}",
                 closed=record.closed,
+                answers=record.answers,
             ),
         )
         return epic_id
@@ -195,7 +228,9 @@ class GapTickets:
             ).text
 
         tickets = parse_structured(call(prompt), TicketSet, re_ask=call).tickets
-        validate_epic_tickets(epic, tickets, {f"{n:03d}" for n in numbers})
+        existing = {f"{n:03d}" for n in numbers}
+        validate_epic_tickets(epic, tickets, set(existing))
+        _check_order(tickets, existing)
         written: list[tuple[Path, str]] = []
         for ticket in tickets:
             path = folder.spec_tickets_dir / f"{ticket.id}-{ticket.slug}.md"

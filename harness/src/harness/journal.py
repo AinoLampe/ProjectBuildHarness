@@ -343,6 +343,8 @@ class EscalationRecord(BaseModel):
     # the text and build of the unit's work the findings are about; closures
     # apply to that work only
     basis: str | None = None
+    # free answers given to differences of the final check so far (PBH-44)
+    answers: list[str] = []
 
 
 # proposal actions that close the findings the proposal names
@@ -352,12 +354,14 @@ _UNCLOSABLE = ("F-OBJ-", "F-RPT-")
 
 
 def _closed_by(escalation: EscalationRecord, chosen: Proposal | None) -> list[Finding]:
-    closed = {f.id: f for f in escalation.closed}
+    # the final check numbers its findings anew each time, so the id alone
+    # does not tell two of them apart
+    closed = {(f.id, f.location, f.description): f for f in escalation.closed}
     if chosen is not None and chosen.action in CLOSING_ACTIONS:
         note = f"closed by the user: {chosen.title}"
         for finding in escalation.ledger:
             if finding.id in chosen.finding_ids and not finding.id.startswith(_UNCLOSABLE):
-                closed[finding.id] = finding.model_copy(
+                closed[(finding.id, finding.location, finding.description)] = finding.model_copy(
                     update={"status": "declined_accepted", "note": note}
                 )
     return list(closed.values())
@@ -381,11 +385,13 @@ def record_escalation(folder: ProjectFolder, record: EscalationRecord) -> None:
     record = _stamped(folder, record)
     if record.build is None:
         record = record.model_copy(update={"build": build_number(folder)})
-    if record.resolution is None and not record.closed:
+    if record.resolution is None and not record.closed and not record.answers:
         previous = latest_escalation_for(folder, record.ticket)
         if previous is not None and previous.basis == record.basis:
             # what the user closed stays closed through later escalations
-            record = record.model_copy(update={"closed": previous.closed})
+            record = record.model_copy(
+                update={"closed": previous.closed, "answers": previous.answers}
+            )
     records = read_escalations(folder)
     records.append(record)
     folder.write_json_atomic(
@@ -471,6 +477,10 @@ def resolve_escalation(
             chosen=chosen,
             closed=_closed_by(open_escalation, chosen),
             basis=open_escalation.basis,
+            answers=[
+                *open_escalation.answers,
+                *([answer] if open_escalation.kind == "drift" and chosen is None else []),
+            ],
         ),
     )
     if ticket is not None:

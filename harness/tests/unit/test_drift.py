@@ -9,8 +9,16 @@ from harness.adapters.coding import TokenUsage
 from harness.adapters.text import GenerationResult
 from harness.cli import app
 from harness.contracts import Finding, ReviewFindings
+from harness.drift import decision_section, drift_proposals, latest_drift
 from harness.folder import ProjectFolder
-from harness.journal import choose_proposal, open_escalations, read_progress, resolve_escalation
+from harness.journal import (
+    EscalationRecord,
+    choose_proposal,
+    open_escalations,
+    read_progress,
+    record_escalation,
+    resolve_escalation,
+)
 from harness.orchestrator import Orchestrator
 from tests.fakes.fake_parallel import ParallelAgent
 from tests.fakes.fake_text import FakeTextAdapter
@@ -130,3 +138,39 @@ def test_a_written_answer_reaches_the_repeated_check(tmp_path: Path) -> None:
 
     assert orchestrator.run().warnings == []
     assert "R-001 is fine as it is" in reviewer.final_prompts[0]
+
+
+def test_earlier_answers_survive_later_differences(tmp_path: Path) -> None:
+    folder = ProjectFolder(tmp_path)
+
+    def _report(location: str, description: str) -> None:
+        finding = Finding(id="F-001", severity="major", location=location, description=description)
+        record_escalation(
+            folder,
+            EscalationRecord(
+                timestamp=FIXED,
+                kind="drift",
+                ticket=None,
+                context=description,
+                ledger=[finding],
+                proposals=drift_proposals([finding]),
+            ),
+        )
+
+    _report("R-001", "no page")
+    choose_proposal(folder, None, 2, FIXED)
+    _report("R-002", "no export")
+    choose_proposal(folder, None, 2, FIXED)
+    _report("R-003", "no import")
+    resolve_escalation(folder, None, "imports can wait", FIXED)
+    _report("R-004", "no log")
+
+    record = latest_drift(folder)
+    assert record is not None
+    assert [f.location for f in record.closed] == ["R-001", "R-002"]
+    section = decision_section(record)
+    assert "R-001" in section and "R-002" in section and "imports can wait" in section
+
+
+def test_a_report_without_findings_offers_no_tickets() -> None:
+    assert [p.action for p in drift_proposals([])] == ["waive"]
