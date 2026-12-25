@@ -5,6 +5,7 @@ the caller turns the returned names into a review finding."""
 
 import os
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,84 +39,109 @@ class Protected:
     def restore(self, keep: Path) -> list[str]:
         """Undo every change since `take`; returns the changed names. What the
         call left is saved under `keep` (or `keep-2`, ...). Never raises for a
-        file it cannot restore: it says so in the returned name."""
-        number, target = 1, keep
-        while os.path.lexists(target):
-            number += 1
-            target = keep.with_name(f"{keep.name}-{number}")
-        paths, links = _walk(self.root, self.allowed)
-        names = {*paths, *links, *self.files, *self.links}
+        file it cannot restore: it says so in the returned names. No file or
+        directory with content is deleted, and nothing outside `root` or
+        behind a link is moved."""
+        # gathered outside the project, so that restoring cannot disturb it
+        staging = Path(tempfile.mkdtemp(prefix="harness-reverted-"))
         changed: list[str] = []
-        # outer paths first: what stands in the way goes before what lies below
-        for name in sorted(names - self.unreadable):
-            try:
-                if self._restore_one(name, target):
-                    changed.append(name)
-            except OSError as exc:
-                changed.append(f"{name} (could not be restored: {exc.strerror})")
+        try:
+            for top in _DIRS:
+                _open_up(self.root / top)
+            paths, links = _walk(self.root, self.allowed)
+            names = {*paths, *links, *self.files, *self.links}
+            # outer paths first: what stands in the way goes before what lies below
+            for name in sorted(names - self.unreadable):
+                try:
+                    if self._restore_one(name, staging):
+                        changed.append(name)
+                except OSError as exc:
+                    changed.append(f"{name} (could not be restored: {exc.strerror})")
+        except OSError as exc:
+            changed.append(f"{self.root} (could not be checked: {exc.strerror})")
+        if note := self._file_away(staging, keep):
+            changed.append(note)
         return changed
 
-    def _restore_one(self, name: str, keep: Path) -> bool:
+    def _restore_one(self, name: str, staging: Path) -> bool:
         path = self.root / name
         linked = path.is_symlink()
         if name in self.links:
             if linked and os.readlink(path) == self.links[name]:
                 return False
-            self._clear(path, keep)
+            self._clear(path, staging)
             path.symlink_to(self.links[name])
             return True
         before = self.files.get(name)
-        now = _read(path) if path.is_file() and not linked else None
+        now = _read(path) if not linked and path.is_file() else None
         if before is None:
             if not os.path.lexists(path) or name == _APPEND_ONLY and not linked:
                 return False
-            self._clear(path, keep)
+            self._clear(path, staging)
             return True
         if now == before or (name == _APPEND_ONLY and now is not None and now.startswith(before)):
             return False
         if name == _APPEND_ONLY and now is not None:
             old = set(before.splitlines(keepends=True))
             before += b"".join(x for x in now.splitlines(keepends=True) if x not in old)
-        self._clear(path, keep)
+        self._clear(path, staging)
         path.write_bytes(before)
         return True
 
-    def _clear(self, path: Path, keep: Path) -> None:
+    def _clear(self, path: Path, staging: Path) -> None:
         """Make room for `path`: move whatever is there, or stands where one of
-        its directories belongs, into `keep`."""
+        its directories belongs, into `staging`. A new link is only removed."""
         current = self.root
         parts = path.relative_to(self.root).parts
         for index, part in enumerate(parts):
             current = current / part
             last = index == len(parts) - 1
-            in_the_way = current.is_symlink() or (current.exists() and (last or current.is_file()))
-            if in_the_way:
-                _move(current, keep.joinpath(*parts[: index + 1]))
+            if current.is_symlink():
+                name = current.relative_to(self.root).as_posix()
+                if not last and self.links.get(name) == os.readlink(current):
+                    raise OSError(0, "it lies behind a link")
+                current.unlink()
+            elif current.exists() and (last or current.is_file()):
+                target = staging.joinpath(*parts[: index + 1])
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.move(current, target)
         path.parent.mkdir(parents=True, exist_ok=True)
 
+    def _file_away(self, staging: Path, keep: Path) -> str | None:
+        """Move the gathered copies to `keep`; if that is not safe, say where
+        they stay."""
+        if not any(staging.iterdir()):
+            staging.rmdir()
+            return None
+        try:
+            number, target = 1, keep
+            while os.path.lexists(target):
+                number += 1
+                target = keep.with_name(f"{keep.name}-{number}")
+            # no link between the journal and the copies: it could lead anywhere
+            journal = keep.parents[2]
+            expected = journal.resolve() / target.relative_to(journal)
+            if target.parent.resolve() != expected.parent:
+                raise OSError(0, "its directory is a link")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(staging, target)
+        except (OSError, ValueError, IndexError):
+            return f"(copies of what the call wrote are in {staging})"
+        return None
 
-def _move(source: Path, target: Path) -> None:
-    """Keep what is at `source` as `target`; a link is only removed."""
-    if source.is_symlink():
-        source.unlink()
+
+def _open_up(top: Path) -> None:
+    """Give the owner access again to directories the call closed."""
+    if top.is_symlink() or not top.is_dir():
         return
-    try:
-        _no_links(target)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(source, target)
-    except OSError:
-        # e.g. `journal` itself was replaced, so there is nowhere to keep it
-        if source.is_dir():
-            shutil.rmtree(source)
-        else:
-            source.unlink()
-
-
-def _no_links(target: Path) -> None:
-    """A kept copy must not be written through a link the call made."""
-    for parent in reversed(target.parents):
-        if parent.is_symlink() and "journal" in parent.parts:
-            parent.unlink()
+    pending = [top]
+    while pending:
+        directory = pending.pop()
+        try:
+            directory.chmod(directory.stat().st_mode | 0o700)
+            pending += [p for p in directory.iterdir() if p.is_dir() and not p.is_symlink()]
+        except OSError:
+            continue  # reported when a file below it cannot be restored
 
 
 def _walk(root: Path, allowed: Path | None) -> tuple[list[str], list[str]]:

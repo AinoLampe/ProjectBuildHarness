@@ -101,23 +101,27 @@ def test_directories_and_files_swapped_by_the_agent_are_restored(tmp_path: Path)
     (root / "requirements.md").unlink()
     (root / "requirements.md" / "sub").mkdir(parents=True)
 
-    changed = guard.restore(tmp_path / "kept")
+    changed = guard.restore(tmp_path / "journal" / "reverted" / "unit" / "round-1")
 
     assert changed == ["requirements.md", "spec", "spec/concept.md"]
     for name in ("spec/concept.md", "requirements.md"):
         assert (root / name).read_text(encoding="utf-8") == "original\n"
-    assert (tmp_path / "kept" / "spec").read_text(encoding="utf-8") == "a file"
+    assert (tmp_path / "journal/reverted/unit/round-1" / "spec").read_text(
+        encoding="utf-8"
+    ) == "a file"
 
 
 def test_the_run_log_may_grow_but_not_shrink(tmp_path: Path) -> None:
     root = _project(tmp_path)
     guard = Protected.take(root)
     (root / "journal/run.log").write_text("original\nnext\n", encoding="utf-8")
-    assert guard.restore(tmp_path / "kept") == []
+    assert guard.restore(tmp_path / "journal" / "reverted" / "unit" / "round-1") == []
 
     (root / "journal/run.log").write_text("next\n", encoding="utf-8")
 
-    assert guard.restore(tmp_path / "kept") == ["journal/run.log"]
+    assert guard.restore(tmp_path / "journal" / "reverted" / "unit" / "round-1") == [
+        "journal/run.log"
+    ]
     assert (root / "journal/run.log").read_text(encoding="utf-8") == "original\nnext\n"
 
 
@@ -144,7 +148,63 @@ def test_earlier_copies_are_not_overwritten(tmp_path: Path) -> None:
     for attempt in ("first", "second"):
         guard = Protected.take(root)
         (root / "spec/concept.md").write_text(attempt, encoding="utf-8")
-        guard.restore(tmp_path / "kept")
+        guard.restore(tmp_path / "journal" / "reverted" / "unit" / "round-1")
 
-    assert (tmp_path / "kept/spec/concept.md").read_text(encoding="utf-8") == "first"
-    assert (tmp_path / "kept-2/spec/concept.md").read_text(encoding="utf-8") == "second"
+    assert (tmp_path / "journal/reverted/unit/round-1/spec/concept.md").read_text(
+        encoding="utf-8"
+    ) == "first"
+    assert (tmp_path / "journal/reverted/unit/round-1-2/spec/concept.md").read_text(
+        encoding="utf-8"
+    ) == "second"
+
+
+def test_links_the_user_already_had_survive(tmp_path: Path) -> None:
+    base = tmp_path / "base"
+    (tmp_path / "disk" / "proj" / "spec").mkdir(parents=True)
+    base.mkdir()
+    (base / "journal").symlink_to(tmp_path / "disk", target_is_directory=True)
+    root = base / "journal" / "proj"  # reached through a link
+    (tmp_path / "store").mkdir()
+    (tmp_path / "store" / "PROGRESS.md").write_text("history", encoding="utf-8")
+    (root / "journal").symlink_to(tmp_path / "store", target_is_directory=True)
+    for name in ("spec/a.md", "harness.config.yaml"):
+        (root / name).write_text("original", encoding="utf-8")
+    guard = Protected.take(root)
+    (root / "spec/a.md").write_text("changed", encoding="utf-8")
+    (root / "harness.config.yaml").write_text("changed", encoding="utf-8")
+
+    changed = guard.restore(root / "journal" / "reverted" / "unit" / "round-1")
+
+    assert changed == ["harness.config.yaml", "spec/a.md"]
+    assert (base / "journal").is_symlink() and (root / "journal").is_symlink()
+    assert (tmp_path / "store" / "PROGRESS.md").is_file()
+    assert (root / "spec/a.md").read_text(encoding="utf-8") == "original"
+    kept = tmp_path / "store" / "reverted" / "unit" / "round-1"
+    assert (kept / "harness.config.yaml").read_text(encoding="utf-8") == "changed"
+
+
+def test_a_closed_directory_does_not_stop_the_restore(tmp_path: Path) -> None:
+    root = _project(tmp_path)
+    guard = Protected.take(root)
+    (root / "spec/concept.md").write_text("changed", encoding="utf-8")
+    (root / "spec").chmod(0o600)
+
+    changed = guard.restore(tmp_path / "journal" / "reverted" / "unit" / "round-1")
+
+    assert changed == ["spec/concept.md"]
+    assert (root / "spec/concept.md").read_text(encoding="utf-8") == "original\n"
+
+
+def test_copies_are_not_filed_through_a_link_the_call_made(tmp_path: Path) -> None:
+    root = _project(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    guard = Protected.take(root)
+    (root / "spec/concept.md").write_text("changed", encoding="utf-8")
+    (root / "journal/reverted").mkdir()
+    (root / "journal/reverted/unit").symlink_to(outside, target_is_directory=True)
+
+    changed = guard.restore(root / "journal" / "reverted" / "unit" / "round-1")
+
+    assert not list(outside.iterdir())
+    assert "copies of what the call wrote are in" in changed[-1]
