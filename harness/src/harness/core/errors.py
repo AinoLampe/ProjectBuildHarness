@@ -63,6 +63,19 @@ class AgentCallFailed(AdapterError):
         self.api_status: int | None = None
 
 
+class AnswerTruncated(AdapterError):
+    """A text answer cut off at the output limit. It was paid for, so it
+    carries what it cost (PBH-51)."""
+
+    def __init__(
+        self, message: str, *, input_tokens: int, output_tokens: int, cost_usd: float | None = None
+    ) -> None:
+        super().__init__(message)
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
+        self.cost_usd = cost_usd
+
+
 class DagCycleError(HarnessError):
     """Raised when the ticket dependency graph contains a cycle."""
 

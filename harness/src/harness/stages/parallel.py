@@ -525,6 +525,12 @@ class _TicketScheduler:
                         except WorkspaceError as exc:
                             self._escalate_git_failure(ticket, exc)
                             outcome = None
+                        except BudgetExceeded:
+                            # this unit needed another call to be integrated; the
+                            # other finished ones are still merged (PBH-51)
+                            budget_halted = True
+                            self._mark(ticket, session, "failed")
+                            continue
                         if outcome is None:
                             self._mark(ticket, session, "failed")
                             fail(ticket)

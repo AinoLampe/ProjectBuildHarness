@@ -16,7 +16,7 @@ import yaml
 
 from harness.adapters.claude_cli import UsageLimitReached
 from harness.adapters.coding import AgentResult, CodingAgentAdapter, InspectorAdapter
-from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, TextStageAdapter
+from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, TextStageAdapter, TokenUsage
 from harness.budget import BudgetGuard, estimate_tokens_from_text
 from harness.completion import (
     finish_set_aside,
@@ -40,6 +40,7 @@ from harness.core.clock import Clock
 from harness.core.errors import (
     AdapterError,
     AgentCallFailed,
+    AnswerTruncated,
     BudgetExceeded,
     EscalationRequired,
     GateRejected,
@@ -150,10 +151,38 @@ class _RecordingTextAdapter:
         )
 
         start = time.perf_counter()
-        result = self.inner.generate(
-            prompt, files, template_name=template_name, template_version=template_version
+        try:
+            result = self.inner.generate(
+                prompt, files, template_name=template_name, template_version=template_version
+            )
+        except AnswerTruncated as cut:
+            self._account(
+                TokenUsage(cut.input_tokens, cut.output_tokens),
+                cut.cost_usd,
+                time.perf_counter() - start,
+                template_name,
+                template_version,
+            )
+            raise
+        self._account(
+            result.usage,
+            result.cost_usd,
+            time.perf_counter() - start,
+            template_name,
+            template_version,
         )
-        elapsed = time.perf_counter() - start
+        return result
+
+    def _account(
+        self,
+        usage: TokenUsage,
+        reported_cost_usd: float | None,
+        elapsed: float,
+        template_name: str,
+        template_version: str,
+    ) -> None:
+        """Run-log one paid call and count its cost, also if it now exceeds
+        the budget."""
 
         def log(cost_usd: float) -> None:
             append_run_log(
@@ -165,22 +194,22 @@ class _RecordingTextAdapter:
                     model=self.model,
                     prompt_template=template_name,
                     prompt_version=template_version,
-                    input_tokens=result.usage.input_tokens,
-                    output_tokens=result.usage.output_tokens,
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
                     estimated_cost_usd=cost_usd,
                     wall_time_s=elapsed,
                 ),
             )
 
         try:
-            if not self.guard.enforcing and result.cost_usd is not None:
+            if not self.guard.enforcing and reported_cost_usd is not None:
                 # subscription mode: the CLI's own reported cost, as information
-                usage_result = self.guard.record_direct_cost(self.stage, result.cost_usd)
+                usage_result = self.guard.record_direct_cost(self.stage, reported_cost_usd)
             else:
                 usage_result = self.guard.record_usage(
                     self.model,
-                    input_tokens=result.usage.input_tokens,
-                    output_tokens=result.usage.output_tokens,
+                    input_tokens=usage.input_tokens,
+                    output_tokens=usage.output_tokens,
                 )
         except BudgetExceeded as over:
             log(over.cost_usd)  # it was paid for
@@ -208,7 +237,6 @@ class _RecordingTextAdapter:
                     event="budget_warning",
                 ),
             )
-        return result
 
 
 def _record_failed_call(

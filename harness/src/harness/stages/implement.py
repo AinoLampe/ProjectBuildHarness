@@ -33,7 +33,7 @@ from harness.contracts import (
     parse_structured,
 )
 from harness.core.clock import Clock
-from harness.core.errors import AgentCallFailed, EscalationRequired, StageError
+from harness.core.errors import AgentCallFailed, BudgetExceeded, EscalationRequired, StageError
 from harness.dag import (
     TicketNode,
     normalise_ticket_id,
@@ -803,7 +803,7 @@ class ImplementStage:
             try:
                 result = self.proposals_inspector.inspect(prompt)
                 return parse_structured(result.summary, EscalationProposals).proposals
-            except (AgentCallFailed, StageError):
+            except (AgentCallFailed, BudgetExceeded, StageError):
                 pass  # the escalation is recorded with the standard proposals
         open_ids = [f.id for f in ledger.unresolved()]
         return [

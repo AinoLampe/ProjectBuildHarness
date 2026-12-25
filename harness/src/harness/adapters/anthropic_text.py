@@ -17,7 +17,7 @@ import anthropic
 import httpx
 
 from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, TokenUsage
-from harness.core.errors import AdapterError
+from harness.core.errors import AdapterError, AnswerTruncated
 
 __all__ = ["DEFAULT_MAX_TOKENS", "AnthropicTextAdapter"]  # the constant is re-exported (T-710)
 
@@ -138,10 +138,12 @@ class AnthropicTextAdapter:
         message = self._create_with_retry(content)
 
         if message.stop_reason == "max_tokens":
-            raise AdapterError(
+            raise AnswerTruncated(
                 f"response truncated at max_tokens={self._max_tokens} output tokens "
                 "(stop_reason='max_tokens'); the harness never treats truncated text as "
-                "complete — raise models.<stage>.max_tokens or shorten the expected output"
+                "complete — raise models.<stage>.max_tokens or shorten the expected output",
+                input_tokens=message.usage.input_tokens,
+                output_tokens=message.usage.output_tokens,
             )
 
         text = "".join(
