@@ -93,7 +93,13 @@ def test_a_cut_off_answer_is_still_refused() -> None:
 
 
 @pytest.mark.parametrize(
-    "failure", [OVERLOADED, _events()[:3] + OVERLOADED, httpx.ReadError("connection lost")]
+    "failure",
+    [
+        OVERLOADED,
+        _events()[:3] + OVERLOADED,
+        _events()[:3],  # ends cleanly, but in the middle
+        httpx.ReadError("connection lost"),
+    ],
 )
 def test_a_transient_failure_also_within_the_stream_is_retried(
     failure: list[dict[str, Any]] | Exception,

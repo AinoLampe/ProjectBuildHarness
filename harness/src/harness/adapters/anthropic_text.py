@@ -40,9 +40,13 @@ _MAX_ATTEMPTS = 3
 _BACKOFF_BASE_SECONDS = 1.0
 
 
+class _StreamCut(Exception):
+    pass
+
+
 def _is_transient(exc: Exception) -> bool:
     # a connection lost while the answer is streamed is not wrapped by the SDK
-    if isinstance(exc, (*_RETRYABLE_EXCEPTIONS, httpx.TransportError)):
+    if isinstance(exc, (*_RETRYABLE_EXCEPTIONS, httpx.TransportError, _StreamCut)):
         return True
     if not isinstance(exc, anthropic.APIStatusError):
         return False
@@ -157,7 +161,11 @@ class AnthropicTextAdapter:
                     max_tokens=self._max_tokens,
                     messages=[{"role": "user", "content": content}],
                 ) as stream:
-                    return stream.get_final_message()
+                    message = stream.get_final_message()
+                # the SDK returns what it has when the stream just ends early
+                if message.stop_reason is None:
+                    raise _StreamCut("the answer's stream ended before the answer was complete")
+                return message
             except Exception as exc:  # noqa: BLE001 -- adapter boundary: translate any
                 # SDK failure into the harness's typed AdapterError (guidelines §3).
                 if not _is_transient(exc):
