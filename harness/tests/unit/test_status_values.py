@@ -1,5 +1,6 @@
 """PBH-66: status compares one run with the limit and shows real progress."""
 
+from datetime import timedelta
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -7,14 +8,16 @@ from typer.testing import CliRunner
 from harness.cli import app
 from harness.folder import ProjectFolder
 from harness.journal import (
+    EscalationRecord,
     ProgressEntry,
     RunLogEntry,
     append_run_log,
     begin_run,
     read_run_log,
+    record_escalation,
     record_progress,
 )
-from harness.stages.implement import FINAL_ACCEPTANCE_MARKER
+from harness.stages.implement import FINAL_ACCEPTANCE_MARKER, current_unit_bases
 from tests.unit.test_cli import FIXED, seed_project
 
 runner = CliRunner()
@@ -88,10 +91,49 @@ def test_the_implementation_shows_finished_and_all_tickets(tmp_path: Path) -> No
         folder.write_text(folder.spec_tickets_dir / f"{number:03d}-t.md", "# t\n\n### Epic\nE01\n")
 
     assert "implement: not started (0 of 2 tickets)" in _status(tmp_path)
-    _done(folder, "E01::acceptance")
+    _done(folder, "E01::acceptance-test")
     _done(folder, "T-010")
     assert "implement: in progress (1 of 2 tickets)" in _status(tmp_path)
     _done(folder, "T-020")
     assert "implement: in progress (2 of 2 tickets)" in _status(tmp_path)
     _done(folder, FINAL_ACCEPTANCE_MARKER)
     assert "implement: finished (2 of 2 tickets)" in _status(tmp_path)
+
+
+def test_a_stale_or_contested_final_check_is_not_finished(tmp_path: Path) -> None:
+    folder = seed_project(tmp_path)
+    ticket = folder.spec_tickets_dir / "010-t.md"
+    folder.write_text(ticket, "# t\n\n### Epic\nE01\n")
+    bases, _plain = current_unit_bases(folder)
+    for unit in ("T-010", FINAL_ACCEPTANCE_MARKER):
+        record_progress(
+            folder,
+            ProgressEntry(
+                timestamp=FIXED,
+                ticket=unit,
+                summary="done",
+                frozen_version="v1",
+                rounds=1,
+                basis=bases[unit],
+            ),
+        )
+    assert "implement: finished (1 of 1 tickets)" in _status(tmp_path)
+
+    record_escalation(
+        folder,
+        EscalationRecord(
+            timestamp=FIXED + timedelta(hours=1),
+            kind="drift",
+            ticket=None,
+            context="differs",
+            resolution="add tickets",
+        ),
+    )
+    assert "implement: in progress (1 of 1 tickets)" in _status(tmp_path)
+
+    folder.write_text(ticket, "# t changed\n\n### Epic\nE01\n")
+    assert "implement: in progress (0 of 1 tickets)" in _status(tmp_path)
+
+    folder.write_text(ticket, "# no epic section")
+    out = _status(tmp_path)
+    assert "implement: unknown" in out and "Decisions:" in out

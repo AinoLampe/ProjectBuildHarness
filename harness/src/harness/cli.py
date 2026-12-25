@@ -19,7 +19,7 @@ from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.adapters.claude_code_text import ClaudeCodeTextAdapter
 from harness.adapters.text import DEFAULT_MAX_TOKENS, TextStageAdapter
 from harness.budget import RATE_TABLE, BudgetGuard, ModelRate
-from harness.completion import basis_of, unfinished_stages
+from harness.completion import unfinished_stages
 from harness.config import HarnessConfig, ModelRoute, load_config
 from harness.contracts import CheckCommands, InterviewAnswers, InterviewRound, ItemDecision
 from harness.core.clock import Clock, SystemClock
@@ -70,6 +70,7 @@ from harness.stages.implement import (
     FINAL_ACCEPTANCE_MARKER,
     acceptance_unit_id,
     close_unit_id,
+    current_unit_bases,
     parse_epic_file,
     parse_ticket_file,
     plan_parallel_batches,
@@ -528,26 +529,31 @@ def _implementation_state(folder: ProjectFolder, progress: list[ProgressEntry]) 
     """Not started, in progress or finished, counting tickets only: epic gates
     and the final check are no tickets (PBH-66)."""
     latest = {entry.ticket: entry for entry in progress}
-    tickets = [
-        parse_ticket_file(path, folder.read_text(path) or "")
-        for path in sorted(folder.spec_tickets_dir.glob("[0-9]*.md"))
-        if path.name != "000-overview.md"
-    ]
-    done = sum(
-        1
-        for spec in tickets
-        if spec.id in latest and latest[spec.id].basis in (None, basis_of(spec.text))
-    )
+    try:
+        bases, plain = current_unit_bases(folder)
+    except StageError as exc:
+        return f"unknown ({exc})"
+
+    def counts(unit: str) -> bool:
+        entry = latest.get(unit)
+        return entry is not None and entry.basis in (None, bases.get(unit), plain.get(unit))
+
+    tickets = [unit for unit in bases if unit.startswith("T-")]
+    done = sum(1 for unit in tickets if counts(unit))
     final = latest.get(FINAL_ACCEPTANCE_MARKER)
     drift = latest_drift(folder)
-    # older journals recorded a final check that found differences, with no round
-    finished = (
-        done == len(tickets)
+    # a later difference, or an older journal's record without a round
+    contested = (
+        drift is not None
         and final is not None
-        and not is_open(drift)
-        and not (drift is not None and final.rounds == 0)
+        and (drift.timestamp > final.timestamp or final.rounds == 0)
     )
-    if finished:
+    if (
+        done == len(tickets)
+        and counts(FINAL_ACCEPTANCE_MARKER)
+        and not is_open(drift)
+        and not contested
+    ):
         state = "finished"
     elif progress or _units_in_review(folder):
         state = "in progress"
