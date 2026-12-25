@@ -31,7 +31,7 @@ from harness.adapters.claude_cli import (
     scrubbed_env,
 )
 from harness.adapters.claude_code import as_float, envelope_is_error, usage_from_envelope
-from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult
+from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, compose_message
 from harness.core.errors import AdapterError, AnswerTruncated
 from harness.processes import run_process
 
@@ -92,7 +92,7 @@ class ClaudeCodeTextAdapter:
         template_name: str = "",
         template_version: str = "",
     ) -> GenerationResult:
-        message = self._compose_message(prompt, files)
+        message = compose_message(prompt, files)
         envelope = self._call_with_retry(message)
 
         if self._is_truncated(envelope) or self._hit_output_ceiling(envelope):
@@ -208,10 +208,3 @@ class ClaudeCodeTextAdapter:
         if envelope.get("stop_reason"):
             return False
         return usage_from_envelope(envelope).output_tokens >= self._max_tokens
-
-    @staticmethod
-    def _compose_message(prompt: str, files: dict[str, str]) -> str:
-        if not files:
-            return prompt
-        file_blocks = "\n\n".join(f"--- {name} ---\n{text}" for name, text in files.items())
-        return f"{file_blocks}\n\n{prompt}"

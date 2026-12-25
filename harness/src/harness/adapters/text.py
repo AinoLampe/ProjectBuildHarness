@@ -13,6 +13,24 @@ from typing import Protocol
 DEFAULT_MAX_TOKENS = 16_000
 
 
+def compose_message(prompt: str, files: dict[str, str]) -> str:
+    """The message of a text call: the declared documents, then the prompt. A
+    document the prompt already contains as whole lines is not attached again,
+    so that each is sent once (PBH-64); one it does not contain — an own
+    template without the placeholder, a re-ask — still is."""
+    attached: dict[str, list[str]] = {}
+    for name, text in files.items():
+        # templates insert the raw text: only surrounding blank lines may differ
+        body = text.strip("\n")
+        if not text.strip() or f"\n{body}\n" in f"\n{prompt}\n":
+            continue
+        attached.setdefault(text, []).append(name)
+    if not attached:
+        return prompt
+    blocks = "\n\n".join(f"--- {', '.join(names)} ---\n{text}" for text, names in attached.items())
+    return f"{blocks}\n\n{prompt}"
+
+
 @dataclass(frozen=True)
 class TokenUsage:
     input_tokens: int

@@ -16,7 +16,13 @@ import yaml
 
 from harness.adapters.claude_cli import UsageLimitReached
 from harness.adapters.coding import AgentResult, CodingAgentAdapter, InspectorAdapter
-from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, TextStageAdapter, TokenUsage
+from harness.adapters.text import (
+    DEFAULT_MAX_TOKENS,
+    GenerationResult,
+    TextStageAdapter,
+    TokenUsage,
+    compose_message,
+)
 from harness.budget import BudgetGuard, estimate_tokens_from_text
 from harness.completion import (
     finish_set_aside,
@@ -142,9 +148,7 @@ class _RecordingTextAdapter:
         template_name: str = "",
         template_version: str = "",
     ) -> GenerationResult:
-        est_input_tokens = estimate_tokens_from_text(prompt) + sum(
-            estimate_tokens_from_text(text) for text in files.values()
-        )
+        est_input_tokens = estimate_tokens_from_text(compose_message(prompt, files))
         self.guard.check_headroom(
             self.model,
             est_input_tokens=est_input_tokens,
