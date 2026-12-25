@@ -506,6 +506,9 @@ artifacts under `journal/tickets/<id>/round-NN-*` are the memory (principle 1).
    `resolved`, `declined_accepted`, `declined_rejected`). Only findings in
    `implementation.blocking_severities` block a `pass`; every finding must still be
    fixed or explicitly declined. A `pass` with an open blocking finding is downgraded.
+   An open finding the reviewer leaves out of its answer is carried over as `open`, so
+   silence cannot resolve it; the harness's own `F-OBJ`/`F-RPT` findings are created
+   anew each round instead.
 3. **Fix or argue.** For every open or declined-rejected finding the IA's
    `ResolutionReport` carries a response (`fixed`, `partially_fixed`, `declined` +
    explanation). The reviewer settles each dispute in the next round

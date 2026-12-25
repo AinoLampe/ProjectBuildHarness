@@ -18,7 +18,8 @@ Objective check output (already run by the harness):
 {{objective_results}}
 
 Findings ledger so far (carry every finding forward with its updated status; `F-OBJ-*` are
-produced by the harness from the objective checks):
+produced by the harness from the objective checks; any other open finding you leave out stays
+`open`, and a note says where that happened):
 {{prior_findings}}
 
 Implementer's resolution report for this round:

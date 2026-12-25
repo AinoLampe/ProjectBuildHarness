@@ -171,7 +171,12 @@ def test_fix_and_argue_dialogue_passes_in_two_rounds_and_persists_every_round(
 def test_no_ia_prompt_tells_the_agent_to_write_decisions_md_or_embeds_an_earlier_prompt(
     tmp_path: Path,
 ) -> None:
-    reviewer = ScriptedReviewer([result_of(finding("F-001", "major", "bug"))])
+    reviewer = ScriptedReviewer(
+        [
+            result_of(finding("F-001", "major", "bug")),
+            result_of(finding("F-001", "major", "bug", status="resolved"), round_number=2),
+        ]
+    )
     stage, folder = make_stage(tmp_path, reviewer)
     agent = coding(ScriptedRun(agent_ok("a")), ScriptedRun(agent_ok("b")))
 
@@ -312,7 +317,13 @@ def test_a_crash_after_round_one_resumes_at_round_two_with_the_ledger_from_disk(
     assert len(read_rounds(folder, "T-010")) == 1
 
     # a brand-new stage run (fresh process) resumes from the files
-    resumed_reviewer = ScriptedReviewer([])
+    resumed_reviewer = ScriptedReviewer(
+        [
+            result_of(
+                finding("F-001", "major", "disk-ledger-marker", status="resolved"), round_number=2
+            )
+        ]
+    )
     stage2, _ = make_stage_from(folder, resumed_reviewer, stage)
     agent = coding(ScriptedRun(agent_ok("r2")))
     stage2.run(folder, agent, "")

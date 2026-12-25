@@ -265,7 +265,26 @@ async def run_review_gate(
         prompt=prompt,
         round_number=round_number,
         blocking=blocking,
+        prior=prior_findings,
     )
+
+
+# findings the harness creates itself, anew each round, from what it checks
+_HARNESS_FINDINGS = ("F-OBJ-", "F-RPT-")
+
+
+def _unanswered(prior: ReviewFindings | None, answer: ReviewFindings) -> list[Finding]:
+    """The open findings of the previous round the reviewer gave no status for.
+    They stay open: silence does not resolve anything (PBH-48)."""
+    if prior is None:
+        return []
+    answered = {f.id for f in answer.findings}
+    note = f"the reviewer gave no status for this finding in round {answer.round}"
+    return [
+        f.model_copy(update={"status": "open", "note": note})
+        for f in prior.unresolved()
+        if f.id not in answered and not f.id.startswith(_HARNESS_FINDINGS)
+    ]
 
 
 async def _call_reviewer(
@@ -279,11 +298,13 @@ async def _call_reviewer(
     round_number: int,
     blocking: set[Severity],
     extra_findings: list[Finding] | None = None,
+    prior: ReviewFindings | None = None,
 ) -> GateResult:
     verdict = await asyncio.to_thread(
         adapter.review, unit_id, changed_paths, criteria, objective.output, prompt
     )
     ledger = verdict.findings.model_copy(update={"round": round_number})
+    ledger = ledger.model_copy(update={"findings": [*ledger.findings, *_unanswered(prior, ledger)]})
     if extra_findings:
         known = {f.id for f in ledger.findings}
         ledger = ledger.model_copy(
@@ -391,6 +412,7 @@ async def run_epic_review(
         round_number=round_number,
         blocking=blocking,
         extra_findings=extras,
+        prior=prior_findings,
     )
 
 
