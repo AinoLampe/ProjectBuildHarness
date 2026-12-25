@@ -28,6 +28,7 @@ from harness.core.errors import (
     DagCycleError,
     DagReferenceError,
     GateRejected,
+    SandboxSetupError,
     StageError,
 )
 from harness.editor import edit_text
@@ -207,6 +208,29 @@ def preflight_backend(config: HarnessConfig, environ: Mapping[str, str] | None =
         raise typer.Exit(code=1) from exc
 
 
+def preflight_sandbox(folder: ProjectFolder, config: HarnessConfig) -> None:
+    """Fail before the first paid call when Docker or the container image is
+    not usable (PBH-40). Skipped when the configuration runs nothing in a
+    container."""
+    implementation = config.implementation
+    if not (
+        implementation.review.require_tests_green
+        or implementation.epics.acceptance_tests
+        or config.sandbox.agent_in_container
+    ):
+        return
+    sandbox = Sandbox(
+        root=folder.root,
+        container_image=config.sandbox.container_image,
+        default_timeout_s=config.sandbox.command_timeout_s,
+    )
+    try:
+        sandbox.preflight()
+    except SandboxSetupError as exc:
+        typer.echo(f"Preflight failed: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
 def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orchestrator:
     """Build a real, single-provider (v0) orchestrator from config. Tests
     monkeypatch this function to inject fakes instead."""
@@ -296,6 +320,7 @@ def run(
     folder = ProjectFolder(project)
     config = load_config(folder.harness_config_yaml, on_warning=lambda m: typer.echo(m, err=True))
     preflight_backend(config)
+    preflight_sandbox(folder, config)
     orchestrator = build_orchestrator(folder, config, SystemClock())
     if answers_file is not None:
         orchestrator.ask_user = answers_file_ask_user(answers_file)
@@ -314,6 +339,16 @@ def run(
             f"--project {project}` again once the limit has reset to resume."
         )
         raise typer.Exit(code=6)
+
+    if result.halted and result.halt_reason == "setup_error":
+        typer.echo("Stopped — the container setup does not work:")
+        for warning in result.warnings:
+            typer.echo(f"  - {warning}")
+        typer.echo(
+            "No review round was used. Fix the setup, then run `harness run "
+            f"--project {project}` again to resume."
+        )
+        raise typer.Exit(code=7)
 
     if result.halted and result.halt_reason == "escalation":
         typer.echo("Escalated — this run needs human input before it can continue:")
@@ -613,6 +648,8 @@ def survey_command(
     folder = ProjectFolder(project)
     config = load_config(folder.harness_config_yaml)
     preflight_backend(config)
+    if config.sandbox.agent_in_container:
+        preflight_sandbox(folder, config)
     orchestrator = build_orchestrator(folder, config, SystemClock())
     try:
         orchestrator.rerun_survey()

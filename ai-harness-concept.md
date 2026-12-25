@@ -653,6 +653,19 @@ so confinement is enforced by the container rather than by tool deny-lists (T-74
 `sandbox` in the config selects the level. `network: []` means fully offline;
 package installation that needs the registry uses a minimal allowlist.
 
+**Setup problems are not test failures.** Before the first paid call, `harness run`
+checks that Docker runs and the configured image is available (it pulls a missing
+image), and stops otherwise. During a run, a container that cannot run a check
+(Docker unreachable, or `docker run` exit codes 125, 126 and 127: Docker error,
+command not executable, command missing) stops the run without using a review round;
+the command exits with code 7 and the next `harness run` resumes.
+
+**A red acceptance baseline means that tests ran and failed.** For a test command
+that runs pytest, only exit code 1 counts; collection errors and "no tests
+collected" are returned to the test writer as a finding. Other test tools only tell
+success from failure, so for them every non-zero exit code (except the setup codes
+above) counts as red.
+
 ---
 
 ## 13. Model and agent pluggability

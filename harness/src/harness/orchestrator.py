@@ -21,7 +21,12 @@ from harness.budget import BudgetGuard, estimate_tokens_from_text
 from harness.config import HarnessConfig, ModelRoute
 from harness.contracts import InterviewAnswers, InterviewRound
 from harness.core.clock import Clock
-from harness.core.errors import EscalationRequired, GateRejected, StageError
+from harness.core.errors import (
+    EscalationRequired,
+    GateRejected,
+    SandboxSetupError,
+    StageError,
+)
 from harness.folder import ProjectFolder
 from harness.freeze import freeze_spec, latest_version, read_frozen
 from harness.gates import GateIO, GatePolicy, apply_gate
@@ -346,6 +351,15 @@ class Orchestrator:
             return self._run_stages(completed)
         except UsageLimitReached as limit:
             return self._pause_for_usage_limit(limit, completed)
+        except SandboxSetupError as problem:
+            # PBH-40: nothing was judged and no review round is recorded, so
+            # the next `harness run` simply retries
+            return OrchestratorResult(
+                completed_stages=completed,
+                halted=True,
+                halt_reason="setup_error",
+                warnings=[str(problem)],
+            )
 
     def _record_backend(self) -> None:
         """Journal the chosen backend whenever it differs from the last
