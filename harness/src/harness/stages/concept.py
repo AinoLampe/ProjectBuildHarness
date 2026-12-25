@@ -469,7 +469,9 @@ class ConceptStage:
                 "concept_write",
                 {
                     "requirements": requirements,
-                    "original_requirements": original_requirements,
+                    "original_requirements": original_requirements
+                    if requirements != original_requirements
+                    else "(there is no separate normalised form: the text above is the original)",
                     "resolved_questions": "\n\n".join(resolved) or "none",
                     "project_state": project_state,
                     "phasing_instruction": self._phasing_instruction(),

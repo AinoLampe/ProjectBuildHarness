@@ -2,6 +2,8 @@
 
 from pathlib import Path
 
+import pytest
+
 from harness.adapters.text import compose_message
 from tests.unit.test_orchestrator import CONFIG_YAML, setup_orchestrator
 
@@ -50,3 +52,12 @@ def test_two_documents_with_the_same_text_are_attached_once() -> None:
 def test_the_order_of_prompt_and_documents_is_unchanged() -> None:
     assert compose_message("p", {}) == "p"
     assert compose_message("p", {"a": "A", "b": "B"}) == "--- a ---\nA\n\n--- b ---\nB\n\np"
+
+
+@pytest.mark.parametrize(
+    "document", ["Build an app.  \n", "    - one\n    - two\n", "\n\nx: 1\n\n"]
+)
+def test_surrounding_white_space_does_not_send_a_document_twice(document: str) -> None:
+    prompt = f"Read this:\n{document}\nThen answer."
+
+    assert compose_message(prompt, {"requirements.md": document}) == prompt

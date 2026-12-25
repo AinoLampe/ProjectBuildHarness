@@ -20,8 +20,9 @@ def compose_message(prompt: str, files: dict[str, str]) -> str:
     template without the placeholder, a re-ask — still is."""
     attached: dict[str, list[str]] = {}
     for name, text in files.items():
-        stripped = text.strip()
-        if not stripped or f"\n{stripped}\n" in f"\n{prompt}\n":
+        # templates insert the raw text: only surrounding blank lines may differ
+        body = text.strip("\n")
+        if not text.strip() or f"\n{body}\n" in f"\n{prompt}\n":
             continue
         attached.setdefault(text, []).append(name)
     if not attached:
