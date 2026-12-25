@@ -365,13 +365,13 @@ def test_resolve_choose_records_the_proposal_and_restarts_the_unit_at_round_one(
     stage, folder = _escalated(tmp_path)
 
     outcome = CliRunner().invoke(
-        app, ["resolve", "--project", str(tmp_path), "--ticket", "T-010", "--choose", "2"]
+        app, ["resolve", "--project", str(tmp_path), "--ticket", "T-010", "--choose", "4"]
     )
 
     assert outcome.exit_code == 0, outcome.output
     escalation = latest_escalation_for(folder, "T-010")
     assert escalation is not None and escalation.resolution is not None
-    assert "Chosen proposal 2: Waive the remaining non-blocking findings" in escalation.resolution
+    assert "Chosen proposal 4: Retry with a different approach" in escalation.resolution
     # round files were archived, not deleted
     assert read_rounds(folder, "T-010") == []
     assert list((folder.journal_dir / "tickets" / "T-010").glob("archive-*/round-01-review.json"))
@@ -380,7 +380,7 @@ def test_resolve_choose_records_the_proposal_and_restarts_the_unit_at_round_one(
     stage.reviewer = ScriptedReviewer([])
     stage.run(folder, agent, "")
     first_prompt = agent.calls[0][1]
-    assert "Chosen proposal 2" in first_prompt
+    assert "Chosen proposal 4" in first_prompt
     assert "Read, in this order" in first_prompt  # round 1 again, fresh cap
 
 

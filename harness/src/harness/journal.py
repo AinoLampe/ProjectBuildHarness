@@ -337,6 +337,27 @@ class EscalationRecord(BaseModel):
     # the open findings ledger and numbered proposals (T-660)
     ledger: list[Finding] = []
     proposals: list[Proposal] = []
+    # the proposal the user picked, and every finding the user closed so far (PBH-45)
+    chosen: Proposal | None = None
+    closed: list[Finding] = []
+
+
+# proposal actions that close the findings the proposal names
+CLOSING_ACTIONS = ("accept_argument", "waive")
+# findings about failed checks and missing reports cannot be closed by anyone
+_UNCLOSABLE = ("F-OBJ-", "F-RPT-")
+
+
+def _closed_by(escalation: EscalationRecord, chosen: Proposal | None) -> list[Finding]:
+    closed = {f.id: f for f in escalation.closed}
+    if chosen is not None and chosen.action in CLOSING_ACTIONS:
+        note = f"closed by the user: {chosen.title}"
+        for finding in escalation.ledger:
+            if finding.id in chosen.finding_ids and not finding.id.startswith(_UNCLOSABLE):
+                closed[finding.id] = finding.model_copy(
+                    update={"status": "declined_accepted", "note": note}
+                )
+    return list(closed.values())
 
 
 def build_number(folder: ProjectFolder) -> int:
@@ -360,6 +381,9 @@ def record_escalation(folder: ProjectFolder, record: EscalationRecord) -> None:
     extras = ""
     if record.ledger:
         extras += "Open findings:\n" + "".join(f"- {f.render()}\n" for f in record.ledger) + "\n"
+    if record.closed:
+        extras += "Closed by the user:\n" + "".join(f"- {f.render()}\n" for f in record.closed)
+        extras += "\n"
     if record.proposals:
         extras += "Proposals (pick one with `harness resolve --choose N`):\n" + "".join(
             f"{p.id}. {p.title} — {p.description}\n" for p in record.proposals
@@ -405,7 +429,12 @@ def current_escalations(folder: ProjectFolder) -> list[EscalationRecord]:
 
 @_serialised
 def resolve_escalation(
-    folder: ProjectFolder, ticket: str | None, answer: str, now: datetime
+    folder: ProjectFolder,
+    ticket: str | None,
+    answer: str,
+    now: datetime,
+    *,
+    chosen: Proposal | None = None,
 ) -> None:
     """Answer the open escalation for `ticket` (`harness resolve`, T-530):
     appends a new record carrying the same `kind`/`context` with
@@ -425,6 +454,8 @@ def resolve_escalation(
             resolution=answer,
             ledger=open_escalation.ledger,
             proposals=open_escalation.proposals,
+            chosen=chosen,
+            closed=_closed_by(open_escalation, chosen),
         ),
     )
     if ticket is not None:
@@ -443,7 +474,7 @@ def choose_proposal(folder: ProjectFolder, ticket: str | None, number: int, now:
         available = ", ".join(str(p.id) for p in open_escalation.proposals) or "none"
         raise ValueError(f"no proposal {number} on this escalation (available: {available})")
     answer = f"Chosen proposal {chosen.id}: {chosen.title} — {chosen.description}"
-    resolve_escalation(folder, ticket, answer, now)
+    resolve_escalation(folder, ticket, answer, now, chosen=chosen)
     return answer
 
 

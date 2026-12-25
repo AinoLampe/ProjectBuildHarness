@@ -200,6 +200,7 @@ async def run_review_gate(
     resolution_report: str = "",
     blocking_severities: set[Severity] | None = None,
     checks: CheckCommands | None = None,
+    decision: str | None = None,
 ) -> GateResult:
     """`require_tests_green`/`require_llm_review` (T-400) let a project
     configure the gate down to just one signal — the harness still
@@ -255,6 +256,7 @@ async def run_review_gate(
         },
         template_dir=template_dir,
     )
+    prompt += _decision_section(decision)
 
     return await _call_reviewer(
         adapter,
@@ -266,6 +268,18 @@ async def run_review_gate(
         round_number=round_number,
         blocking=blocking,
         prior=prior_findings,
+    )
+
+
+def _decision_section(decision: str | None) -> str:
+    """The user's answer to an escalation, as the reviewer reads it (PBH-45)."""
+    if decision is None:
+        return ""
+    return (
+        "\n\n## Decision of the user (binding)\n"
+        f"{decision}\n\n"
+        "Judge the work by this decision. Do not raise again what it settles. It does not "
+        "excuse failed tests, lint or type checks."
     )
 
 
@@ -341,6 +355,7 @@ async def run_epic_review(
     resolution_report: str = "",
     blocking_severities: set[Severity] | None = None,
     extra_findings: list[Finding] | None = None,
+    decision: str | None = None,
 ) -> GateResult:
     """One review of an epic unit (T-670), `mode` being `acceptance-test`
     (the pending e2e tests) or `close` (the finished epic). Red objective
@@ -402,6 +417,7 @@ async def run_epic_review(
         },
         template_dir=template_dir,
     )
+    prompt += _decision_section(decision)
     return await _call_reviewer(
         adapter,
         unit_id=unit_id,

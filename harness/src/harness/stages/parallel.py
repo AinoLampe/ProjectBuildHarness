@@ -318,7 +318,10 @@ class Integrator:
                     Proposal(
                         id=2,
                         title="Split the ticket",
-                        description="Split the ticket so the overlapping part is its own unit.",
+                        description=(
+                            "Retry with the instruction to keep the overlapping part separate. "
+                            "The harness does not split the ticket itself."
+                        ),
                         action="split_ticket",
                     ),
                     Proposal(

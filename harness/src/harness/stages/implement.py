@@ -43,6 +43,7 @@ from harness.dag import (
 from harness.folder import ProjectFolder
 from harness.freeze import is_stale, read_frozen
 from harness.journal import (
+    CLOSING_ACTIONS,
     AcceptanceBaseline,
     DecisionRecord,
     EscalationRecord,
@@ -356,17 +357,18 @@ def diff_changed_paths(
 _FALLBACK_PROPOSALS = (
     (
         "Accept the implementer's arguments",
-        "Treat the declined findings as settled in the implementer's favour and pass the unit.",
+        "Close the listed findings in the implementer's favour; failed checks still have to pass.",
         "accept_argument",
     ),
     (
-        "Waive the remaining non-blocking findings",
-        "Waive what is left and move on; the findings stay in the journal.",
+        "Waive the remaining findings",
+        "Close the listed findings as waived; failed checks still have to pass.",
         "waive",
     ),
     (
         "Split the ticket",
-        "Split the ticket so the contested part becomes a separate, smaller unit.",
+        "Retry with the instruction to separate the contested part. The harness does not "
+        "split the ticket itself.",
         "split_ticket",
     ),
     (
@@ -376,7 +378,8 @@ _FALLBACK_PROPOSALS = (
     ),
     (
         "Amend the acceptance criteria",
-        "Correct or clarify the acceptance criteria the dialogue could not agree on.",
+        "Retry with your clarification as a binding instruction. The harness does not change "
+        "the ticket itself; edit the ticket file to change it.",
         "amend_criteria",
     ),
 )
@@ -393,7 +396,7 @@ class RoundContext:
     human_resolution: str | None
 
 
-ReviewCallable = Callable[[int, ReviewFindings | None, str, list[Path]], GateResult]
+ReviewCallable = Callable[[int, ReviewFindings | None, str, list[Path], str | None], GateResult]
 
 
 @dataclass(frozen=True)
@@ -411,6 +414,8 @@ class DialogueUnit:
     watch_dir: Path | None = None
     # findings the unit starts with (the epic gate's pre-check ledger)
     initial_ledger: ReviewFindings | None = None
+    # the automated checks alone: whether they pass now (PBH-45)
+    checks_pass: Callable[[], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -604,6 +609,7 @@ class ImplementStage:
             prior: ReviewFindings | None,
             report_md: str,
             changed: list[Path],
+            decision: str | None,
         ) -> GateResult:
             return asyncio.run(
                 run_review_gate(
@@ -624,6 +630,7 @@ class ImplementStage:
                     resolution_report=report_md,
                     blocking_severities=set(self.blocking_severities),
                     checks=self._checks,
+                    decision=decision,
                 )
             )
 
@@ -642,6 +649,10 @@ class ImplementStage:
             first_prompt=first_prompt,
             round_prompt=lambda ctx: self._render_round(spec.id, spec.text, ctx, spec.epic),
             review=review,
+            checks_pass=lambda: (
+                not self.require_tests_green
+                or run_objective_checks(self.sandbox, spec.test_paths, self._checks).all_passed
+            ),
         )
 
     def _escalate_ambiguity(self, unit: DialogueUnit, questions: list[str]) -> None:
@@ -696,8 +707,15 @@ class ImplementStage:
                 f"before running again: {escalation.context}"
             )
         human_resolution = escalation.resolution if escalation is not None else None
+        closed = {f.id: f for f in escalation.closed} if escalation is not None else {}
 
         prior: ReviewFindings | None = unit.initial_ledger
+        if prior is None and closed and escalation is not None:
+            prior = ReviewFindings(
+                round=0,
+                verdict="changes_requested",
+                findings=self._decided_ledger(escalation),
+            )
         previous_report: ResolutionReport | None = None
         round_number = 1
         done = read_rounds(self.folder, unit.unit_id)
@@ -708,6 +726,10 @@ class ImplementStage:
             if last.findings.verdict == "pass":
                 summary = last.report.summary if last.report else last.findings.summary
                 return DialogueOutcome(last.report, summary, last.round)
+        elif escalation is not None and self._settles(escalation):
+            finished = self._finish_on_decision(unit, escalation)
+            if finished is not None:
+                return finished
 
         agent_summary = ""
         while round_number <= self.max_review_rounds:
@@ -784,7 +806,11 @@ class ImplementStage:
                     }
                 )
             gate = unit.review(
-                round_number, for_review, report.render() if report else "(no report)", changed
+                round_number,
+                for_review,
+                report.render() if report else "(no report)",
+                changed,
+                human_resolution,
             )
             ledger = gate.findings or ReviewFindings(
                 round=round_number, verdict="pass" if gate.passed else "changes_requested"
@@ -798,15 +824,24 @@ class ImplementStage:
                 )
             elif rpt_findings and not any(f.id == rpt_findings[0].id for f in ledger.findings):
                 ledger = ledger.model_copy(update={"findings": [*ledger.findings, *rpt_findings]})
-            ledger = ledger.model_copy(update={"round": round_number}).validate_verdict(
-                self.blocking_severities
-            )
+            ledger = ledger.model_copy(update={"round": round_number})
+            passed = gate.passed
+            if closed:
+                # what the user closed stays closed, whatever the reviewer says (PBH-45)
+                reopened = [f for f in ledger.unresolved() if f.id in closed]
+                ledger = ledger.model_copy(
+                    update={"findings": [closed.get(f.id, f) for f in ledger.findings]}
+                )
+                if reopened and gate.objective.all_passed and not self._blocking(ledger.findings):
+                    ledger = ledger.model_copy(update={"verdict": "pass"})
+                    passed = True
+            ledger = ledger.validate_verdict(self.blocking_severities)
             if unit.unit_id in self._bases:
                 write_rounds_basis(self.folder, unit.unit_id, self._bases[unit.unit_id])
             record_round(self.folder, unit.unit_id, round_number, report, ledger)
             clear_round_baseline(self.folder, unit.unit_id)
 
-            if gate.passed and ledger.verdict == "pass":
+            if passed and ledger.verdict == "pass":
                 summary = (report.summary if report else "") or agent_summary
                 return DialogueOutcome(report, summary, round_number)
             prior, previous_report = ledger, report
@@ -828,6 +863,7 @@ class ImplementStage:
                 ),
                 ledger=prior.unresolved(),
                 proposals=proposals,
+                closed=list(closed.values()),
             ),
         )
         raise EscalationRequired(
@@ -835,6 +871,45 @@ class ImplementStage:
             f"to the user. Unresolved: {[f.render() for f in prior.unresolved()]}. "
             "Pick a proposal with `harness resolve --choose N`."
         )
+
+    def _blocking(self, findings: list[Finding]) -> list[Finding]:
+        return [f for f in findings if f.is_unresolved and f.severity in self.blocking_severities]
+
+    @staticmethod
+    def _decided_ledger(escalation: EscalationRecord) -> list[Finding]:
+        """The escalated findings with the user's closures applied, without the
+        harness's own, which are found out anew."""
+        findings = {f.id: f for f in escalation.ledger}
+        findings.update({f.id: f for f in escalation.closed})
+        return [f for f in findings.values() if not f.id.startswith(("F-OBJ-", "F-RPT-"))]
+
+    def _settles(self, escalation: EscalationRecord) -> bool:
+        """Whether the user's decision leaves nothing for another round: it
+        closed findings and no blocking one is left. Not in a parallel session,
+        whose worktree starts again without the escalated code."""
+        chosen = escalation.chosen
+        return (
+            self.work_root is None
+            and chosen is not None
+            and chosen.action in CLOSING_ACTIONS
+            and any(f.id in chosen.finding_ids for f in escalation.closed)
+            and not self._blocking(self._decided_ledger(escalation))
+        )
+
+    def _finish_on_decision(
+        self, unit: DialogueUnit, escalation: EscalationRecord
+    ) -> DialogueOutcome | None:
+        """Finish the unit without another round, if the checks pass."""
+        if unit.checks_pass is None or not unit.checks_pass():
+            return None
+        summary = f"finished on the user's decision: {escalation.resolution}"
+        ledger = ReviewFindings(
+            round=1, verdict="pass", findings=self._decided_ledger(escalation), summary=summary
+        )
+        if unit.unit_id in self._bases:
+            write_rounds_basis(self.folder, unit.unit_id, self._bases[unit.unit_id])
+        record_round(self.folder, unit.unit_id, 1, None, ledger)
+        return DialogueOutcome(None, summary, 1)
 
     def _round_baseline(self, unit_id: str, watched: Path) -> dict[Path, tuple[int, int]]:
         """The snapshot to diff this round against: the one of the interrupted
@@ -868,6 +943,7 @@ class ImplementStage:
         prior: ReviewFindings | None,
         report_md: str,
         extra_findings: list[Finding] | None = None,
+        decision: str | None = None,
     ) -> GateResult:
         return asyncio.run(
             run_epic_review(
@@ -888,6 +964,7 @@ class ImplementStage:
                 resolution_report=report_md,
                 blocking_severities=set(self.blocking_severities),
                 extra_findings=extra_findings,
+                decision=decision,
             )
         )
 
@@ -993,7 +1070,11 @@ class ImplementStage:
         unit_id = acceptance_unit_id(epic.id)
 
         def review(
-            round_number: int, prior: ReviewFindings | None, report_md: str, changed: list[Path]
+            round_number: int,
+            prior: ReviewFindings | None,
+            report_md: str,
+            changed: list[Path],
+            decision: str | None,
         ) -> GateResult:
             objective, extra = self._acceptance_objective(epic)
             context = (
@@ -1014,7 +1095,12 @@ class ImplementStage:
                 prior=prior,
                 report_md=report_md,
                 extra_findings=extra,
+                decision=decision,
             )
+
+        def checks_pass() -> bool:
+            objective, extra = self._acceptance_objective(epic)
+            return objective.all_passed and not extra
 
         first_prompt = render_prompt(
             "epic_acceptance_test_write",
@@ -1038,6 +1124,7 @@ class ImplementStage:
             first_prompt=self._with_human_resolution(first_prompt, human_resolution),
             round_prompt=lambda ctx: self._render_round(unit_id, epic.text, ctx, epic.id),
             review=review,
+            checks_pass=checks_pass,
             watch_dir=pending,
         )
 
@@ -1075,28 +1162,31 @@ class ImplementStage:
                     changed[path] = None
         return "\n".join(lines) or "(no tickets)", [Path(p) for p in changed]
 
-    def _close_check(
-        self,
-        epic: EpicSpec,
-        round_number: int,
-        prior: ReviewFindings | None,
-        report_md: str,
-    ) -> GateResult:
+    def _close_objective(self, epic: EpicSpec) -> ObjectiveResult:
         e2e = self.folder.tests_e2e_dir(epic.id)
-        if self.require_tests_green:
-            objective = run_epic_gate_checks(
-                self.sandbox,
-                self._rel(e2e) if self.epics_acceptance_tests and e2e.is_dir() else None,
-                self._checks,
-            )
-        else:
-            objective = ObjectiveResult(
+        if not self.require_tests_green:
+            return ObjectiveResult(
                 tests_passed=True,
                 lint_passed=True,
                 format_passed=True,
                 types_passed=True,
                 output="(automated checks skipped: review.require_tests_green=false)",
             )
+        return run_epic_gate_checks(
+            self.sandbox,
+            self._rel(e2e) if self.epics_acceptance_tests and e2e.is_dir() else None,
+            self._checks,
+        )
+
+    def _close_check(
+        self,
+        epic: EpicSpec,
+        round_number: int,
+        prior: ReviewFindings | None,
+        report_md: str,
+        decision: str | None = None,
+    ) -> GateResult:
+        objective = self._close_objective(epic)
         digest, changed = self._epic_ticket_digest(epic)
         return self._review_epic(
             mode="close",
@@ -1108,6 +1198,7 @@ class ImplementStage:
             round_number=round_number,
             prior=prior,
             report_md=report_md,
+            decision=decision,
         )
 
     def _close_unit(
@@ -1136,9 +1227,10 @@ class ImplementStage:
             ticket_text=epic.text,
             first_prompt=self._with_human_resolution(first_prompt, human_resolution),
             round_prompt=lambda ctx: self._render_round(unit_id, epic.text, ctx, epic.id),
-            review=lambda n, prior, report_md, _changed: self._close_check(
-                epic, n, prior, report_md
+            review=lambda n, prior, report_md, _changed, decision: self._close_check(
+                epic, n, prior, report_md, decision
             ),
+            checks_pass=lambda: self._close_objective(epic).all_passed,
             escalation_kind="epic_gate",
             initial_ledger=initial_ledger,
         )
@@ -1153,9 +1245,10 @@ class ImplementStage:
         resolution = escalation.resolution if escalation is not None else None
         initial: GateResult | None = None
         if not read_rounds(self.folder, unit_id) and (
-            escalation is None or escalation.resolution is not None
+            escalation is None
+            or (escalation.resolution is not None and not self._settles(escalation))
         ):
-            initial = self._close_check(epic, 1, None, "")
+            initial = self._close_check(epic, 1, None, "", resolution)
             if initial.passed:
                 return DialogueOutcome(
                     None, "epic gate passed: end-to-end tests, full suite and review green", 0
