@@ -42,7 +42,7 @@ implementation:
 sandbox:
   file_confinement: project_root
   code_execution: container
-  network: []
+  network: offline
   container_image: harness/devcontainer:latest
 
 budget:
@@ -82,7 +82,7 @@ def test_sample_config_round_trips(tmp_path: Path) -> None:
     assert config.models.concept.provider == "anthropic"
     assert config.models.concept.model == "claude-opus-4-8"
     assert config.models.implement.agent == "claude-code"
-    assert config.sandbox.network == []
+    assert config.sandbox.network == "offline"
     assert config.budget.max_usd_per_run == 25
     assert config.prompts.version == "v1"
 

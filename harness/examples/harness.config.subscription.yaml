@@ -31,6 +31,9 @@ gates:
 # CLAUDE_CODE_OAUTH_TOKEN (by name) instead of ANTHROPIC_API_KEY.
 sandbox:
   agent_in_container: false
+  # offline or full; limiting access to certain addresses is not possible yet
+  network: offline
+  agent_network: full
   # The default image is built once, see docs/container-image.md.
 
 # Not enforced in subscription mode: spend is reported for information only.

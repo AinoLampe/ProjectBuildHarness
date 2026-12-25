@@ -531,9 +531,10 @@ def _parallel_summary(config: HarnessConfig) -> str:
 def _sandbox_summary(config: HarnessConfig) -> str:
     """One status line: how tests and the coding agent are isolated (T-740)."""
     sandbox = config.sandbox
-    tests = f"network {','.join(sandbox.network)}" if sandbox.network else "offline"
+    access = {"offline": "offline", "full": "full network access"}
+    tests = access[sandbox.network]
     if sandbox.agent_in_container:
-        agent = f"in container ({','.join(sandbox.agent_network) or 'offline'})"
+        agent = f"in container ({access[sandbox.agent_network]})"
     else:
         agent = "on the host (deny-list only)"
     return f"Sandbox: tests {tests}; agent {agent}"
