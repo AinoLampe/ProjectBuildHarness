@@ -22,6 +22,11 @@ class StageError(HarnessError):
 class BudgetExceeded(HarnessError):
     """Raised pre-emptively when the next call would breach the run budget."""
 
+    def __init__(self, message: str, *, cost_usd: float = 0.0) -> None:
+        super().__init__(message)
+        # what the call that exceeded the budget cost; it is already counted
+        self.cost_usd = cost_usd
+
 
 class GateRejected(HarnessError):
     """Raised when a human gate rejects an artifact; carries feedback."""

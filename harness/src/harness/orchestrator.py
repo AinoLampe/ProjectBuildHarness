@@ -40,6 +40,7 @@ from harness.core.clock import Clock
 from harness.core.errors import (
     AdapterError,
     AgentCallFailed,
+    BudgetExceeded,
     EscalationRequired,
     GateRejected,
     SandboxSetupError,
@@ -153,30 +154,38 @@ class _RecordingTextAdapter:
             prompt, files, template_name=template_name, template_version=template_version
         )
         elapsed = time.perf_counter() - start
-        if not self.guard.enforcing and result.cost_usd is not None:
-            # subscription mode: the CLI's own reported cost, as information
-            usage_result = self.guard.record_direct_cost(self.stage, result.cost_usd)
-        else:
-            usage_result = self.guard.record_usage(
-                self.model,
-                input_tokens=result.usage.input_tokens,
-                output_tokens=result.usage.output_tokens,
+
+        def log(cost_usd: float) -> None:
+            append_run_log(
+                self.folder,
+                RunLogEntry(
+                    timestamp=self.clock.now(),
+                    stage=self.stage,
+                    provider_or_agent=self.provider,
+                    model=self.model,
+                    prompt_template=template_name,
+                    prompt_version=template_version,
+                    input_tokens=result.usage.input_tokens,
+                    output_tokens=result.usage.output_tokens,
+                    estimated_cost_usd=cost_usd,
+                    wall_time_s=elapsed,
+                ),
             )
-        append_run_log(
-            self.folder,
-            RunLogEntry(
-                timestamp=self.clock.now(),
-                stage=self.stage,
-                provider_or_agent=self.provider,
-                model=self.model,
-                prompt_template=template_name,
-                prompt_version=template_version,
-                input_tokens=result.usage.input_tokens,
-                output_tokens=result.usage.output_tokens,
-                estimated_cost_usd=usage_result.cost_usd,
-                wall_time_s=elapsed,
-            ),
-        )
+
+        try:
+            if not self.guard.enforcing and result.cost_usd is not None:
+                # subscription mode: the CLI's own reported cost, as information
+                usage_result = self.guard.record_direct_cost(self.stage, result.cost_usd)
+            else:
+                usage_result = self.guard.record_usage(
+                    self.model,
+                    input_tokens=result.usage.input_tokens,
+                    output_tokens=result.usage.output_tokens,
+                )
+        except BudgetExceeded as over:
+            log(over.cost_usd)  # it was paid for
+            raise
+        log(usage_result.cost_usd)
         if usage_result.warned:
             message = (
                 f"budget warning: cumulative spend ${usage_result.total_spent_usd:.4f} "
@@ -244,6 +253,7 @@ class _RecordingCodingAdapter:
     guard: BudgetGuard
 
     def run(self, workdir: Path, prompt: str, sandbox: Sandbox) -> AgentResult:
+        self.guard.ensure_not_exceeded()
         start = time.perf_counter()
         try:
             result = self.inner.run(workdir, prompt, sandbox)
@@ -300,6 +310,7 @@ class _RecordingReviewerAdapter:
         objective_results: str,
         prompt: str,
     ) -> ReviewerVerdictLike:
+        self.guard.ensure_not_exceeded()
         start = time.perf_counter()
         try:
             result = self.inner.review(ticket, diff_paths, criteria, objective_results, prompt)
@@ -347,6 +358,7 @@ class _RecordingInspector:
     template: str = "survey_summarise"
 
     def inspect(self, prompt: str) -> AgentResult:
+        self.guard.ensure_not_exceeded()
         start = time.perf_counter()
         try:
             result = self.inner.inspect(prompt)
