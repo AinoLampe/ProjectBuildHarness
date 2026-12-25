@@ -165,6 +165,7 @@ def test_removing_a_secret_from_git_is_kept(root: Path) -> None:
     ws = Workspace(root)
     ws.ensure_repo()
     _git(root, "rm", "-q", "--cached", ".env")
+    (root / ".gitignore").write_text(".env\n", encoding="utf-8")
 
     ws.commit_root("barrier")
 
@@ -178,6 +179,7 @@ def test_a_concept_draft_does_not_count_but_own_e2e_tests_do(root: Path) -> None
     (root / "tests" / "e2e" / "E01" / "test_a.py").write_text("x", encoding="utf-8")
     Workspace(root, input_files=[root / "draft.md"]).ensure_repo()
     _git(root, "checkout", "-q", "main")
+    (root / "tests" / "e2e").mkdir(parents=True, exist_ok=True)
     (root / "tests" / "e2e" / "test_own.py").write_text("x", encoding="utf-8")
 
     with pytest.raises(ProjectNotReady, match="test_own"):
