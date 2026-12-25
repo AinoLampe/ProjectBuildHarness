@@ -10,9 +10,11 @@ the autonomous-usage billing model changed mid-2026 (concept §1).
 
 import time
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from typing import Protocol, cast
 
 import anthropic
+import httpx
 
 from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, TokenUsage
 from harness.core.errors import AdapterError
@@ -32,8 +34,29 @@ _RETRYABLE_EXCEPTIONS = (
     anthropic.APIConnectionError,
     anthropic.APITimeoutError,
 )
+# an error inside a stream arrives with HTTP status 200: only its type tells
+_RETRYABLE_ERROR_TYPES = ("overloaded_error", "api_error", "rate_limit_error")
 _MAX_ATTEMPTS = 3
 _BACKOFF_BASE_SECONDS = 1.0
+
+
+class _StreamCut(Exception):
+    pass
+
+
+def _is_transient(exc: Exception) -> bool:
+    # a connection lost while the answer is streamed is not wrapped by the SDK
+    if isinstance(exc, (*_RETRYABLE_EXCEPTIONS, httpx.TransportError, _StreamCut)):
+        return True
+    if not isinstance(exc, anthropic.APIStatusError):
+        return False
+    body = cast(object, exc.body)
+    if not isinstance(body, dict):
+        return False
+    error = cast("dict[str, object]", body).get("error")
+    if not isinstance(error, dict):
+        return False
+    return cast("dict[str, object]", error).get("type") in _RETRYABLE_ERROR_TYPES
 
 
 class _ContentBlockLike(Protocol):
@@ -60,10 +83,14 @@ class _MessageLike(Protocol):
     def stop_reason(self) -> str | None: ...
 
 
+class _StreamLike(Protocol):
+    def get_final_message(self) -> _MessageLike: ...
+
+
 class _MessagesApiLike(Protocol):
-    def create(
+    def stream(
         self, *, model: str, max_tokens: int, messages: list[dict[str, str]]
-    ) -> _MessageLike: ...
+    ) -> AbstractContextManager[_StreamLike]: ...
 
 
 class _AnthropicClientLike(Protocol):
@@ -128,21 +155,27 @@ class AnthropicTextAdapter:
     def _create_with_retry(self, content: str) -> _MessageLike:
         for attempt in range(_MAX_ATTEMPTS):
             try:
-                return self._client.messages.create(
+                # streamed: the SDK refuses a high max_tokens otherwise (PBH-50)
+                with self._client.messages.stream(
                     model=self._model,
                     max_tokens=self._max_tokens,
                     messages=[{"role": "user", "content": content}],
-                )
-            except _RETRYABLE_EXCEPTIONS as exc:
+                ) as stream:
+                    message = stream.get_final_message()
+                # the SDK returns what it has when the stream just ends early
+                if message.stop_reason is None:
+                    raise _StreamCut("the answer's stream ended before the answer was complete")
+                return message
+            except Exception as exc:  # noqa: BLE001 -- adapter boundary: translate any
+                # SDK failure into the harness's typed AdapterError (guidelines §3).
+                if not _is_transient(exc):
+                    raise AdapterError(f"Anthropic API call failed: {exc}") from exc
                 if attempt == _MAX_ATTEMPTS - 1:
                     raise AdapterError(
                         f"Anthropic API call failed after {_MAX_ATTEMPTS} attempts "
                         f"(transient): {exc}"
                     ) from exc
                 self._sleep(_BACKOFF_BASE_SECONDS * (2**attempt))
-            except Exception as exc:  # noqa: BLE001 -- adapter boundary: translate any other
-                # SDK failure into the harness's typed AdapterError (guidelines §3).
-                raise AdapterError(f"Anthropic API call failed: {exc}") from exc
         raise AdapterError(f"Anthropic API call failed after {_MAX_ATTEMPTS} attempts")
 
     @staticmethod

@@ -151,6 +151,9 @@ project:
   concept_draft: null        # optional user-supplied draft concept (T-630)
 
 # Model/agent choice is per stage — choice everywhere.
+# A text stage may set `max_tokens`, the output limit of one call (default 16000; any value
+# up to the model's limit, API calls are streamed). The budget check before each call assumes
+# the whole limit is used.
 models:
   concept:    { provider: anthropic, model: claude-opus-4-8 }
   guidelines: { provider: anthropic, model: claude-sonnet-4-6 }

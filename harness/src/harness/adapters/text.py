@@ -9,7 +9,8 @@ from typing import Protocol
 
 # The generation ceiling a text stage uses when `models.<stage>.max_tokens`
 # is unset; also the worst-case output the pre-call headroom check assumes.
-DEFAULT_MAX_TOKENS = 4096
+# A concept or all tickets of an epic do not fit into a few thousand (PBH-50).
+DEFAULT_MAX_TOKENS = 16_000
 
 
 @dataclass(frozen=True)
