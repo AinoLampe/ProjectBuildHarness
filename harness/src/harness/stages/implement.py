@@ -1521,6 +1521,7 @@ class ImplementStage:
         waiting = {r for e in epic_specs if e.id not in active for r in e.requirement_ids}
         waiting -= {r for e in epic_specs if e.id in active for r in e.requirement_ids}
         later_requirements = waiting if deferred else set[str]()
+        unmarked = {epic.id: epic.text for epic in epic_specs}
         epic_specs = [
             replace(epic, text=epic.text + epic_note(deferred, epic.id))
             for epic in epic_specs
@@ -1555,7 +1556,14 @@ class ImplementStage:
             self._bases[acceptance_unit_id(epic.id)] = basis_of(epic.text)
             self._bases[close_unit_id(epic.id)] = basis_of(epic.text, *texts)
         self._bases[FINAL_ACCEPTANCE_MARKER] = basis_of(*sorted(self._bases.values()))
-        outdated = outdated_units(folder, self._bases)
+        # results from before PBH-60 know nothing of the note about later phases
+        plain = {spec_id: self._bases[spec_id] for spec_id in specs}
+        for epic in epic_specs:
+            texts = [specs[t].text for t in sorted(specs) if specs[t].epic == epic.id]
+            plain[acceptance_unit_id(epic.id)] = basis_of(unmarked[epic.id])
+            plain[close_unit_id(epic.id)] = basis_of(unmarked[epic.id], *texts)
+        plain[FINAL_ACCEPTANCE_MARKER] = basis_of(*sorted(plain.values()))
+        outdated = outdated_units(folder, self._bases, plain)
         self._rebuilt = built_units(folder) | outdated
         for epic in epic_specs:
             if acceptance_unit_id(epic.id) in outdated:

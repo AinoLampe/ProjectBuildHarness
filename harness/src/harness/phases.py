@@ -28,18 +28,41 @@ def deferred_tickets(folder: ProjectFolder) -> list[DeferredTicket]:
     return tickets
 
 
-def later_phase_exists(folder: ProjectFolder) -> bool:
-    """Whether `harness phase --next` has a phase left to activate."""
+def _phases(folder: ProjectFolder) -> list[dict[str, object]]:
     text = folder.read_text(folder.spec_phasing_yaml, required=False)
     loaded: object = yaml.safe_load(text or "") or {}
     if not isinstance(loaded, dict):
-        return False
+        return []
     raw = cast("dict[str, object]", loaded).get("phases")
     phases = cast("list[object]", raw) if isinstance(raw, list) else []
-    for index, phase in enumerate(phases):
-        if isinstance(phase, dict) and cast("dict[str, object]", phase).get("active") is True:
-            return index + 1 < len(phases)
-    return False
+    return [cast("dict[str, object]", p) for p in phases if isinstance(p, dict)]
+
+
+def later_phase_waits(folder: ProjectFolder) -> bool:
+    """Whether a phase after the active one still has tickets to build."""
+    phases = _phases(folder)
+    active = next((i for i, p in enumerate(phases) if p.get("active") is True), None)
+    if active is None:
+        return False
+    later = {str(p.get("id")) for p in phases[active + 1 :]}
+    return any(t.phase in later for t in deferred_tickets(folder))
+
+
+def left_over_warning(folder: ProjectFolder) -> str | None:
+    """For a build that finishes although tickets are still deferred."""
+    tickets = deferred_tickets(folder)
+    if not tickets:
+        return None
+    declared = {str(p.get("id")) for p in _phases(folder)}
+    listing = ", ".join(f"{t.name} (phase {t.phase})" for t in tickets)
+    if all(t.phase in declared for t in tickets):
+        advice = "Activate the phase with `harness phase --activate <id>`."
+    else:
+        advice = (
+            "A phase that phasing.yaml does not declare cannot be activated: add it there, "
+            "or move the ticket into spec/tickets/."
+        )
+    return f"some tickets are not implemented: {listing}. {advice}"
 
 
 def epic_note(tickets: list[DeferredTicket], epic_id: str) -> str:

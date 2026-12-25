@@ -25,7 +25,7 @@ from tests.fakes.fake_inspector import FakeInspector, inspect_result
 from tests.fakes.fake_interview import ALL_READY_JSON, NO_BLOCKING_JSON, auto_answers
 from tests.fakes.fake_reviewer import review_result
 from tests.fakes.fake_text import FakeTextAdapter
-from tests.fakes.fake_tickets import single_epic_script
+from tests.fakes.fake_tickets import single_epic_script, ticket_json, tickets_result
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -330,6 +330,12 @@ def test_phase_boundary_stop_halts_after_implementing_the_active_phase(tmp_path:
         config_text=CONFIG_YAML + "  phasing: concept_decides\n",
     )
 
+    later = tickets_result(
+        ticket_json("010", "thing", phase="phase-1"),
+        ticket_json("020", "later", phase="phase-2"),
+    )
+    _text.keep_pending(7)  # replace the one-ticket answer
+    _text.queue(later)
     result = orchestrator.run()
 
     assert result.halted is True
