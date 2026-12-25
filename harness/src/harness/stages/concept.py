@@ -23,6 +23,7 @@ from harness.contracts import (
     OpenQuestions,
     QuestionItem,
     ReadinessSelfCheck,
+    is_folder_name,
     parse_structured,
     render_open_questions_md,
 )
@@ -74,6 +75,10 @@ def _validate_phasing_structure(value: object) -> None:
     phases = cast("list[object]", raw_phases)
     if not phases:
         return
+    for phase in phases:
+        name = cast("dict[str, object]", phase).get("id") if isinstance(phase, dict) else None
+        if name is not None and not is_folder_name(str(name)):
+            raise StageError(f"phasing.yaml: the phase id {name!r} cannot name a directory")
     active_count = sum(
         1
         for p in phases

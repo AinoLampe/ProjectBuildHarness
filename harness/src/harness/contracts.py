@@ -296,7 +296,7 @@ class Epic(BaseModel):
     @field_validator("id")
     @classmethod
     def _valid_id(cls, value: str) -> str:
-        if _EPIC_ID_RE.match(value) is None:
+        if _EPIC_ID_RE.fullmatch(value) is None:
             raise ValueError(f"epic id must look like E01, got {value!r}")
         return value
 
@@ -312,6 +312,16 @@ def _check_slugs(slugs: list[str]) -> None:
         raise ValueError(
             f"invalid slug(s) {bad}: use 1 to 80 lowercase letters, digits and hyphens"
         )
+
+
+def is_folder_name(name: str) -> bool:
+    """Whether a phase id can safely name a directory (PBH-65)."""
+    return (
+        0 < len(name) <= 80
+        and name not in (".", "..")
+        and name.isprintable()
+        and not {"/", "\\"} & set(name)
+    )
 
 
 class EpicPlan(BaseModel):
@@ -341,7 +351,7 @@ class TicketItem(BaseModel):
     @field_validator("id")
     @classmethod
     def _valid_id(cls, value: str) -> str:
-        if _TICKET_ID_RE.match(value) is None:
+        if _TICKET_ID_RE.fullmatch(value) is None:
             raise ValueError(f"ticket id must be 3 digits, got {value!r}")
         return value
 
@@ -355,6 +365,9 @@ class TicketSet(BaseModel):
     @model_validator(mode="after")
     def _safe_slugs(self) -> Self:
         _check_slugs([ticket.slug for ticket in self.tickets])
+        phases = [t.phase for t in self.tickets if t.phase and not is_folder_name(t.phase)]
+        if phases:
+            raise ValueError(f"invalid phase name(s) {phases}: use the id of a declared phase")
         return self
 
 

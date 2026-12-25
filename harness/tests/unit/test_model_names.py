@@ -7,6 +7,7 @@ import pytest
 
 from harness.contracts import EpicPlan, TicketSet, parse_structured
 from harness.core.errors import StageError
+from harness.stages.concept import extract_phasing_yaml
 
 _BAD = ["../../x", "a/b", "a\\b", "", "Core", "with space", "x" * 81]
 
@@ -48,3 +49,28 @@ def test_the_model_is_asked_once_more() -> None:
     assert answer.tickets[0].slug == "login-2" and "slug" in asked[0]
     with pytest.raises(StageError):
         parse_structured(json.dumps(_tickets("../up")), TicketSet, re_ask=lambda _: "no")
+
+
+@pytest.mark.parametrize("phase", ["../x", "a/b", ".", "p\x00", "x" * 81])
+def test_an_unsafe_phase_name_is_an_invalid_answer(phase: str) -> None:
+    answer = _tickets("core")
+    answer["tickets"][0]["phase"] = phase
+
+    with pytest.raises(ValueError, match="phase"):
+        TicketSet.model_validate(answer)
+
+
+def test_an_unsafe_phase_id_in_the_concept_is_refused() -> None:
+    block = "phases:\n- id: ../../x\n  active: true\nstop_after_active_phase: true"
+    concept = f"## Phasing\n```yaml\n{block}\n```\n"
+
+    with pytest.raises(StageError, match="directory"):
+        extract_phasing_yaml(concept)
+
+
+def test_an_id_with_a_line_break_is_invalid() -> None:
+    answer = _tickets("core")
+    answer["tickets"][0]["id"] = "010\n"
+
+    with pytest.raises(ValueError, match="ticket id"):
+        TicketSet.model_validate(answer)
