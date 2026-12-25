@@ -391,6 +391,10 @@ class Workspace:
     def drop_pending(self, unit_id: str) -> None:
         self.delete_branch(f"{PENDING_BRANCH_PREFIX}{unit_slug(unit_id)}")
 
+    def kept_branches(self) -> set[str]:
+        listing = self.git("for-each-ref", "--format=%(refname:short)", "refs/heads/harness/")
+        return {b for b in listing.splitlines() if b.startswith(ESCALATED_BRANCH_PREFIX)}
+
     def delete_branch(self, branch: str) -> None:
         if self._git_ok("rev-parse", "--verify", "-q", branch):
             self.git("branch", "-D", branch)

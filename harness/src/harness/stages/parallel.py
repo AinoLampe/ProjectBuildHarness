@@ -121,6 +121,7 @@ class Integrator:
 
         # step 2: re-implement on top of the updated integration branch
         reason = first.detail or "merge conflict"
+        earlier = self.ws.kept_branches()
         kept = self.ws.preserve_branch(session)  # the first attempt stays recoverable
         try:
             fresh_session, fresh_outcome = self._reimplement(spec, reason)
@@ -131,7 +132,8 @@ class Integrator:
         second = self._attempt(fresh_session, spec, resolver_allowed=False)
         if second.status is not None:
             self.ws.remove_session(fresh_session)
-            self.ws.delete_branch(kept)
+            if kept not in earlier:  # an earlier run's branch stays
+                self.ws.delete_branch(kept)
             self._note(ticket, _Attempt("reimplemented", first.conflicts, reason))
             return fresh_outcome
 
