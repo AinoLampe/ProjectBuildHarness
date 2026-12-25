@@ -89,6 +89,7 @@ from harness.stages.review import (
     run_objective_checks,
     run_review_gate,
 )
+from harness.tree import project_files
 from harness.workspace import unit_slug
 
 _CONNECTIONS_LINE_RE = re.compile(r"-\s*(depends on|blocks)\s*:\s*(.*)", re.IGNORECASE)
@@ -361,60 +362,26 @@ def plan_parallel_batches(
     )
 
 
-# What change detection ignores (T-700): harness/bookkeeping directories and
-# tool caches. Names in `_ROOT_ONLY_EXCLUDES` match only directly under the
-# watched root (a package called `build` deeper in the tree is real code);
-# the others are ignored at any depth.
-DEFAULT_SNAPSHOT_EXCLUDES = frozenset(
-    {
-        "spec",
-        "journal",
-        ".git",
-        ".venv",
-        "venv",
-        "node_modules",
-        "__pycache__",
-        ".ruff_cache",
-        ".pytest_cache",
-        ".mypy_cache",
-        "dist",
-        "build",
-        "harness.config.yaml",
-    }
-)
-_ROOT_ONLY_EXCLUDES = frozenset({"spec", "journal", "dist", "build", "harness.config.yaml"})
-
-
-def snapshot_tree(
-    root: Path, *, exclude: frozenset[str] = DEFAULT_SNAPSHOT_EXCLUDES
-) -> dict[Path, tuple[int, int]]:
-    """path -> (mtime_ns, size) for every file under `root` (T-520) — a
-    before/after diff of this is how the reviewer learns exactly which
-    files an agent call touched, instead of being told "everything in
+def snapshot_tree(root: Path) -> dict[Path, tuple[int, int]]:
+    """path -> (mtime_ns, size) for every file of the project under `root`
+    (T-520) — a before/after diff of this is how the reviewer learns exactly
+    which files an agent call touched, instead of being told "everything in
     src/ changed" on every ticket regardless of what actually happened.
     Size is included alongside mtime because some filesystems' mtime
     resolution is too coarse to distinguish two writes within the same
-    tick. Directories in `exclude` are pruned, not walked."""
+    tick. What counts as the project's is `tree.project_files`."""
     if not root.is_dir():
         return {}
     snapshot: dict[Path, tuple[int, int]] = {}
-    for directory, subdirs, files in os.walk(root):
-        at_root = Path(directory) == root
-        subdirs[:] = [
-            d for d in subdirs if d not in exclude or (d in _ROOT_ONLY_EXCLUDES and not at_root)
-        ]
-        for name in files:
-            if at_root and name in exclude:
-                continue
-            path = Path(directory) / name
+    for path in project_files(root):
+        try:
+            stat = path.stat()
+        except OSError:  # a link without a target, or gone meanwhile
             try:
-                stat = path.stat()
-            except OSError:  # a link without a target, or gone meanwhile
-                try:
-                    stat = path.lstat()
-                except OSError:
-                    continue
-            snapshot[path] = (stat.st_mtime_ns, stat.st_size)
+                stat = path.lstat()
+            except OSError:
+                continue
+        snapshot[path] = (stat.st_mtime_ns, stat.st_size)
     return snapshot
 
 

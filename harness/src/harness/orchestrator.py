@@ -1120,6 +1120,7 @@ class Orchestrator:
             prompt_version=self.config.prompts.version,
             template_dir=self.config.prompts.template_dir,
             regeneration_feedback=feedback,
+            warn=self.on_warning,
         )
         # the inspector is only resolved (and so only required) when the
         # survey actually has to call a model

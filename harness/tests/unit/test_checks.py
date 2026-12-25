@@ -371,12 +371,6 @@ def test_snapshot_covers_the_whole_root_but_skips_harness_and_tool_directories(
     assert not set(snapshot) & set(skipped)
 
 
-def test_the_exclude_set_is_a_parameter(tmp_path: Path) -> None:
-    write(tmp_path, "docs/a.md")
-    write(tmp_path, "src/x.py")
-    assert set(snapshot_tree(tmp_path, exclude=frozenset({"docs"}))) == {tmp_path / "src/x.py"}
-
-
 def stage_with_checks(
     tmp_path: Path, sandbox: Sandbox, reviewer: ReviewerAdapter, *, checks_block: str | None = None
 ) -> tuple[ImplementStage, ProjectFolder]:
@@ -461,7 +455,7 @@ def test_tests_and_sources_both_reach_the_reviewer_but_journal_and_spec_writes_d
                     "src/x.py": "x = 1\n",
                     "tests/test_x.py": "def test_x(): ...\n",
                     "journal/notes.md": "private",
-                    "spec/extra.md": "private",
+                    "spec/open-questions.md": "private",
                 },
             ),
             ScriptedRun(agent_ok("ok")),
@@ -474,7 +468,7 @@ def test_tests_and_sources_both_reach_the_reviewer_but_journal_and_spec_writes_d
     assert {"src/x.py", "tests/test_x.py"} <= seen
     assert not any(p.startswith(("journal/", "spec/")) for p in seen)
     # and those writes are undone and held against the round (PBH-54)
-    assert not (tmp_path / "spec" / "extra.md").exists()
+    assert not (tmp_path / "spec" / "open-questions.md").exists()
     first = read_rounds(folder, "T-010")[0]
     assert [f.id for f in first.findings.findings] == ["F-OBJ-H1"]
 

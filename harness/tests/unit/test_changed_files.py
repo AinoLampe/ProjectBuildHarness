@@ -52,7 +52,7 @@ def test_changes_to_the_harness_files_are_undone_and_kept(tmp_path: Path) -> Non
     for name in ("spec/tickets/010.md", "journal/progress.json", "harness.config.yaml"):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text("original", encoding="utf-8")
-    pending = tmp_path / "spec" / "acceptance"
+    pending = tmp_path / "spec" / "tickets" / "acceptance"
     pending.mkdir()
     outside = tmp_path / "outside.txt"
     outside.write_text("mine", encoding="utf-8")
@@ -62,7 +62,7 @@ def test_changes_to_the_harness_files_are_undone_and_kept(tmp_path: Path) -> Non
     (tmp_path / "journal/progress.json").unlink()
     (tmp_path / "journal/progress.json").symlink_to(outside)
     (tmp_path / "harness.config.yaml").unlink()
-    (tmp_path / "spec/new.md").write_text("added", encoding="utf-8")
+    (tmp_path / "spec/tickets/new.md").write_text("added", encoding="utf-8")
     (pending / "test_e2e.py").write_text("wanted", encoding="utf-8")
     (tmp_path / "journal/run.log").write_text("the harness's own", encoding="utf-8")
 
@@ -72,12 +72,12 @@ def test_changes_to_the_harness_files_are_undone_and_kept(tmp_path: Path) -> Non
     assert changed == [
         "harness.config.yaml",
         "journal/progress.json",
-        "spec/new.md",
         "spec/tickets/010.md",
+        "spec/tickets/new.md",
     ]
     for name in ("spec/tickets/010.md", "journal/progress.json", "harness.config.yaml"):
         assert (tmp_path / name).read_text(encoding="utf-8") == "original"
-    assert not (tmp_path / "spec/new.md").exists()
+    assert not (tmp_path / "spec/tickets/new.md").exists()
     assert outside.read_text(encoding="utf-8") == "mine"
     assert (pending / "test_e2e.py").exists() and (tmp_path / "journal/run.log").exists()
     kept = tmp_path / "journal/reverted/T-010/round-1/spec/tickets/010.md"
@@ -168,18 +168,18 @@ def test_links_the_user_already_had_survive(tmp_path: Path) -> None:
     (tmp_path / "store").mkdir()
     (tmp_path / "store" / "PROGRESS.md").write_text("history", encoding="utf-8")
     (root / "journal").symlink_to(tmp_path / "store", target_is_directory=True)
-    for name in ("spec/a.md", "harness.config.yaml"):
+    for name in ("spec/concept.md", "harness.config.yaml"):
         (root / name).write_text("original", encoding="utf-8")
     guard = Protected.take(root)
-    (root / "spec/a.md").write_text("changed", encoding="utf-8")
+    (root / "spec/concept.md").write_text("changed", encoding="utf-8")
     (root / "harness.config.yaml").write_text("changed", encoding="utf-8")
 
     changed = guard.restore(root / "journal" / "reverted" / "unit" / "round-1")
 
-    assert changed == ["harness.config.yaml", "spec/a.md"]
+    assert changed == ["harness.config.yaml", "spec/concept.md"]
     assert (base / "journal").is_symlink() and (root / "journal").is_symlink()
     assert (tmp_path / "store" / "PROGRESS.md").is_file()
-    assert (root / "spec/a.md").read_text(encoding="utf-8") == "original"
+    assert (root / "spec/concept.md").read_text(encoding="utf-8") == "original"
     kept = tmp_path / "store" / "reverted" / "unit" / "round-1"
     assert (kept / "harness.config.yaml").read_text(encoding="utf-8") == "changed"
 
@@ -229,9 +229,10 @@ def test_a_root_replaced_by_a_link_is_left_alone(tmp_path: Path) -> None:
 def test_a_name_that_is_not_utf_8_is_reported_printably(tmp_path: Path) -> None:
     root = _project(tmp_path)
     guard = Protected.take(root)
-    (root / "spec" / os.fsdecode(b"\xff")).write_text("x", encoding="utf-8")
+    (root / "spec" / "tickets").mkdir()
+    (root / "spec" / "tickets" / os.fsdecode(b"\xff")).write_text("x", encoding="utf-8")
 
     changed = guard.restore(root / "journal" / "reverted" / "unit" / "round-1")
 
-    assert changed == ["spec/\\udcff"]
+    assert changed == ["spec/tickets/\\udcff"]
     "".join(changed).encode("utf-8")
