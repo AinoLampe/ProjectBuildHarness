@@ -54,6 +54,21 @@ def test_a_timeout_ends_the_processes_the_command_started(tmp_path: Path, detach
 
 
 @posix
+@pytest.mark.skipif(not Path("/proc").is_dir(), reason="orphans are only found on Linux")
+def test_a_timeout_also_ends_an_orphaned_daemon(tmp_path: Path) -> None:
+    # the parent of the writer exits at once: no descendant of the command is left
+    command = (
+        "setsid sh -c '(sleep 1.5; echo x > late) > /dev/null 2>&1 &' "
+        "< /dev/null > /dev/null 2>&1; sleep 60"
+    )
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        run_process(["sh", "-c", command], timeout=0.7, cwd=tmp_path)
+
+    _no_late_write(tmp_path)
+
+
+@posix
 def test_stop_all_ends_running_commands_and_refuses_new_ones(tmp_path: Path) -> None:
     timer = threading.Timer(0.7, stop_all)
     timer.start()

@@ -19,6 +19,8 @@ from pathlib import Path
 from types import FrameType
 
 _KILL_WAIT_S = 10.0
+# set in the environment of every command: whatever it starts inherits it
+_CALL_MARKER = "HARNESS_CALL_ID"
 
 
 class ProcessStopped(OSError):  # noqa: N818 -- it was stopped, nothing failed
@@ -26,13 +28,16 @@ class ProcessStopped(OSError):  # noqa: N818 -- it was stopped, nothing failed
 
 
 class _Running:
-    def __init__(self, process: "subprocess.Popen[str]", container: str | None) -> None:
+    def __init__(
+        self, process: "subprocess.Popen[str]", container: str | None, call_id: str
+    ) -> None:
         self.process = process
         self.container = container
+        self.call_id = call_id
         self.stopped = False
 
     def kill(self) -> None:
-        _kill_tree(self.process)
+        _kill_tree(self.process, self.call_id)
         if self.container is not None:
             _remove_container(self.container)
 
@@ -85,13 +90,28 @@ def _descendants(pid: int) -> list[int]:
     return found
 
 
-def _kill_tree(process: "subprocess.Popen[str]") -> None:
+def _marked(call_id: str) -> list[int]:
+    """Processes that carry the call's marker: also those that were orphaned
+    by a double fork and so are no descendants any more (Linux)."""
+    wanted = f"{_CALL_MARKER}={call_id}".encode()
+    found: list[int] = []
+    for entry in Path("/proc").glob("[0-9]*/environ"):
+        try:
+            if wanted in entry.read_bytes().split(b"\0"):
+                found.append(int(entry.parent.name))
+        except (OSError, ValueError):
+            continue  # another user's process, or it has just ended
+    return found
+
+
+def _kill_tree(process: "subprocess.Popen[str]", call_id: str) -> None:
     if sys.platform == "win32":
         subprocess.run(  # noqa: S603, S607 -- fixed argv
             ["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False
         )
     else:
-        others = _descendants(process.pid)  # read before their parents are gone
+        # read before their parents are gone
+        others = {*_descendants(process.pid), *_marked(call_id)}
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(process.pid, signal.SIGKILL)
         for pid in others:
@@ -136,6 +156,8 @@ def run_process(
     `subprocess.TimeoutExpired` after `timeout` seconds and `ProcessStopped`
     when the run is being stopped; either way nothing of it is left."""
     command, container = _named(argv)
+    call_id = uuid.uuid4().hex
+    environment = {**(os.environ if env is None else env), _CALL_MARKER: call_id}
     running: _Running | None = None
     try:
         with _signal_deferred(), _lock:
@@ -144,7 +166,7 @@ def run_process(
             process = subprocess.Popen(  # noqa: S603 -- argv is built, never a shell string
                 command,
                 cwd=cwd,
-                env=dict(env) if env is not None else None,
+                env=environment,
                 stdin=subprocess.PIPE if input is not None else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -154,7 +176,7 @@ def run_process(
                 # its own process group, so that the whole tree can be ended
                 start_new_session=sys.platform != "win32",
             )
-            running = _Running(process, container)
+            running = _Running(process, container, call_id)
             _running.add(running)
         try:
             stdout, stderr = running.process.communicate(input, timeout=timeout)
