@@ -637,9 +637,16 @@ one described above, unchanged. Turning it on is recorded as a decision.
   escalations are returned as blocking questions at the end. On resume, merged units are
   skipped and leftover worktrees and unit branches are removed, so unmerged units start over.
 - **Prerequisites and limits.** The first parallel run turns the project root into a git
-  repository on `harness/integration` and commits everything uncommitted (except `journal/`
-  and caches) as a baseline; an existing repository's HEAD is kept as history, but its
-  original branch is not restored. Unversioned dependency directories are symlinked
+  repository on `harness/integration` and commits it as a baseline (except `journal/`,
+  caches and secret files). An existing repository (also a git worktree) must have no
+  uncommitted changes apart from the harness's own files (`spec/`, `tests/e2e/`,
+  `requirements.md`, `instructions.md`, `harness.config.yaml`, `tickets.zip`); otherwise
+  the run stops before committing anything (exit 7). Its history is kept, and the run
+  says that the branch changed and how to get back. Secret files (`.env` and `.env.*`,
+  `*.env`, `*.pem`, `*.key`, key stores, SSH keys, `credentials.json`, `secrets.*`; not
+  `.example`/`.sample`/`.template`/`.dist`) are never committed by the harness, and the
+  run names them; sessions therefore do not see them. Once on the integration branch,
+  what lies in the project root is committed by the run. Unversioned dependency directories are symlinked
   from the project root into every worktree (`implementation.parallel_link_paths`, default
   `.venv` and `node_modules`; entries that do not exist are skipped, paths must be relative
   and inside the project). All sessions therefore share one environment: a unit that

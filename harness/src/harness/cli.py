@@ -377,7 +377,7 @@ def run(
         raise typer.Exit(code=8)
 
     if result.halted and result.halt_reason == "setup_error":
-        typer.echo("Stopped — the container setup does not work:")
+        typer.echo("Stopped — the setup does not work:")
         for warning in result.warnings:
             typer.echo(f"  - {warning}")
         typer.echo(

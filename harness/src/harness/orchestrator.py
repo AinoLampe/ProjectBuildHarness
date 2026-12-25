@@ -83,6 +83,7 @@ from harness.stages.requirements import RequirementsStage
 from harness.stages.review import ReviewerAdapter, ReviewerVerdictLike
 from harness.stages.survey import SurveyStage, read_survey_mode
 from harness.stages.tickets import TicketsStage
+from harness.workspace import ProjectNotReady
 
 _BACKEND_DECISION_PREFIX = "runtime.backend: "
 
@@ -474,7 +475,7 @@ class Orchestrator:
                 halt_reason="call_failed",
                 warnings=[str(problem)],
             )
-        except SandboxSetupError as problem:
+        except (ProjectNotReady, SandboxSetupError) as problem:
             # PBH-40: nothing was judged and no review round is recorded, so
             # the next `harness run` simply retries
             return OrchestratorResult(
@@ -1276,6 +1277,7 @@ class Orchestrator:
             max_parallel_sessions=self.config.implementation.max_parallel_sessions,
             parallel_link_paths=tuple(self.config.implementation.parallel_link_paths),
             budget=self.budget_guard,
+            notify=self.on_warning,
             session_reserve_usd=self.config.budget.session_reserve_usd,
         )
         result = stage.run(self.folder, coding_adapter, rendered_prompt="")
