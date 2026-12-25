@@ -656,7 +656,8 @@ one described above, unchanged. Turning it on is recorded as a decision.
   `.venv` and `node_modules`; entries that do not exist are skipped, paths must be relative
   and inside the project). All sessions therefore share one environment: a unit that
   installs packages changes it for the others. Anything not listed is absent in the
-  worktrees, so the test image must provide it. A unit that could not be integrated keeps its work on `harness/escalated-<unit>`.
+  worktrees, so the test image must provide it. A unit that could not be integrated keeps its work on `harness/escalated-<unit>`
+  (`-2`, `-3`, ... for further attempts; no kept branch is ever overwritten).
   Merge order among units that finish at the same moment is by ticket id; otherwise it
   follows completion order, so which of two overlapping units meets the conflict can vary.
 - **Cost and limits.** Parallel sessions spend the budget — and, with a subscription,

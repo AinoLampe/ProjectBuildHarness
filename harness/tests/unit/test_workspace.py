@@ -282,3 +282,33 @@ def test_link_does_not_replace_tracked_content(root: Path) -> None:
     other = ws2.create_session("T-002")
     assert not (other.path / "src").is_symlink()
     assert (other.path / "src" / "a.py").exists()
+
+
+def test_a_kept_branch_is_never_overwritten_across_runs(root: Path) -> None:
+    ws = Workspace(root)
+    ws.ensure_repo()
+    kept: list[str] = []
+    for content in ("one", "two", "three"):
+        session = ws.create_session("T-010")
+        (session.path / "src" / "a.py").write_text(content, encoding="utf-8")
+        ws.commit_session(session, content)
+        kept.append(ws.preserve_branch(session))
+        ws.cleanup_stale()
+
+    assert len(set(kept)) == 3
+    assert [_git(root, "show", f"{name}:src/a.py") for name in kept] == ["one", "two", "three"]
+
+
+def test_work_already_kept_gets_no_second_branch(root: Path) -> None:
+    ws = Workspace(root)
+    ws.ensure_repo()
+    session = ws.create_session("T-010")
+    (session.path / "src" / "a.py").write_text("x", encoding="utf-8")
+    commit = ws.commit_session(session, "work")
+    first = ws.preserve_branch(session)
+
+    again = ws.create_session("T-010")
+    assert ws.restore(again, commit)
+    _git(again.path, "reset", "-q", "--hard", commit)
+
+    assert ws.preserve_branch(again) == first

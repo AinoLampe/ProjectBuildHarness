@@ -343,15 +343,24 @@ class Workspace:
 
     def preserve_branch(self, session: Session) -> str:
         """Remove the session's worktree but keep its work under
-        `harness/escalated-<slug>`, which `cleanup_stale` never deletes — so
-        a user can still merge an escalated unit by hand. Returns the name."""
-        kept = f"{ESCALATED_BRANCH_PREFIX}{unit_slug(session.unit_id)}"
+        `harness/escalated-<slug>[-n]`, which `cleanup_stale` never deletes —
+        so a user can still merge an escalated unit by hand. An existing branch
+        is never overwritten (PBH-56). Returns the name."""
         if session.path.exists():
             self.git("worktree", "remove", "--force", str(session.path), check=False)
             self.git("worktree", "prune", check=False)
             if session.path.exists():
                 _rmtree(session.path)
-        self.git("branch", "-M", session.branch, kept)
+        base = f"{ESCALATED_BRANCH_PREFIX}{unit_slug(session.unit_id)}"
+        commit = self.git("rev-parse", session.branch)
+        kept, number = base, 1
+        while self._git_ok("rev-parse", "--verify", "-q", f"refs/heads/{kept}"):
+            if self.git("rev-parse", f"refs/heads/{kept}") == commit:
+                self.git("branch", "-D", session.branch)  # this work is kept already
+                return kept
+            number += 1
+            kept = f"{base}-{number}"
+        self.git("branch", "-m", session.branch, kept)
         return kept
 
     def restore(self, session: Session, commit: str) -> bool:
