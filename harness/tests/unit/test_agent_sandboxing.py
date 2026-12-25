@@ -130,7 +130,9 @@ class Runner:
         self.commands: list[list[str]] = []
         self.cwds: list[Path] = []
 
-    def __call__(self, command: list[str], cwd: Path) -> "subprocess.CompletedProcess[str]":
+    def __call__(
+        self, command: list[str], cwd: Path, _stdin: str
+    ) -> "subprocess.CompletedProcess[str]":
         self.commands.append(command)
         self.cwds.append(cwd)
         return subprocess.CompletedProcess(command, 0, stdout=ENVELOPE, stderr="")
@@ -183,13 +185,12 @@ def test_the_host_mode_argv_is_unchanged_and_has_no_docker(tmp_path: Path) -> No
     adapter.run(tmp_path, "do it", sandbox)
 
     command = runner.commands[0]
-    assert command[:3] == ["claude", "-p", "do it"]
+    assert command[:2] == ["claude", "-p"] and "do it" not in command
     assert "docker" not in command and "-e" not in command
     assert runner.cwds[0] == tmp_path
     assert command == [
         "claude",
         "-p",
-        "do it",
         "--permission-mode",
         "dontAsk",
         "--allowedTools",
@@ -275,7 +276,7 @@ def test_the_in_container_agent_refuses_a_workdir_other_than_the_project_root(
 
 
 def test_a_docker_timeout_surfaces_as_an_adapter_error(tmp_path: Path) -> None:
-    def hangs(command: list[str], cwd: Path) -> "subprocess.CompletedProcess[str]":
+    def hangs(command: list[str], cwd: Path, _stdin: str) -> "subprocess.CompletedProcess[str]":
         raise subprocess.TimeoutExpired(command, 1.0)
 
     sandbox = Sandbox(root=tmp_path)

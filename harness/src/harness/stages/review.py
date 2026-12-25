@@ -98,6 +98,18 @@ _PYTHON_DEFAULTS = CheckCommands(
 )
 
 
+# the most characters of one check's output that go into a prompt (PBH-49)
+MAX_CHECK_OUTPUT_CHARS = 20_000
+
+
+def clip_output(text: str) -> str:
+    """`text` limited to its end, where test runners summarise the failures."""
+    cut = len(text) - MAX_CHECK_OUTPUT_CHARS
+    if cut <= 0:
+        return text
+    return f"[... {cut} characters of output cut ...]\n{text[-MAX_CHECK_OUTPUT_CHARS:]}"
+
+
 def run_objective_checks(
     sandbox: SandboxLike, test_paths: list[str], checks: CheckCommands | None = None
 ) -> ObjectiveResult:
@@ -128,8 +140,8 @@ def run_objective_checks(
             continue
         result = sandbox.run(command)
         passed[name] = result.exit_code == 0
-        details[name] = result.stdout + result.stderr
-        blocks.append(f"$ {' '.join(command)}\n{result.stdout}{result.stderr}")
+        details[name] = clip_output(result.stdout + result.stderr)
+        blocks.append(f"$ {' '.join(command)}\n{details[name]}")
 
     return ObjectiveResult(
         tests_passed=passed["tests"],

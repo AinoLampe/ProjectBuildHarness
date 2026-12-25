@@ -501,6 +501,10 @@ followed by the objective checks and, only if they are green, one reviewer (RA) 
 producing `ReviewFindings`. Both turns are **fresh `claude -p` processes**; the round
 artifacts under `journal/tickets/<id>/round-NN-*` are the memory (principle 1).
 
+The prompt reaches `claude -p` on standard input, not as an argument, so its length is not
+limited by the operating system. Of each automated check's output only the last 20,000
+characters go into a prompt.
+
 1. **Automated checks green (objective).** The unit's tests plus the check commands
    declared in `spec/checks.yaml` (default: pytest, ruff, pyright). A failure becomes
    synthetic `F-OBJ-N` blocker findings and the reviewer turn is skipped.

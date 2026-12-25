@@ -132,7 +132,7 @@ def test_container_argv_has_only_the_token_name_never_its_value(tmp_path: Path) 
     secret = "sk-ant-oat01-SECRET"
     commands: list[list[str]] = []
 
-    def runner(command: list[str], cwd: Path) -> "subprocess.CompletedProcess[str]":
+    def runner(command: list[str], cwd: Path, _stdin: str) -> "subprocess.CompletedProcess[str]":
         commands.append(command)
         return done(json.dumps({"is_error": False, "result": "ok", "usage": {}}))
 
