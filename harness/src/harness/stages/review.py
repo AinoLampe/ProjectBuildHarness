@@ -102,12 +102,22 @@ _PYTHON_DEFAULTS = CheckCommands(
 MAX_CHECK_OUTPUT_CHARS = 20_000
 
 
-def clip_output(text: str) -> str:
-    """`text` limited to its end, where test runners summarise the failures."""
-    cut = len(text) - MAX_CHECK_OUTPUT_CHARS
+def _end(text: str, limit: int) -> str:
+    cut = len(text) - limit
     if cut <= 0:
         return text
-    return f"[... {cut} characters of output cut ...]\n{text[-MAX_CHECK_OUTPUT_CHARS:]}"
+    return f"[... {cut} characters of output cut ...]\n{text[-limit:]}"
+
+
+def clip_output(stdout: str, stderr: str = "") -> str:
+    """One check's output for a prompt, limited to the end of each stream,
+    where test runners summarise the failures. A noisy `stderr` takes at most
+    half, so it cannot push that summary out."""
+    half = MAX_CHECK_OUTPUT_CHARS // 2
+    for_stderr = min(len(stderr), max(half, MAX_CHECK_OUTPUT_CHARS - len(stdout)))
+    return _end(stdout, MAX_CHECK_OUTPUT_CHARS - for_stderr) + (
+        _end(stderr, for_stderr) if stderr else ""
+    )
 
 
 def run_objective_checks(
@@ -140,7 +150,7 @@ def run_objective_checks(
             continue
         result = sandbox.run(command)
         passed[name] = result.exit_code == 0
-        details[name] = clip_output(result.stdout + result.stderr)
+        details[name] = clip_output(result.stdout, result.stderr)
         blocks.append(f"$ {' '.join(command)}\n{details[name]}")
 
     return ObjectiveResult(

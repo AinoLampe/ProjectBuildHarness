@@ -502,8 +502,9 @@ producing `ReviewFindings`. Both turns are **fresh `claude -p` processes**; the 
 artifacts under `journal/tickets/<id>/round-NN-*` are the memory (principle 1).
 
 The prompt reaches `claude -p` on standard input, not as an argument, so its length is not
-limited by the operating system. Of each automated check's output only the last 20,000
-characters go into a prompt.
+limited by the operating system. Of each automated check's output at most 20,000 characters
+go into a prompt: the end of stdout and of stderr, where stderr takes no more than half if
+stdout needs the rest.
 
 1. **Automated checks green (objective).** The unit's tests plus the check commands
    declared in `spec/checks.yaml` (default: pytest, ruff, pyright). A failure becomes

@@ -71,6 +71,9 @@ def test_long_check_output_keeps_its_end(tmp_path: Path) -> None:
 
     assert clipped.endswith("the summary") and "11 characters of output cut" in clipped
     assert clip_output("short") == "short"
+    noisy = clip_output("s" * 30_000 + "FAILED test_y", "e" * 50_000)
+    assert "FAILED test_y" in noisy and noisy.endswith("e" * 100)
+    assert len(noisy) < MAX_CHECK_OUTPUT_CHARS + 200
 
     class Loud(RootSandbox):
         def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:
