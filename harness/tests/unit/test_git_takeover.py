@@ -1,12 +1,12 @@
 """PBH-59: parallel mode does not commit what the user did not commit, nor
 secrets, says where the project now is, and works in a git worktree."""
 
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from harness.workspace import INTEGRATION_BRANCH, ProjectNotReady, Workspace
-import subprocess
 
 
 def _git(cwd: Path, *args: str) -> str:
