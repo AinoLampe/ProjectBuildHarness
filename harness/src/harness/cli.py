@@ -74,23 +74,28 @@ from harness.stages.survey import read_survey_mode
 app = typer.Typer(help="AI harness for project initialisation.")
 
 _STAGE_ARTIFACTS = ("requirements", "concept", "guidelines", "tickets", "implement")
+# the stages with an approval, which `harness gate` can answer
+_GATE_STAGES = ("requirements", "survey", "concept", "guidelines", "tickets")
 
 
 def interactive_gate_io(artifact: str) -> GateResponse:
+    """Ask until there is a usable answer: a typing error or an abandoned edit
+    must not reject the result, which would pay for a new one (PBH-53)."""
     typer.echo(artifact)
-    decision = typer.prompt("approve / edit / reject").strip().lower()
-    if decision == "approve":
-        return GateResponse(decision="approve")
-    if decision == "edit":
-        # the whole artifact opens in $EDITOR, not a one-line prompt (T-630)
-        edited = edit_text(artifact)
-        if edited is None:
-            return GateResponse(decision="reject", feedback="the edit was abandoned")
-        return GateResponse(decision="edit", edited_artifact=edited)
-    if decision == "reject":
-        feedback = typer.prompt("feedback")
-        return GateResponse(decision="reject", feedback=feedback)
-    return GateResponse(decision="reject", feedback=f"unrecognised gate decision: {decision!r}")
+    while True:
+        decision = typer.prompt("approve / edit / reject").strip().lower()
+        if decision == "approve":
+            return GateResponse(decision="approve")
+        if decision == "edit":
+            # the whole artifact opens in $EDITOR, not a one-line prompt (T-630)
+            edited = edit_text(artifact)
+            if edited is not None:
+                return GateResponse(decision="edit", edited_artifact=edited)
+            typer.echo("The edit was abandoned; nothing was changed.")
+        elif decision == "reject":
+            return GateResponse(decision="reject", feedback=typer.prompt("feedback"))
+        else:
+            typer.echo(f"Unknown answer {decision!r}: type approve, edit or reject.")
 
 
 _ITEM_CHOICES: dict[str, Literal["accept", "reject", "defer"]] = {
@@ -753,7 +758,7 @@ def resolve(
 @app.command()
 def gate(
     project: Path = typer.Option(..., "--project", help="Project folder root."),
-    stage: str = typer.Option(..., help=f"One of: {', '.join(_STAGE_ARTIFACTS[:-1])}."),
+    stage: str = typer.Option(..., help=f"One of: {', '.join(_GATE_STAGES)}."),
     approve: bool = typer.Option(False, "--approve"),
     edit: Path | None = typer.Option(None, "--edit", help="Path to replacement content."),
     reject: str | None = typer.Option(None, "--reject", help="Rejection feedback."),
@@ -761,12 +766,14 @@ def gate(
     """Apply approve / edit / reject to the named stage's primary artifact."""
     folder = ProjectFolder(project)
     artifact_paths = {
+        "requirements": folder.spec_requirements_normalised_md,
+        "survey": folder.spec_project_state_md,
         "concept": folder.spec_concept_md,
         "guidelines": folder.spec_guidelines_md,
         "tickets": folder.spec_tickets_dir / "000-overview.md",
     }
     if stage not in artifact_paths:
-        typer.echo(f"--stage must be one of: {', '.join(artifact_paths)}", err=True)
+        typer.echo(f"--stage must be one of: {', '.join(_GATE_STAGES)}", err=True)
         raise typer.Exit(code=1)
 
     chosen = [flag for flag in (approve, edit is not None, reject is not None) if flag]
@@ -790,6 +797,9 @@ def gate(
         raise typer.Exit(code=1)
 
     path = artifact_paths[stage]
+    if not path.is_file():
+        typer.echo(f"There is no {stage} result yet; run `harness run` first.", err=True)
+        raise typer.Exit(code=1)
     text = folder.read_text(path) or ""
     try:
         approved = apply_gate(text, policy="interactive", io=lambda _artifact: response)

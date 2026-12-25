@@ -302,13 +302,13 @@ def test_interactive_gate_edit_opens_the_editor_and_uses_its_result(
     assert response.decision == "edit" and response.edited_artifact == "# edited artifact\n"
 
 
-def test_an_abandoned_gate_edit_is_a_rejection(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_abandoned_gate_edit_returns_to_the_question(monkeypatch: pytest.MonkeyPatch) -> None:
     def abandon(_initial: str) -> None:
         return None
 
     monkeypatch.setattr(cli_module, "edit_text", abandon)
-    response = drive(lambda: interactive_gate_io("x"), input_text="edit\n")
-    assert response.decision == "reject"
+    response = drive(lambda: interactive_gate_io("x"), input_text="edit\napprove\n")
+    assert response.decision == "approve"
 
 
 def test_answers_file_supplies_each_round_in_order_and_exhaustion_is_an_error(
