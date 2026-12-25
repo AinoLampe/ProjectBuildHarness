@@ -13,6 +13,7 @@ from pathlib import Path
 
 from harness.adapters.coding import CodingAgentAdapter, InspectorAdapter
 from harness.budget import BudgetGuard
+from harness.completion import is_rebuild
 from harness.contracts import (
     DEFAULT_BLOCKING_SEVERITIES,
     CheckCommands,
@@ -79,6 +80,15 @@ _EPIC_ID_IN_TEXT_RE = re.compile(r"\bE\d{2}\b")
 _EPIC_FILENAME_RE = re.compile(r"^(E\d{2})-")
 _SECTION_RE = r"###\s*{name}\s*\n(.*?)(?=\n###\s|\Z)"
 FINAL_ACCEPTANCE_MARKER = "__final_acceptance__"
+_REBUILD_NOTE = (
+    "\n\n## Rebuild\nAn earlier build of this work may already be in the project. The "
+    "text above is what counts now: keep what already satisfies it and change the rest. "
+    "Code that already satisfies it needs no change."
+)
+_REBUILD_BASELINE_NOTE = (
+    "This epic is being rebuilt and code from the earlier build may still be there, so "
+    "tests of unchanged behaviour may pass already; that is not a finding.\n"
+)
 
 
 @dataclass(frozen=True)
@@ -444,6 +454,8 @@ class ImplementStage:
     # the guidelines' declared check commands, read from the frozen spec in
     # `run()` (T-700); `None` keeps the Python defaults
     _checks: CheckCommands | None = field(default=None, init=False, repr=False)
+    # results of an earlier build were set aside (PBH-38), set in `run()`
+    _rebuild: bool = field(default=False, init=False, repr=False)
 
     @property
     def parallel_active(self) -> bool:
@@ -463,6 +475,7 @@ class ImplementStage:
             parallel_implementation_enabled=False,
         )
         view._checks = self._checks  # pyright: ignore[reportPrivateUsage]
+        view._rebuild = self._rebuild  # pyright: ignore[reportPrivateUsage]
         return view
 
     @property
@@ -607,10 +620,11 @@ class ImplementStage:
         return review
 
     def _ticket_unit(self, spec: TicketSpec, human_resolution: str | None) -> DialogueUnit:
-        review = self._gate_review(spec.id, spec.text, spec.test_paths)
+        note = _REBUILD_NOTE if self._rebuild else ""
+        review = self._gate_review(spec.id, spec.text + note, spec.test_paths)
 
         first_prompt = self._with_human_resolution(
-            self._render_bootstrap(spec.id, spec.text, spec.epic), human_resolution
+            self._render_bootstrap(spec.id, spec.text, spec.epic) + note, human_resolution
         )
         return DialogueUnit(
             unit_id=spec.id,
@@ -946,7 +960,7 @@ class ImplementStage:
                     ),
                 )
             )
-        elif not expected_red:
+        elif not expected_red and not self._rebuild:
             extra.append(
                 Finding(
                     id="F-OBJ-B1",
@@ -972,6 +986,7 @@ class ImplementStage:
             context = (
                 f"Pending acceptance tests directory: {self._rel(pending)}\n"
                 f"Scenarios to cover: {len(epic.scenarios)}\n"
+                f"{_REBUILD_BASELINE_NOTE if self._rebuild else ''}"
                 "Baseline run (the tests must fail before the epic's code exists):\n"
                 f"{objective.output}"
             )
@@ -1002,6 +1017,8 @@ class ImplementStage:
             },
             template_dir=self.template_dir,
         )
+        if self._rebuild:
+            first_prompt += f"\n\n## Rebuild\n{_REBUILD_BASELINE_NOTE}"
         unit_id = acceptance_unit_id(epic.id)
         return DialogueUnit(
             unit_id=unit_id,
@@ -1203,6 +1220,7 @@ class ImplementStage:
             )
         frozen = read_frozen(folder, self.frozen_version)
         self._checks = frozen.checks
+        self._rebuild = is_rebuild(folder)
         requirements_text = guard.read_text(folder.requirements_md) or ""
 
         ticket_paths = sorted(

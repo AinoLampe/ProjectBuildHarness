@@ -734,6 +734,12 @@ be authored as the first implementation ticket of the harness itself.)
 - **Review-gate failure** → retry up to the budget, then escalate to the user.
 - **Crash / interruption** → resume from `progress.json`; completed, unchanged
   units are skipped; the first incomplete unit is re-run.
+- **Changed spec or rebuilt stage** → progress and review rounds belong to the
+  tickets they were made from. When the tickets are written anew (changed concept or
+  guidelines, `--from tickets`), or with `--from implement`, they are moved to
+  `spec/.invalidated/<version>/journal/` and every ticket and epic gate is
+  implemented and reviewed again. The code stays; in such a rebuild an epic
+  acceptance test that already passes is not a finding.
 - **Interrupted stage** → a stage counts as created only when all its steps have
   finished. It is marked in `journal/unfinished-stages.json` while it runs; an
   interrupted stage runs again and its partial output is moved to
