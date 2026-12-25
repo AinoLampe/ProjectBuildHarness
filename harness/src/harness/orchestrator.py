@@ -24,6 +24,16 @@ from harness.completion import (
     stage_steps,
     unfinished_stages,
 )
+from harness.concept_change import (
+    ConceptChange,
+    approval_text,
+    concept_hash,
+    drop_change,
+    keep_concept_instruction,
+    read_change,
+    without_header,
+    write_change,
+)
 from harness.config import HarnessConfig, ModelRoute
 from harness.contracts import InterviewAnswers, InterviewRound
 from harness.core.clock import Clock
@@ -57,7 +67,7 @@ from harness.journal import (
 )
 from harness.phases import later_phase_waits, left_over_warning
 from harness.sandbox import Sandbox
-from harness.stages.concept import ConceptStage
+from harness.stages.concept import ConceptStage, check_phasing, sync_phasing
 from harness.stages.guidelines import GuidelinesStage, sync_checks_yaml
 from harness.stages.implement import ImplementStage
 from harness.stages.requirements import RequirementsStage
@@ -511,6 +521,7 @@ class Orchestrator:
             self.folder.spec_guidelines_md,
             self.config.gates.guidelines,
             self._generate_guidelines,
+            before_gate=self._settle_concept_change,
         )
         completed.append("guidelines")
 
@@ -601,6 +612,7 @@ class Orchestrator:
             self.folder.root / "tickets.zip",
             self.folder.spec_lock_dir,
             journal / "build.json",
+            journal / "concept-change.json",
             journal / "PROGRESS.md",
             journal / "progress.json",
             journal / "tickets",
@@ -851,8 +863,13 @@ class Orchestrator:
             )
             raise
 
+        phasing = self.config.implementation.phasing
+        if stage == "concept":
+            check_phasing(self.folder, approved, phasing)
         if approved != text:
             self.folder.write_text(path, approved)
+        if stage == "concept":
+            sync_phasing(self.folder, phasing)
         decision = "approve" if approved == text else "edit"
         self._record_gate_outcome(stage, decision=decision, artifact_text=approved, feedback=None)
 
@@ -862,6 +879,7 @@ class Orchestrator:
         path: Path,
         policy: GatePolicy | Callable[[], GatePolicy],
         generate: Callable[[str | None], None],
+        before_gate: Callable[[], None] = lambda: None,
     ) -> None:
         """Ensure `stage`'s artifact exists, generating it if not (T-320). If
         it is not yet approved against its *current* content — never gated,
@@ -881,6 +899,7 @@ class Orchestrator:
                 feedback = None  # edited since: the user's version is gated
         if feedback is not None or not path.exists():
             self._generate_stage(stage, generate, feedback)
+        before_gate()
         if self._stage_is_approved(stage, path):
             return
         # a callable policy is resolved *after* generation (the survey's
@@ -890,7 +909,62 @@ class Orchestrator:
             self._apply_gate_to_file(stage, path, resolve())
         except GateRejected as exc:
             self._generate_stage(stage, generate, str(exc))
+            before_gate()
             self._apply_gate_to_file(stage, path, resolve())
+
+    def _settle_concept_change(self) -> None:
+        """PBH-47: ask before the concept is changed. A rejection keeps the
+        concept and has the guidelines adapted to it."""
+        change = read_change(self.folder)
+        if change is None:
+            return
+        concept = self.folder.read_text(self.folder.spec_concept_md) or ""
+        if change.base != concept_hash(concept):
+            drop_change(self.folder)  # proposed for a concept that has changed since
+            return
+        if change.rejected:
+            if not change.adapted:  # an earlier rewrite was interrupted
+                self._generate_stage("guidelines", self._generate_guidelines, None)
+            return
+        shown = approval_text(concept, change)
+        phasing = self.config.implementation.phasing
+        try:
+            approved = apply_gate(shown, policy=self.config.gates.concept, io=self.gate_io)
+            unchanged = approved == shown
+            text = change.revised_concept if unchanged else without_header(approved)
+            if text.strip() == concept.strip():
+                raise GateRejected("the change was edited away")
+            try:
+                check_phasing(self.folder, text, phasing)
+            except StageError as exc:
+                if not unchanged:
+                    raise
+                raise GateRejected(f"the proposed concept cannot be used: {exc}") from exc
+        except GateRejected as exc:
+            self._keep_concept(change, str(exc))
+            return
+        self.folder.write_text(self.folder.spec_concept_md, text)
+        sync_phasing(self.folder, phasing)
+        self._record_gate_outcome("concept", decision="approve", artifact_text=text, feedback=None)
+        drop_change(self.folder)
+        if not unchanged:
+            # the guidelines were checked against the proposal, not this text
+            self._generate_stage("guidelines", self._generate_guidelines, None)
+            # that check may propose again; only an edit leads here, so the
+            # user ends it by approving or rejecting
+            self._settle_concept_change()
+
+    def _keep_concept(self, change: ConceptChange, reason: str) -> None:
+        instruction = keep_concept_instruction(change, reason)
+        # feedback on the guidelines that led here still applies
+        earlier = latest_gate_outcome(self.folder, "guidelines")
+        if earlier is not None and earlier.decision == "reject" and earlier.feedback:
+            instruction += f"\nAlso still to address: {earlier.feedback}"
+        write_change(
+            self.folder,
+            change.model_copy(update={"rejected": True, "instruction": instruction}),
+        )
+        self._generate_stage("guidelines", self._generate_guidelines, None)
 
     def _generate_stage(
         self, stage: str, generate: Callable[[str | None], None], feedback: str | None

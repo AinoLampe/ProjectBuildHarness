@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from harness.adapters.text import GenerationResult, TokenUsage
+from harness.concept_change import change_path, read_change
 from harness.core.clock import FrozenClock
 from harness.folder import ProjectFolder
 from harness.journal import read_decisions
@@ -107,9 +108,12 @@ def test_conflict_resolves_concept_first_and_logs_to_decisions(tmp_path: Path) -
     decisions = read_decisions(folder)
     assert len(decisions) == 1
     assert "outranks" in decisions[0].resolution
-    revised = folder.spec_concept_md.read_text(encoding="utf-8")
-    assert revised == "# Concept v2\n\nExplicitly relational.\n"
-    assert folder.spec_concept_md in result.outputs_written
+    # PBH-47: the concept is only proposed, the orchestrator asks the user
+    assert "Concept v1" in folder.spec_concept_md.read_text(encoding="utf-8")
+    change = read_change(folder)
+    assert change is not None
+    assert change.revised_concept == "# Concept v2\n\nExplicitly relational.\n"
+    assert change_path(folder) in result.outputs_written
 
 
 def test_conflict_without_revision_leaves_concept_unchanged_but_still_logs(

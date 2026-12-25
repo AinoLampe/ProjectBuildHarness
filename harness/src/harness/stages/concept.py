@@ -112,6 +112,46 @@ def extract_phasing_yaml(concept_md: str) -> str:
     )
 
 
+def check_phasing(folder: ProjectFolder, concept: str, policy: str) -> str | None:
+    """The `phasing.yaml` content that `concept` asks for, checked before the
+    concept is written; `None` when it says nothing and nothing is phased."""
+    if _PHASING_SECTION_RE.search(concept) is None:
+        current = folder.read_text(folder.spec_phasing_yaml, required=False) or ""
+        if _declares_phases(current):
+            raise StageError("the concept has lost its '## Phasing' section (concept §6.3)")
+        return None
+    try:
+        derived = extract_phasing_yaml(concept)
+    except yaml.YAMLError as exc:
+        raise StageError(f"the Phasing section is not valid YAML: {exc}") from exc
+    if policy == "single" and _declares_phases(derived):
+        raise StageError("the concept declares phases although implementation.phasing is 'single'")
+    return derived
+
+
+def sync_phasing(folder: ProjectFolder, policy: str) -> None:
+    """Keep `phasing.yaml` in line with a newly approved concept (PBH-47).
+    The phase activated with `harness phase` stays active."""
+    concept = folder.read_text(folder.spec_concept_md, required=False) or ""
+    derived = check_phasing(folder, concept, policy)
+    if derived is None:
+        return
+    current = folder.read_text(folder.spec_phasing_yaml, required=False) or ""
+    new = cast("dict[str, object]", yaml.safe_load(derived) or {})
+    old = cast("dict[str, object]", yaml.safe_load(current) or {})
+    active = next((p.get("id") for p in _phase_list(old) if p.get("active") is True), None)
+    phases = _phase_list(new)
+    if any(p.get("id") == active for p in phases):
+        for phase in phases:
+            phase["active"] = phase.get("id") == active
+    if new != old:
+        folder.write_text(folder.spec_phasing_yaml, yaml.safe_dump(new, sort_keys=False))
+
+
+def _phase_list(phasing: dict[str, object]) -> list[dict[str, object]]:
+    return cast("list[dict[str, object]]", phasing.get("phases") or [])
+
+
 def _ignore_decision(_text: str) -> None:
     return None
 
