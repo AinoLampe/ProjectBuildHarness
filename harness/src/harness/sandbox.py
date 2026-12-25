@@ -206,6 +206,9 @@ class Sandbox:
 
         docker_command += ["-v", f"{self._root}:{self._mount_path}"]
         for path in self._read_only:
+            # under the mount path it would cover the root's own content
+            if path.is_relative_to(self._mount_path):
+                continue
             docker_command += ["-v", f"{path}:{path}:ro"]
         docker_command += ["-w", self._mount_path]
 

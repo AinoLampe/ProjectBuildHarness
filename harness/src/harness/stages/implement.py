@@ -549,10 +549,13 @@ class ImplementStage:
         are rooted there, while journal and spec writes still go to the
         project folder. Nothing is shared with the sequential path."""
         rooted = getattr(self.reviewer, "with_root", None)
+        linked = self._linked_into(root)
+        # an in-container reviewer needs the same mounts
+        shared = {"read_only": linked} if linked else {}
         view = replace(
             self,
-            sandbox=self.sandbox.for_root(root, read_only=self._linked_into(root)),
-            reviewer=rooted(root) if callable(rooted) else self.reviewer,
+            sandbox=self.sandbox.for_root(root, read_only=linked),
+            reviewer=rooted(root, **shared) if callable(rooted) else self.reviewer,
             work_root=root,
             parallel_implementation_enabled=False,
         )

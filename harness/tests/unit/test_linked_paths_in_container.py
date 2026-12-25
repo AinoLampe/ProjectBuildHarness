@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.sandbox import Sandbox
 from harness.workspace import Workspace
 from tests.unit.test_default_image import (
@@ -60,3 +61,25 @@ def test_a_real_container_reads_but_cannot_change_the_linked_dependencies(tmp_pa
     assert read.exit_code == 0 and read.stdout == "installed", read.stderr
     assert write.exit_code != 0
     assert (root / "node_modules" / "dependency.txt").read_text(encoding="utf-8") == "installed"
+
+
+def test_an_in_container_reviewer_gets_the_same_mounts(tmp_path: Path) -> None:
+    root, worktree, _sandbox = _session_sandbox(tmp_path)
+    reviewer = ClaudeCodeAdapter(
+        implement_model="m",
+        review_model="m",
+        project_root=root,
+        sandbox=Sandbox(root=root),
+        agent_in_container=True,
+    ).with_root(worktree, read_only=[root / "node_modules"])
+
+    assert reviewer.sandbox is not None
+    assert f"{root}/node_modules:{root}/node_modules:ro" in reviewer.sandbox.build_docker_command(
+        []
+    )
+
+
+def test_a_project_under_the_mount_path_is_not_mounted_onto_itself(tmp_path: Path) -> None:
+    sandbox = Sandbox(root=tmp_path, read_only=[Path("/workspace/node_modules")])
+
+    assert sandbox.build_docker_command(["true"]).count("-v") == 1

@@ -7,7 +7,7 @@ rendering, gates, recording, and budget tracking.
 import hashlib
 import shutil
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
@@ -328,12 +328,15 @@ class _RecordingReviewerAdapter:
     clock: Clock
     guard: BudgetGuard
 
-    def with_root(self, root: Path) -> "_RecordingReviewerAdapter":
+    def with_root(
+        self, root: Path, *, read_only: Sequence[Path] = ()
+    ) -> "_RecordingReviewerAdapter":
         """The same recording, reviewing inside another root (a parallel
         session's worktree, PBH-6). An inner adapter without `with_root`
         is shared as is."""
         rooted = getattr(self.inner, "with_root", None)
-        inner = cast("ReviewerAdapter", rooted(root)) if callable(rooted) else self.inner
+        shared = {"read_only": read_only} if read_only else {}
+        inner = cast("ReviewerAdapter", rooted(root, **shared)) if callable(rooted) else self.inner
         return replace(self, inner=inner)
 
     def review(
