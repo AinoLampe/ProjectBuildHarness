@@ -59,6 +59,7 @@ from harness.journal import (
     record_progress,
     record_round,
     resume_state,
+    set_aside_count,
     write_acceptance_baseline,
     write_round_baseline,
 )
@@ -88,6 +89,8 @@ _EPIC_ID_IN_TEXT_RE = re.compile(r"\bE\d{2}\b")
 _EPIC_FILENAME_RE = re.compile(r"^(E\d{2})-")
 _SECTION_RE = r"###\s*{name}\s*\n(.*?)(?=\n###\s|\Z)"
 FINAL_ACCEPTANCE_MARKER = "__final_acceptance__"
+# how a merge-resolver escalation the harness answers itself is marked
+_SUPERSEDED = "superseded:"
 _REBUILD_NOTE = (
     "\n\n## Rebuild\nAn earlier build of this work may already be in the project. The "
     "text above is what counts now: keep what already satisfies it and change the rest. "
@@ -463,6 +466,8 @@ class ImplementStage:
     # directory the agent works in when it is not the project root: one git
     # worktree per parallel session (PBH-6); journal/spec stay at the root
     work_root: Path | None = None
+    # parallel mode: the worktree holds the escalated unit's code again (PBH-45)
+    code_restored: bool = False
     # the guidelines' declared check commands, read from the frozen spec in
     # `run()` (T-700); `None` keeps the Python defaults
     _checks: CheckCommands | None = field(default=None, init=False, repr=False)
@@ -660,7 +665,11 @@ class ImplementStage:
         record_escalation(
             self.folder,
             EscalationRecord(
-                timestamp=self.clock.now(), kind="ambiguity", ticket=unit.unit_id, context=context
+                timestamp=self.clock.now(),
+                kind="ambiguity",
+                ticket=unit.unit_id,
+                context=context,
+                basis=self._decision_key(unit.unit_id),
             ),
         )
         raise EscalationRequired(
@@ -706,8 +715,15 @@ class ImplementStage:
                 f"`harness resolve --ticket {unit.unit_id} --answer ...` (or `--choose N`) "
                 f"before running again: {escalation.context}"
             )
+        if escalation is None and unit.unit_id.endswith("::merge"):
+            # the ticket's decision holds for resolving its merge too
+            escalation = latest_escalation_for(self.folder, unit.unit_id.removesuffix("::merge"))
+            if escalation is not None and escalation.resolution is None:
+                escalation = None
         human_resolution = escalation.resolution if escalation is not None else None
-        closed = {f.id: f for f in escalation.closed} if escalation is not None else {}
+        if human_resolution is not None and human_resolution.startswith(_SUPERSEDED):
+            human_resolution = None
+        closed = self._closed_findings(escalation)
 
         prior: ReviewFindings | None = unit.initial_ledger
         if prior is None and closed and escalation is not None:
@@ -824,17 +840,9 @@ class ImplementStage:
                 )
             elif rpt_findings and not any(f.id == rpt_findings[0].id for f in ledger.findings):
                 ledger = ledger.model_copy(update={"findings": [*ledger.findings, *rpt_findings]})
-            ledger = ledger.model_copy(update={"round": round_number})
-            passed = gate.passed
-            if closed:
-                # what the user closed stays closed, whatever the reviewer says (PBH-45)
-                reopened = [f for f in ledger.unresolved() if f.id in closed]
-                ledger = ledger.model_copy(
-                    update={"findings": [closed.get(f.id, f) for f in ledger.findings]}
-                )
-                if reopened and gate.objective.all_passed and not self._blocking(ledger.findings):
-                    ledger = ledger.model_copy(update={"verdict": "pass"})
-                    passed = True
+            ledger, passed = self._apply_closed(
+                ledger.model_copy(update={"round": round_number}), gate, closed
+            )
             ledger = ledger.validate_verdict(self.blocking_severities)
             if unit.unit_id in self._bases:
                 write_rounds_basis(self.folder, unit.unit_id, self._bases[unit.unit_id])
@@ -864,6 +872,7 @@ class ImplementStage:
                 ledger=prior.unresolved(),
                 proposals=proposals,
                 closed=list(closed.values()),
+                basis=self._decision_key(unit.unit_id),
             ),
         )
         raise EscalationRequired(
@@ -871,6 +880,34 @@ class ImplementStage:
             f"to the user. Unresolved: {[f.render() for f in prior.unresolved()]}. "
             "Pick a proposal with `harness resolve --choose N`."
         )
+
+    def _decision_key(self, unit_id: str) -> str:
+        basis = self._bases.get(unit_id.removesuffix("::merge"))
+        return f"{basis}:{set_aside_count(self.folder)}"
+
+    def _closed_findings(self, escalation: EscalationRecord | None) -> dict[str, Finding]:
+        """What the user closed, if the work it was about is still the same: a
+        changed or rebuilt unit starts with nothing closed."""
+        if escalation is None or escalation.ticket is None:
+            return {}
+        if escalation.basis not in (None, self._decision_key(escalation.ticket)):
+            return {}
+        return {f.id: f for f in escalation.closed}
+
+    def _apply_closed(
+        self, ledger: ReviewFindings, gate: GateResult, closed: dict[str, Finding]
+    ) -> tuple[ReviewFindings, bool]:
+        """What the user closed stays closed, whatever the reviewer says (PBH-45).
+        Returns the ledger and whether the gate passed."""
+        reopened = [f for f in ledger.unresolved() if f.id in closed]
+        if not reopened:
+            return ledger, gate.passed
+        ledger = ledger.model_copy(
+            update={"findings": [closed.get(f.id, f) for f in ledger.findings]}
+        )
+        if not gate.objective.all_passed or self._blocking(ledger.findings):
+            return ledger, gate.passed
+        return ledger.model_copy(update={"verdict": "pass"}), True
 
     def _blocking(self, findings: list[Finding]) -> list[Finding]:
         return [f for f in findings if f.is_unresolved and f.severity in self.blocking_severities]
@@ -889,7 +926,8 @@ class ImplementStage:
         whose worktree starts again without the escalated code."""
         chosen = escalation.chosen
         return (
-            self.work_root is None
+            (self.work_root is None or self.code_restored)
+            and bool(self._closed_findings(escalation))
             and chosen is not None
             and chosen.action in CLOSING_ACTIONS
             and any(f.id in chosen.finding_ids for f in escalation.closed)
@@ -1244,12 +1282,30 @@ class ImplementStage:
         escalation = latest_escalation_for(self.folder, unit_id)
         resolution = escalation.resolution if escalation is not None else None
         initial: GateResult | None = None
-        if not read_rounds(self.folder, unit_id) and (
-            escalation is None
-            or (escalation.resolution is not None and not self._settles(escalation))
-        ):
-            initial = self._close_check(epic, 1, None, "", resolution)
-            if initial.passed:
+        open_ = escalation is not None and escalation.resolution is None
+        finishes = (
+            escalation is not None
+            and not open_
+            and self._settles(escalation)
+            and self._close_objective(epic).all_passed
+        )
+        if not read_rounds(self.folder, unit_id) and not open_ and not finishes:
+            closed = self._closed_findings(escalation)
+            prior = (
+                ReviewFindings(
+                    round=0,
+                    verdict="changes_requested",
+                    findings=self._decided_ledger(escalation),
+                )
+                if closed and escalation is not None
+                else None
+            )
+            initial = self._close_check(epic, 1, prior, "", resolution)
+            passed = initial.passed
+            if initial.findings is not None:
+                ledger, passed = self._apply_closed(initial.findings, initial, closed)
+                initial = replace(initial, findings=ledger, passed=passed)
+            if passed:
                 return DialogueOutcome(
                     None, "epic gate passed: end-to-end tests, full suite and review green", 0
                 )

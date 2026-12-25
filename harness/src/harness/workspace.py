@@ -200,6 +200,17 @@ class Workspace:
         self.git("branch", "-M", session.branch, kept)
         return kept
 
+    def restore_escalated(self, session: Session) -> bool:
+        """Bring the work kept on the unit's `harness/escalated-*` branch into
+        the fresh session. `False` if there is none or it no longer merges."""
+        kept = f"{ESCALATED_BRANCH_PREFIX}{unit_slug(session.unit_id)}"
+        if not self._git_ok("rev-parse", "--verify", "-q", kept):
+            return False
+        if self._git_ok("merge", "--no-edit", "-q", kept, cwd=session.path):
+            return True
+        self._git_ok("merge", "--abort", cwd=session.path)
+        return False
+
     def delete_branch(self, branch: str) -> None:
         if self._git_ok("rev-parse", "--verify", "-q", branch):
             self.git("branch", "-D", branch)

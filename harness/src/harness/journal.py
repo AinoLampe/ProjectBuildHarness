@@ -340,6 +340,9 @@ class EscalationRecord(BaseModel):
     # the proposal the user picked, and every finding the user closed so far (PBH-45)
     chosen: Proposal | None = None
     closed: list[Finding] = []
+    # the text and build of the unit's work the findings are about; closures
+    # apply to that work only
+    basis: str | None = None
 
 
 # proposal actions that close the findings the proposal names
@@ -367,11 +370,22 @@ def build_number(folder: ProjectFolder) -> int:
     return cast("dict[str, int]", raw).get("number", 0) if raw else 0
 
 
+def set_aside_count(folder: ProjectFolder) -> int:
+    """How often the increment's results were set aside (`journal/build.json`)."""
+    raw = folder.read_json(folder.journal_dir / "build.json", required=False)
+    return cast("dict[str, int]", raw).get("moves", 0) if raw else 0
+
+
 @_serialised
 def record_escalation(folder: ProjectFolder, record: EscalationRecord) -> None:
     record = _stamped(folder, record)
     if record.build is None:
         record = record.model_copy(update={"build": build_number(folder)})
+    if record.resolution is None and not record.closed:
+        previous = latest_escalation_for(folder, record.ticket)
+        if previous is not None and previous.basis == record.basis:
+            # what the user closed stays closed through later escalations
+            record = record.model_copy(update={"closed": previous.closed})
     records = read_escalations(folder)
     records.append(record)
     folder.write_json_atomic(
@@ -456,6 +470,7 @@ def resolve_escalation(
             proposals=open_escalation.proposals,
             chosen=chosen,
             closed=_closed_by(open_escalation, chosen),
+            basis=open_escalation.basis,
         ),
     )
     if ticket is not None:

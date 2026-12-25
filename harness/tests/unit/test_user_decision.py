@@ -10,10 +10,12 @@ from harness.core.clock import FrozenClock
 from harness.core.errors import EscalationRequired
 from harness.folder import ProjectFolder
 from harness.journal import (
+    EscalationRecord,
     choose_proposal,
     latest_escalation_for,
     read_progress,
     read_rounds,
+    record_escalation,
     resolve_escalation,
 )
 from harness.sandbox import CommandResult
@@ -145,3 +147,51 @@ def test_the_epic_reviewer_gets_the_decision(tmp_path: Path, mode: str) -> None:
     )
 
     assert "Decision of the user (binding)\nuse tokens" in reviewer.prompts[0]
+
+
+def test_a_failed_check_cannot_be_waived(tmp_path: Path) -> None:
+    stage, folder = make_stage(tmp_path, ScriptedReviewer([]), max_rounds=1, red_pytest_runs=1)
+    with pytest.raises(EscalationRequired):
+        stage.run(folder, coding(ScriptedRun(agent_ok("t"))), "")
+
+    choose_proposal(folder, "T-010", _ACTIONS["waive"], FrozenClock(FIXED).now())
+
+    escalation = latest_escalation_for(folder, "T-010")
+    assert escalation is not None and escalation.chosen is not None
+    assert "F-OBJ-1" in escalation.chosen.finding_ids
+    assert escalation.closed == []
+
+
+def test_closures_survive_a_later_escalation(tmp_path: Path) -> None:
+    stage, folder = _escalated(tmp_path)
+    choose_proposal(folder, "T-010", _ACTIONS["waive"], FrozenClock(FIXED).now())
+    stage, _ = make_stage_from(folder, ScriptedReviewer([]), stage)
+    previous = latest_escalation_for(folder, "T-010")
+    assert previous is not None
+
+    record_escalation(
+        folder,
+        EscalationRecord(
+            timestamp=FrozenClock(FIXED).now(),
+            kind="ambiguity",
+            ticket="T-010",
+            context="which?",
+            basis=previous.basis,
+        ),
+    )
+
+    later = latest_escalation_for(folder, "T-010")
+    assert later is not None and [f.id for f in later.closed] == ["F-001"]
+
+
+def test_a_decision_does_not_finish_an_edited_ticket(tmp_path: Path) -> None:
+    stage, folder = _escalated(tmp_path)
+    choose_proposal(folder, "T-010", _ACTIONS["waive"], FrozenClock(FIXED).now())
+    ticket = next(folder.spec_tickets_dir.glob("010-*.md"))
+    ticket.write_text(ticket.read_text("utf-8") + "\nAlso log it.\n", encoding="utf-8")
+    stage, _ = make_stage_from(folder, ScriptedReviewer([]), stage)
+    agent = coding(ScriptedRun(agent_ok("again")))
+
+    stage.run(folder, agent, "")
+
+    assert len(_t010(agent)) == 1

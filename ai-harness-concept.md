@@ -530,7 +530,9 @@ persisted, so a crash resumes at the next round.
 The answer is binding for implementer and reviewer. `accept_argument` and `waive` close
 the findings the proposal names: they stay in the journal as closed by the user and do not
 block again. If no blocking finding is left and the checks pass, the unit is finished
-without another round (except in a parallel session, whose worktree starts over). Failed
+without another round (in parallel mode the escalated code is kept on a
+`harness/escalated-*` branch for this). Closures hold for the work they were given for:
+after an edit of the ticket or a rebuild nothing is closed any more. Failed
 tests, lint or type checks cannot be closed. All other answers are passed on as an
 instruction only; the harness does not split or change tickets itself.
 

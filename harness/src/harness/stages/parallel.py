@@ -226,7 +226,9 @@ class Integrator:
         )
         session = self.ws.create_session(spec.id)
         view = stage.session_view(session.path)
-        unit = view._ticket_unit(spec, None)  # pyright: ignore[reportPrivateUsage]
+        escalation = latest_escalation_for(stage.folder, spec.id)
+        resolution = escalation.resolution if escalation is not None else None
+        unit = view._ticket_unit(spec, resolution)  # pyright: ignore[reportPrivateUsage]
         note = (
             "\n\n## Integration note\nA first implementation of this ticket could not be merged "
             "into the integration branch other tickets have been merged into in the meantime "
@@ -298,6 +300,7 @@ class Integrator:
             stage.folder,
             EscalationRecord(
                 timestamp=stage.clock.now(),
+                basis=stage._decision_key(ticket),  # pyright: ignore[reportPrivateUsage]
                 kind="merge_conflict",
                 ticket=ticket,
                 context=(
@@ -437,6 +440,10 @@ class _TicketScheduler:
         token = current_session.set(spec.id)
         try:
             view = self.stage.session_view(session.path)
+            escalation = latest_escalation_for(self.stage.folder, spec.id)
+            if escalation is not None and escalation.chosen is not None:
+                # to finish on the user's decision, the escalated code is needed
+                view.code_restored = self.ws.restore_escalated(session)
             outcome = view._implement_one_ticket(self.adapter, spec)  # pyright: ignore[reportPrivateUsage]
             self.ws.commit_session(session, f"{spec.id}: {outcome.summary[:70]}")
             return outcome
@@ -524,6 +531,7 @@ class _TicketScheduler:
                             self._mark(ticket, session, "merged")
                             done.add(ticket)
                     elif isinstance(error, EscalationRequired):
+                        self._keep(session)
                         self._mark(ticket, session, "failed")
                         fail(ticket)
                     elif isinstance(error, BudgetExceeded):
@@ -541,6 +549,12 @@ class _TicketScheduler:
                 f"({', '.join(sorted(remaining))})"
             )
         return failed | blocked
+
+    def _keep(self, session: Session) -> None:
+        """Keep an escalated unit's code on its `harness/escalated-*` branch."""
+        if session.path.exists():
+            self.ws.commit_session(session, f"{session.unit_id}: escalated")
+            self.ws.preserve_branch(session)
 
     def _escalate_git_failure(self, ticket: str, error: WorkspaceError) -> None:
         record_escalation(
