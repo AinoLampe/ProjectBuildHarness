@@ -28,6 +28,8 @@ from typing import cast
 
 from harness.adapters.claude_cli import (
     RATE_LIMIT_RETRIES,
+    UsageLimitReached,
+    api_error_status,
     detect_usage_limit,
     is_transient_error,
     rate_limit_delay_s,
@@ -316,12 +318,17 @@ class ClaudeCodeAdapter:
             if failure is None:
                 return completed
             # PBH-42: temporary errors are retried in both backends
+            status = failure.api_status
             limit = detect_usage_limit(str(failure), completed.stderr)
+            if limit is None and status == 429:
+                limit = UsageLimitReached(str(failure), kind="rate")
             if limit is not None and self.subscription:
                 if limit.kind == "usage" or last:
                     raise limit
             elif last or not (
-                (limit is not None and limit.kind == "rate") or is_transient_error(str(failure))
+                (limit is not None and limit.kind == "rate")
+                or (status is not None and status >= 500)
+                or is_transient_error(str(failure))
             ):
                 raise failure
             self.sleep(rate_limit_delay_s(attempt))
@@ -345,12 +352,14 @@ class ClaudeCodeAdapter:
             return None
         reason = str(envelope.get("result") or completed.stderr.strip() or subtype)
         usage = usage_from_envelope(envelope)
-        return AgentCallFailed(
+        failed = AgentCallFailed(
             f"claude -p reported an error: {reason[:1000]}",
             input_tokens=usage.input_tokens,
             output_tokens=usage.output_tokens,
             cost_usd=as_float(envelope.get("total_cost_usd")),
         )
+        failed.api_status = api_error_status(envelope)
+        return failed
 
     @staticmethod
     def _parse_json(text: str) -> dict[str, object] | None:

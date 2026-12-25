@@ -668,7 +668,9 @@ ordinary failed check.
 that returns an error (or times out) uses no review round and is not recorded as done:
 the run stops with the original message (exit code 8) and the next `harness run`
 resumes. Rate limits and server or connection errors are first retried a few times with
-backoff, in both backends. An answer that arrived but is not the expected JSON is still
+backoff, in both backends. A timed-out implementer or reviewer call is not retried
+automatically (it already ran for up to `implementation.agent_timeout_s`); running
+again resumes it. An answer that arrived but is not the expected JSON is still
 judged as before.
 
 **A red acceptance baseline means that tests ran and failed.** For a test command

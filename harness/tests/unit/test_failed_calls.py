@@ -15,9 +15,9 @@ from harness.adapters.text import TokenUsage
 from harness.cli import app
 from harness.config import HarnessConfig
 from harness.core.clock import Clock
-from harness.core.errors import AgentCallFailed
+from harness.core.errors import AgentCallFailed, EscalationRequired
 from harness.folder import ProjectFolder
-from harness.journal import read_progress, read_rounds, read_run_log
+from harness.journal import latest_escalation_for, read_progress, read_rounds, read_run_log
 from harness.orchestrator import OrchestratorResult
 from harness.sandbox import Sandbox
 from harness.stages.implement import FINAL_ACCEPTANCE_MARKER
@@ -215,3 +215,68 @@ def test_a_failed_call_stops_the_orchestrator_and_is_in_the_run_log(tmp_path: Pa
     assert "Invalid API key" in result.warnings[0]
     logged = [e for e in read_run_log(folder) if e.prompt_template == "failed_call"]
     assert [e.estimated_cost_usd for e in logged] == [0.02]
+
+
+@pytest.mark.parametrize("subscription", [False, True])
+@pytest.mark.parametrize(
+    ("status", "text"),
+    [
+        (429, "API Error: Request rejected (429) · Number of request tokens has exceeded"),
+        (None, "API Error: Server is temporarily limiting requests (not your usage limit)"),
+        (None, "API Error: Repeated 529 Overloaded errors"),
+        (None, "API Error: Connection refused — check your network (ECONNREFUSED)"),
+        (503, "API Error: Service unavailable"),
+        (429, "API Error: slow down"),
+    ],
+)
+def test_the_real_cli_messages_for_temporary_errors_are_retried(
+    tmp_path: Path, subscription: bool, status: int | None, text: str
+) -> None:
+    envelope = {
+        "type": "result",
+        "subtype": "success",
+        "is_error": True,
+        "api_error_status": status,
+        "result": text,
+    }
+    ok = _done(json.dumps({"is_error": False, "result": "fine"}))
+    runner = Runner(_done(json.dumps(envelope), 1), ok)
+    adapter = _adapter(tmp_path, runner, [], subscription=subscription)
+    assert adapter.inspect("look").summary == "fine"
+    assert runner.calls == 2
+
+
+def test_the_reviewer_still_sees_the_changes_after_a_failed_review(tmp_path: Path) -> None:
+    folder, version = setup_project(tmp_path)
+    stage = make_stage(folder, version)
+    stage.reviewer = FailingReviewer("T-010")
+    first = FakeCodingAgent([ScriptedRun(agent_ok(), writes={"src/a.py": "x = 1\n"})])
+    with pytest.raises(AgentCallFailed):
+        stage.run(folder, first, "")
+
+    reviewer = FakeReviewerAdapter(verdicts=[PASS])
+    stage.reviewer = reviewer
+    stage.run(folder, _agent(), "")  # the resumed implementer changes nothing
+
+    assert reviewer.diff_paths_calls[0] == [folder.root / "src" / "a.py"]
+    assert reviewer.diff_paths_calls[1] == []
+    assert not list(folder.journal_dir.rglob("round-baseline.tmp"))
+
+
+def test_failed_proposals_call_still_records_the_escalation(tmp_path: Path) -> None:
+    class Broken:
+        def inspect(self, prompt: str) -> AgentResult:
+            raise AgentCallFailed("boom")
+
+    folder, version = setup_project(tmp_path)
+    stage = make_stage(folder, version, max_review_rounds=1)
+    stage.proposals_inspector = Broken()
+    stage.reviewer = FakeReviewerAdapter(
+        verdicts=[review_result(passed=False, reasons=["no"], usage=TokenUsage(0, 0))]
+    )
+
+    with pytest.raises(EscalationRequired):
+        stage.run(folder, _agent(), "")
+
+    escalation = latest_escalation_for(folder, "T-010")
+    assert escalation is not None and escalation.proposals[0].action == "accept_argument"

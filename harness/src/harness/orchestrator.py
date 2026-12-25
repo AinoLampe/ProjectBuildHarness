@@ -330,7 +330,13 @@ class _RecordingInspector:
 
     def inspect(self, prompt: str) -> AgentResult:
         start = time.perf_counter()
-        result = self.inner.inspect(prompt)
+        try:
+            result = self.inner.inspect(prompt)
+        except AgentCallFailed as failed:
+            _record_failed_call(
+                self.folder, self.clock, self.guard, failed, self.stage, self.model, start
+            )
+            raise
         elapsed = time.perf_counter() - start
         append_run_log(
             self.folder,

@@ -54,6 +54,8 @@ class AgentCallFailed(AdapterError):
         self.input_tokens = input_tokens
         self.output_tokens = output_tokens
         self.cost_usd = cost_usd
+        # the HTTP status of the API error, when the CLI reported one
+        self.api_status: int | None = None
 
 
 class DagCycleError(HarnessError):
