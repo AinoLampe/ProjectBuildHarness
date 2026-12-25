@@ -59,6 +59,7 @@ from harness.journal import (
     spend_total,
 )
 from harness.orchestrator import Orchestrator
+from harness.processes import stop_on_signals
 from harness.sandbox import Sandbox
 from harness.stages.concept import check_phasing, sync_phasing
 from harness.stages.implement import (
@@ -338,7 +339,8 @@ def run(
         orchestrator.ask_user = answers_file_ask_user(answers_file)
     if from_stage is not None:
         orchestrator.invalidate_from(from_stage)
-    result = orchestrator.run()
+    with stop_on_signals():
+        result = orchestrator.run()
 
     typer.echo(f"Completed stages: {', '.join(result.completed_stages)}")
 
@@ -676,7 +678,8 @@ def survey_command(
         preflight_sandbox(folder, config)
     orchestrator = build_orchestrator(folder, config, SystemClock())
     try:
-        orchestrator.rerun_survey()
+        with stop_on_signals():
+            orchestrator.rerun_survey()
     except UsageLimitReached as limit:
         typer.echo(f"Paused — the Claude subscription limit was reached: {limit}", err=True)
         raise typer.Exit(code=6) from limit

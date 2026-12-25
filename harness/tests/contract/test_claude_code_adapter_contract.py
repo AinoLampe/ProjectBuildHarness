@@ -181,7 +181,7 @@ def test_default_process_runner_honours_command_timeout_s(
             )
         )
 
-    monkeypatch.setattr("harness.adapters.claude_code.subprocess.run", _capture)
+    monkeypatch.setattr("harness.adapters.claude_code.run_process", _capture)
     adapter = ClaudeCodeAdapter(
         project_root=tmp_path,
         implement_model="claude-sonnet-4-6",

@@ -55,7 +55,7 @@ def _fake_docker(
         code, stderr = answers.get(argv[1], (0, ""))
         return subprocess.CompletedProcess(args=argv, returncode=code, stdout="", stderr=stderr)
 
-    monkeypatch.setattr("harness.sandbox.subprocess.run", _run)
+    monkeypatch.setattr("harness.sandbox.run_process", _run)
     return calls
 
 
@@ -196,7 +196,7 @@ def test_preflight_fails_without_a_docker_binary(
     def _missing(*_args: object, **_kwargs: object) -> None:
         raise FileNotFoundError("docker")
 
-    monkeypatch.setattr("harness.sandbox.subprocess.run", _missing)
+    monkeypatch.setattr("harness.sandbox.run_process", _missing)
     with pytest.raises(SandboxSetupError):
         REAL_PREFLIGHT(Sandbox(root=tmp_path))
 

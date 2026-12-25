@@ -33,6 +33,7 @@ from harness.adapters.claude_cli import (
 from harness.adapters.claude_code import as_float, envelope_is_error, usage_from_envelope
 from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult
 from harness.core.errors import AdapterError
+from harness.processes import run_process
 
 # (command, cwd, stdin text, environment) -> completed process
 TextProcessRunner = Callable[
@@ -48,18 +49,7 @@ def _default_runner(timeout_s: float) -> TextProcessRunner:
     def runner(
         command: list[str], cwd: Path, stdin: str, env: Mapping[str, str]
     ) -> "subprocess.CompletedProcess[str]":
-        return subprocess.run(  # noqa: S603 -- argv is built, never a shell string
-            command,
-            cwd=cwd,
-            input=stdin,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
-            timeout=timeout_s,
-            env=dict(env),
-        )
+        return run_process(command, cwd=cwd, input=stdin, timeout=timeout_s, env=env)
 
     return runner
 
