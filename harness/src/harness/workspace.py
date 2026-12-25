@@ -33,7 +33,7 @@ _EXCLUDED = (
     ".mypy_cache/",
 )
 # what the harness writes itself; not the user's unfinished work (PBH-59)
-_HARNESS_DIRS = ("spec/", "journal/", "tests/e2e/")
+_HARNESS_DIRS = re.compile(r"(spec|journal|tests/e2e/E\d{2})/")
 _HARNESS_FILES = ("harness.config.yaml", "requirements.md", "instructions.md", "tickets.zip")
 _SECRET_NAMES = frozenset(
     {
@@ -95,6 +95,7 @@ class Workspace:
         worktrees_dir: Path | None = None,
         link_paths: Sequence[str] = (),
         notify: Callable[[str], None] | None = None,
+        input_files: Sequence[Path] = (),
     ) -> None:
         self.root = root.resolve()
         # untracked paths (dependency environments) symlinked into each worktree
@@ -103,6 +104,8 @@ class Workspace:
         self.notices: list[str] = []
         self._notify = notify
         self._named_secrets: set[str] = set()
+        # further files the user hands to the harness, e.g. a concept draft
+        self._input_files = tuple(path.resolve() for path in input_files)
         # outside the project root, so snapshots and the root's own git
         # status never see the worktrees
         self.worktrees_dir = (
@@ -180,8 +183,20 @@ class Workspace:
             self._refuse_uncommitted_work()
         self._note_secrets()
         if switching:
+            previous = previous or (self.head() if has_commits else "")  # a detached HEAD
+            try:
+                if self._git_ok("rev-parse", "--verify", "-q", INTEGRATION_BRANCH):
+                    self.git("checkout", "-q", INTEGRATION_BRANCH)
+                elif has_commits:
+                    self.git("checkout", "-q", "-b", INTEGRATION_BRANCH)
+                else:
+                    self.git("checkout", "-q", "--orphan", INTEGRATION_BRANCH)
+            except WorkspaceError as exc:
+                raise ProjectNotReady(
+                    f"cannot switch to the branch {INTEGRATION_BRANCH}; it may be checked out "
+                    f"in another git worktree: {exc}"
+                ) from exc
             if has_commits:
-                previous = previous or self.head()  # a detached HEAD
                 self._tell(
                     f"the project is now on the branch {INTEGRATION_BRANCH}, where the "
                     f"harness commits its work. Back to yours: `git checkout {previous}`; "
@@ -192,12 +207,6 @@ class Workspace:
                     f"the project is a git repository on the branch {INTEGRATION_BRANCH}, "
                     "where the harness commits its work."
                 )
-            if self._git_ok("rev-parse", "--verify", "-q", INTEGRATION_BRANCH):
-                self.git("checkout", "-q", INTEGRATION_BRANCH)
-            elif has_commits:
-                self.git("checkout", "-q", "-b", INTEGRATION_BRANCH)
-            else:
-                self.git("checkout", "-q", "--orphan", INTEGRATION_BRANCH)
         return self.commit_root("harness: baseline for parallel implementation")
 
     def _refuse_uncommitted_work(self) -> None:
@@ -210,7 +219,9 @@ class Workspace:
                 next(entries, None)  # the name it had before
             if status == "??" and is_secret(path):
                 continue
-            if path in _HARNESS_FILES or path.startswith(_HARNESS_DIRS):
+            if path in _HARNESS_FILES or _HARNESS_DIRS.match(path):
+                continue
+            if (self.root / path).resolve() in self._input_files:
                 continue
             changed.append(path)
         if changed:
@@ -257,7 +268,7 @@ class Workspace:
     def _commit(self, cwd: Path, message: str) -> str:
         self.git("add", "-A", cwd=cwd)
         staged = self._staged(cwd)
-        if secrets := [name for name in staged if is_secret(name)]:
+        if secrets := [name for name in self._staged(cwd, "--diff-filter=d") if is_secret(name)]:
             self.git("reset", "-q", "--", *secrets, cwd=cwd)
             if unnamed := sorted(set(secrets) - self._named_secrets):
                 self._named_secrets.update(unnamed)
@@ -271,9 +282,9 @@ class Workspace:
             self.git("commit", "-q", "--allow-empty", "-m", message, cwd=cwd)
         return self.head(cwd)
 
-    def _staged(self, cwd: Path) -> list[str]:
+    def _staged(self, cwd: Path, *options: str) -> list[str]:
         out = self.git(
-            "diff", "--cached", "--name-only", "--no-renames", "-z", cwd=cwd, strip=False
+            "diff", "--cached", "--name-only", "--no-renames", "-z", *options, cwd=cwd, strip=False
         )
         return [name for name in out.split("\0") if name]
 
@@ -306,7 +317,25 @@ class Workspace:
 
     def commit_session(self, session: Session, message: str) -> str:
         """Commit the session's work on its branch; returns its HEAD."""
+        self._drop_committed_secrets(session)
         return self._commit(session.path, message)
+
+    def _drop_committed_secrets(self, session: Session) -> None:
+        """If the agent committed a secret itself, undo its commits (keeping
+        the files), so that the secret never reaches the integration history."""
+        out = self.git(
+            "log",
+            "--format=",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=d",
+            "-z",
+            f"{session.base_commit}..HEAD",
+            cwd=session.path,
+            strip=False,
+        )
+        if any(is_secret(name.strip("\n")) for name in out.split("\0")):
+            self.git("reset", "-q", "--soft", session.base_commit, cwd=session.path)
 
     def remove_session(self, session: Session) -> None:
         self._discard(session.path, session.branch)

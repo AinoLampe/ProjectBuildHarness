@@ -639,7 +639,7 @@ one described above, unchanged. Turning it on is recorded as a decision.
 - **Prerequisites and limits.** The first parallel run turns the project root into a git
   repository on `harness/integration` and commits it as a baseline (except `journal/`,
   caches and secret files). An existing repository (also a git worktree) must have no
-  uncommitted changes apart from the harness's own files (`spec/`, `tests/e2e/`,
+  uncommitted changes apart from the harness's own files (`spec/`, `tests/e2e/<epic>/`, the concept draft,
   `requirements.md`, `instructions.md`, `harness.config.yaml`, `tickets.zip`); otherwise
   the run stops before committing anything (exit 7). Its history is kept, and the run
   says that the branch changed and how to get back. Secret files (`.env` and `.env.*`,

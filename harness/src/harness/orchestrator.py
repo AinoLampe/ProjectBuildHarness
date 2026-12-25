@@ -1278,6 +1278,11 @@ class Orchestrator:
             parallel_link_paths=tuple(self.config.implementation.parallel_link_paths),
             budget=self.budget_guard,
             notify=self.on_warning,
+            input_files=(
+                (self.folder.resolve_project_path(self.config.project.concept_draft),)
+                if self.config.project.concept_draft is not None
+                else ()
+            ),
             session_reserve_usd=self.config.budget.session_reserve_usd,
         )
         result = stage.run(self.folder, coding_adapter, rendered_prompt="")

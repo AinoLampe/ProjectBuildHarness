@@ -140,3 +140,55 @@ def test_a_secret_a_session_writes_is_named(root: Path) -> None:
     ws.commit_session(session, "unit")
 
     assert "test.key" in told[-1]
+
+
+def test_a_secret_the_agent_commits_itself_stays_out_of_the_history(root: Path) -> None:
+    ws = Workspace(root)
+    ws.ensure_repo()
+    session = ws.create_session("T-010")
+    (session.path / ".env").write_text("TOKEN=1", encoding="utf-8")
+    (session.path / "src" / "b.py").write_text("B = 1\n", encoding="utf-8")
+    _git(session.path, "add", "-A", "-f")
+    _git(session.path, "commit", "-q", "-m", "by the agent")
+
+    ws.commit_session(session, "unit")
+
+    assert _git(root, "log", "--format=%H", session.branch, "--", ".env") == ""
+    assert "src/b.py" in _git(root, "ls-tree", "-r", "--name-only", session.branch)
+
+
+def test_removing_a_secret_from_git_is_kept(root: Path) -> None:
+    (root / ".env").write_text("old", encoding="utf-8")
+    _repo(root)
+    _git(root, "add", "-f", ".env")
+    _git(root, "commit", "-q", "-m", "secret by the user")
+    ws = Workspace(root)
+    ws.ensure_repo()
+    _git(root, "rm", "-q", "--cached", ".env")
+
+    ws.commit_root("barrier")
+
+    assert ".env" not in _git(root, "ls-tree", "-r", "--name-only", "HEAD").splitlines()
+
+
+def test_a_concept_draft_does_not_count_but_own_e2e_tests_do(root: Path) -> None:
+    _repo(root)
+    (root / "draft.md").write_text("idea", encoding="utf-8")
+    (root / "tests" / "e2e" / "E01").mkdir(parents=True)
+    (root / "tests" / "e2e" / "E01" / "test_a.py").write_text("x", encoding="utf-8")
+    Workspace(root, input_files=[root / "draft.md"]).ensure_repo()
+    _git(root, "checkout", "-q", "main")
+    (root / "tests" / "e2e" / "test_own.py").write_text("x", encoding="utf-8")
+
+    with pytest.raises(ProjectNotReady, match="test_own"):
+        Workspace(root).ensure_repo()
+
+
+def test_a_branch_checked_out_elsewhere_is_explained(root: Path, tmp_path: Path) -> None:
+    _repo(root)
+    _git(root, "worktree", "add", "-q", "-b", INTEGRATION_BRANCH, str(tmp_path / "other"))
+    ws = Workspace(root)
+
+    with pytest.raises(ProjectNotReady, match="worktree"):
+        ws.ensure_repo()
+    assert ws.notices == []
