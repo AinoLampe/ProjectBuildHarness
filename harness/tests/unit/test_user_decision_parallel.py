@@ -13,6 +13,10 @@ def test_a_waived_ticket_is_merged_without_another_round(tmp_path: Path) -> None
     orchestrator, folder = build(tmp_path, PARALLEL_CONFIG, ParallelAgent(clean_files()))
     orchestrator.reviewer_adapter = UnitReviewer({"T-010"})
     assert orchestrator.run().warnings
+    # a run without an answer must not lose the kept code
+    orchestrator, folder = build(tmp_path, PARALLEL_CONFIG, ParallelAgent({}))
+    orchestrator.reviewer_adapter = UnitReviewer({"T-010"})
+    assert orchestrator.run().warnings
     choose_proposal(folder, "T-010", 2, FIXED)
 
     agent = ParallelAgent({})

@@ -715,14 +715,8 @@ class ImplementStage:
                 f"`harness resolve --ticket {unit.unit_id} --answer ...` (or `--choose N`) "
                 f"before running again: {escalation.context}"
             )
-        if escalation is None and unit.unit_id.endswith("::merge"):
-            # the ticket's decision holds for resolving its merge too
-            escalation = latest_escalation_for(self.folder, unit.unit_id.removesuffix("::merge"))
-            if escalation is not None and escalation.resolution is None:
-                escalation = None
+        escalation = self._decision_for(unit.unit_id, escalation)
         human_resolution = escalation.resolution if escalation is not None else None
-        if human_resolution is not None and human_resolution.startswith(_SUPERSEDED):
-            human_resolution = None
         closed = self._closed_findings(escalation)
 
         prior: ReviewFindings | None = unit.initial_ledger
@@ -880,6 +874,17 @@ class ImplementStage:
             f"to the user. Unresolved: {[f.render() for f in prior.unresolved()]}. "
             "Pick a proposal with `harness resolve --choose N`."
         )
+
+    def _decision_for(self, unit_id: str, own: EscalationRecord | None) -> EscalationRecord | None:
+        """The answered escalation whose decision holds for `unit_id`: its own,
+        or for resolving a ticket's merge, the ticket's."""
+        answer = own.resolution if own is not None else None
+        if answer is not None and not answer.startswith(_SUPERSEDED):
+            return own
+        if not unit_id.endswith("::merge"):
+            return None
+        ticket = latest_escalation_for(self.folder, unit_id.removesuffix("::merge"))
+        return ticket if ticket is not None and ticket.resolution is not None else None
 
     def _decision_key(self, unit_id: str) -> str:
         basis = self._bases.get(unit_id.removesuffix("::merge"))

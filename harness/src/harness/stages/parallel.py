@@ -32,15 +32,18 @@ from harness.journal import (
     MergeStatus,
     SessionRecord,
     archive_rounds,
+    clear_kept_code,
     clear_sessions,
     latest_escalation_for,
     open_escalations,
+    read_kept_code,
     read_progress,
     record_decision,
     record_escalation,
     record_merge,
     resolve_escalation,
     update_session,
+    write_kept_code,
 )
 from harness.prompts import render_prompt
 from harness.stages.implement import (
@@ -162,7 +165,8 @@ class Integrator:
         stage = self.stage
         unit_id = merge_unit_id(spec.id)
         escalation = latest_escalation_for(stage.folder, unit_id)
-        human = escalation.resolution if escalation is not None else None
+        decision = stage._decision_for(unit_id, escalation)  # pyright: ignore[reportPrivateUsage]
+        human = decision.resolution if decision is not None else None
         integration_summary = (
             "\n".join(
                 f"- {t}: {self._summary(t)}\n{self.specs[t].text.strip()[:1200]}"
@@ -214,6 +218,7 @@ class Integrator:
         the current integration branch, with a note about what went wrong."""
         stage = self.stage
         archive_rounds(stage.folder, spec.id)
+        clear_kept_code(stage.folder, spec.id)  # no longer the latest attempt
         record_decision(
             stage.folder,
             DecisionRecord(
@@ -440,10 +445,7 @@ class _TicketScheduler:
         token = current_session.set(spec.id)
         try:
             view = self.stage.session_view(session.path)
-            escalation = latest_escalation_for(self.stage.folder, spec.id)
-            if escalation is not None and escalation.chosen is not None:
-                # to finish on the user's decision, the escalated code is needed
-                view.code_restored = self.ws.restore_escalated(session)
+            self._restore_code(view, session)
             outcome = view._implement_one_ticket(self.adapter, spec)  # pyright: ignore[reportPrivateUsage]
             self.ws.commit_session(session, f"{spec.id}: {outcome.summary[:70]}")
             return outcome
@@ -550,17 +552,41 @@ class _TicketScheduler:
             )
         return failed | blocked
 
+    def _restore_code(self, view: ImplementStage, session: Session) -> None:
+        """To finish a unit on the user's decision, its session needs the code
+        the decision is about."""
+        stage, unit = self.stage, session.unit_id
+        escalation = latest_escalation_for(stage.folder, unit)
+        kept = read_kept_code(stage.folder, unit)
+        if escalation is None or kept is None:
+            return
+        view.code_restored = True
+        settles = view._settles(escalation)  # pyright: ignore[reportPrivateUsage]
+        current = kept[1] == stage._decision_key(unit)  # pyright: ignore[reportPrivateUsage]
+        view.code_restored = settles and current and self.ws.restore(session, kept[0])
+
     def _keep(self, session: Session) -> None:
-        """Keep an escalated unit's code on its `harness/escalated-*` branch."""
-        if session.path.exists():
-            self.ws.commit_session(session, f"{session.unit_id}: escalated")
-            self.ws.preserve_branch(session)
+        """Keep an escalated unit's code on its `harness/escalated-*` branch. A
+        session without new work leaves what was kept before alone."""
+        if not session.path.exists():
+            return
+        head = self.ws.commit_session(session, f"{session.unit_id}: escalated")
+        if head == session.base_commit:
+            return
+        self.ws.preserve_branch(session)
+        write_kept_code(
+            self.stage.folder,
+            session.unit_id,
+            head,
+            self.stage._decision_key(session.unit_id),  # pyright: ignore[reportPrivateUsage]
+        )
 
     def _escalate_git_failure(self, ticket: str, error: WorkspaceError) -> None:
         record_escalation(
             self.stage.folder,
             EscalationRecord(
                 timestamp=self.stage.clock.now(),
+                basis=self.stage._decision_key(ticket),  # pyright: ignore[reportPrivateUsage]
                 kind="merge_conflict",
                 ticket=ticket,
                 context=f"integrating {ticket} failed with a git error: {error}",

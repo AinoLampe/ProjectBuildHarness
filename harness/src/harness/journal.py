@@ -551,6 +551,29 @@ def clear_round_baseline(folder: ProjectFolder, unit_id: str) -> None:
     (folder.journal_unit_dir(unit_id) / _ROUND_BASELINE).unlink(missing_ok=True)
 
 
+# The commit holding an escalated parallel unit's code (PBH-45).
+_KEPT_CODE = "kept-code.json"
+
+
+def read_kept_code(folder: ProjectFolder, unit_id: str) -> tuple[str, str] | None:
+    """`(commit, decision key)` of the code kept for the unit, if any."""
+    raw = folder.read_json(folder.journal_unit_dir(unit_id) / _KEPT_CODE, required=False)
+    if raw is None:
+        return None
+    entry = cast("dict[str, str]", raw)
+    return entry["commit"], entry["basis"]
+
+
+def write_kept_code(folder: ProjectFolder, unit_id: str, commit: str, basis: str) -> None:
+    folder.write_json_atomic(
+        folder.journal_unit_dir(unit_id) / _KEPT_CODE, {"commit": commit, "basis": basis}
+    )
+
+
+def clear_kept_code(folder: ProjectFolder, unit_id: str) -> None:
+    (folder.journal_unit_dir(unit_id) / _KEPT_CODE).unlink(missing_ok=True)
+
+
 @_serialised
 def record_round(
     folder: ProjectFolder,
