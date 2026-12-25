@@ -501,6 +501,10 @@ followed by the objective checks and, only if they are green, one reviewer (RA) 
 producing `ReviewFindings`. Both turns are **fresh `claude -p` processes**; the round
 artifacts under `journal/tickets/<id>/round-NN-*` are the memory (principle 1).
 
+The reviewer (like the survey) only has the tools `Read`, `Glob` and `Grep`, and loads no
+settings and no MCP servers, so no setting of the user or project lets it change files. The
+implementer loads the user's and project's settings as `claude` normally does.
+
 The prompt reaches `claude -p` on standard input, not as an argument, so its length is not
 limited by the operating system. Of each automated check's output at most 20,000 characters
 go into a prompt: the end of stdout and of stderr, where stderr takes no more than half if

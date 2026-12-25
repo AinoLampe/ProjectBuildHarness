@@ -51,13 +51,25 @@ variable is not set on the host.
 
 Limitations: the scrubbing covers the process environment. An `apiKeyHelper` or `env`
 block in your own `~/.claude/settings.json` can still inject an API key into the
-implementer/reviewer/survey runs (they load your settings); keep those out of the
+implementer runs (it loads your settings); keep those out of the
 settings when using the subscription. The preflight accepts any logged-in,
 non-API-key `claude auth status`; it cannot distinguish a subscription from a
 Console-billed login, so check that `claude login` used your Claude.ai account.
 
 The chosen backend is journaled as a decision whenever it changes from the previously
 recorded one (the implicit default is `api`), and shown by `harness status`.
+
+## Which settings and tools the calls get
+
+| Call | Tools | Settings and MCP servers |
+|---|---|---|
+| Text stages | none | none |
+| Survey, reviewer | `Read`, `Glob`, `Grep` | none: no user, project or local settings, no MCP servers |
+| Implementer | `Read`, `Edit`, `Write`, `Bash`, `Glob`, `Grep`, minus the harness's deny list | your user, project and local settings, as `claude` loads them, including CLAUDE.md and MCP servers |
+
+Because the survey and the reviewer load no settings, they also ignore an `apiKeyHelper`,
+`env` block or CLAUDE.md of yours; put what they need into the environment. Settings managed
+by your organisation still apply.
 
 ## What is different from api mode
 

@@ -241,8 +241,15 @@ class ClaudeCodeAdapter:
             "-p",
             "--permission-mode",
             "dontAsk",
+            # --tools limits which tools exist; --allowedTools only permits
+            # them. No settings or MCP servers, which could add to both (PBH-62).
+            "--tools",
+            ",".join(_REVIEW_TOOLS),
             "--allowedTools",
             ",".join(_REVIEW_TOOLS),
+            "--setting-sources",
+            "",
+            "--strict-mcp-config",
             "--model",
             self.review_model,
             "--output-format",
