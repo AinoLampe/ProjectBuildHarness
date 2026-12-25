@@ -80,7 +80,7 @@ def test_the_env_flags_come_before_the_image_and_the_command(tmp_path: Path) -> 
     assert command.count("-e") == 2
 
 
-def test_the_default_agent_network_is_the_api_host(tmp_path: Path) -> None:
+def test_the_agent_has_network_access_by_default(tmp_path: Path) -> None:
     assert Sandbox(root=tmp_path).agent_network == "full"
     assert Sandbox(root=tmp_path, agent_network="offline").agent_network == "offline"
 

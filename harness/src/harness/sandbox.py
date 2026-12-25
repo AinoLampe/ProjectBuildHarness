@@ -43,9 +43,10 @@ _DAEMON_MESSAGES = ("failed to connect to the docker API", "Cannot connect to th
 _PROBE_TIMEOUT_S = 60.0
 
 
+NetworkAccess = Literal["offline", "full"]
+
 # Built locally from docker/devcontainer/Dockerfile. It is never pulled: the name
 # is not ours on a public registry.
-NetworkAccess = Literal["offline", "full"]
 DEFAULT_IMAGE = "harness/devcontainer:latest"
 DEFAULT_IMAGE_BUILD = f"docker build -t {DEFAULT_IMAGE} harness/docker/devcontainer"
 

@@ -57,8 +57,7 @@ def test_build_docker_command_defaults_to_network_none(tmp_path: Path) -> None:
 def test_build_docker_command_with_full_access_does_not_disable_network(tmp_path: Path) -> None:
     sandbox = Sandbox(root=tmp_path, network="full")
     command = sandbox.build_docker_command(["pip", "install", "foo"])
-    if "--network" in command:
-        assert command[command.index("--network") + 1] != "none"
+    assert "--network" not in command
 
 
 def test_build_docker_command_mounts_project_root(tmp_path: Path) -> None:
