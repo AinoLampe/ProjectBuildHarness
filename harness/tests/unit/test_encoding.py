@@ -157,3 +157,22 @@ def test_on_windows_a_launcher_in_the_current_directory_is_not_run(
 
     with pytest.raises(OSError, match="current directory"):
         processes.resolved(["claude"])
+
+
+@posix
+def test_the_current_directory_is_also_recognised_through_a_link(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    real, link = tmp_path / "real", tmp_path / "link"
+    real.mkdir()
+    link.symlink_to(real, target_is_directory=True)
+
+    def planted(_name: str) -> str:
+        return str(link / "claude.cmd")
+
+    monkeypatch.setattr(processes.sys, "platform", "win32")
+    monkeypatch.setattr(processes.shutil, "which", planted)
+    monkeypatch.setattr(processes.Path, "cwd", lambda: link)
+
+    with pytest.raises(OSError, match="current directory"):
+        processes.resolved(["claude"])

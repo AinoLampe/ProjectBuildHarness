@@ -139,7 +139,7 @@ def resolved(argv: Sequence[str]) -> list[str]:
     found = shutil.which(command[0])
     if found is None:
         return command
-    if Path(found).parent.resolve() == Path.cwd() and Path(command[0]).parent == Path():
+    if Path(found).parent.resolve() == Path.cwd().resolve() and Path(command[0]).parent == Path():
         raise OSError(f"refusing to run {found} from the current directory")
     if found.lower().endswith((".cmd", ".bat")):
         for argument in command[1:]:
