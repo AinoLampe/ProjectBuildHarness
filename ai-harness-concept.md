@@ -283,6 +283,13 @@ one read-only agent call that summarises architecture, conventions, entry points
 commands and risks. The survey is an input of the concept, guidelines and tickets
 stages and is frozen with the spec.
 
+**What belongs to the project.** The survey, the change detection of Stage 3 and the
+protection of the harness's files use the same rules: tool caches, environments and `.git`
+are ignored everywhere, `journal/` and the config only in the project root, and `dist/`,
+`build/` and `target/` in the root or beside a package's manifest. In `spec/`, only what the
+harness writes there is its own; a project's own files in that folder (e.g. RSpec or
+Jasmine tests) stay part of the project, and the survey warns that the folder is shared.
+
 ## 6. Stage 1a — Architectural concept
 
 **Inputs:** normalised requirements, `requirements.md`, optional `instructions.md`,
@@ -536,7 +543,7 @@ stdout needs the rest.
 
 **Changed files.** The reviewer gets the files the implementer call added, changed or
 deleted (deleted ones are marked). The implementer must not write the harness's own files:
-`spec/` (except the pending acceptance tests an acceptance-test unit writes), `journal/`,
+what it keeps in `spec/` (except the pending acceptance tests an acceptance-test unit writes), `journal/`,
 `harness.config.yaml`, `requirements.md` and `instructions.md`. Changes there during a call
 are undone, what was written is kept under `journal/reverted/<unit>/round-N/`, and the round
 fails with the finding `F-OBJ-H1`. This also catches your own edits to these files made
@@ -655,7 +662,7 @@ one described above, unchanged. Turning it on is recorded as a decision.
 - **Prerequisites and limits.** The first parallel run turns the project root into a git
   repository on `harness/integration` and commits it as a baseline (except `journal/`,
   caches and secret files). An existing repository (also a git worktree) must have no
-  uncommitted changes apart from the harness's own files (`spec/`, `tests/e2e/<epic>/`, the concept draft,
+  uncommitted changes apart from the harness's own files (what it writes in `spec/`, `tests/e2e/<epic>/`, the concept draft,
   `requirements.md`, `instructions.md`, `harness.config.yaml`, `tickets.zip`); otherwise
   the run stops before committing anything (exit 7). Its history is kept, and the run
   says that the branch changed and how to get back. Secret files (`.env` and `.env.*`,

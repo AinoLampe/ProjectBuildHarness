@@ -194,3 +194,15 @@ def test_a_branch_checked_out_elsewhere_is_explained(root: Path, tmp_path: Path)
     with pytest.raises(ProjectNotReady, match="worktree"):
         ws.ensure_repo()
     assert ws.notices == []
+
+
+def test_uncommitted_spec_files_of_the_project_count(root: Path) -> None:
+    _repo(root)
+    (root / "spec" / "models").mkdir(parents=True)
+    (root / "spec" / "concept.md").write_text("the harness's", encoding="utf-8")
+    (root / "spec" / "models" / "user_spec.rb").write_text("mine", encoding="utf-8")
+
+    with pytest.raises(ProjectNotReady, match="user_spec") as raised:
+        Workspace(root).ensure_repo()
+
+    assert "concept.md" not in str(raised.value)

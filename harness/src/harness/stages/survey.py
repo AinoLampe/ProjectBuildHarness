@@ -10,7 +10,8 @@ journals, when a decision is recorded).
 
 import json
 from collections import Counter
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
@@ -27,6 +28,12 @@ from harness.folder import ProjectFolder
 from harness.journal import DecisionRecord, record_decision
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.stages.base import StageResult, declared_io_for
+from harness.tree import (
+    HARNESS_SPEC_ENTRIES,
+    MANIFESTS,
+    has_own_spec_folder,
+    project_files,
+)
 
 # Files/directories at the project root that belong to the harness itself.
 HARNESS_OWNED = frozenset(
@@ -39,32 +46,6 @@ HARNESS_OWNED = frozenset(
         "tickets.zip",
         ".git",  # version-control metadata is not project content
     }
-)
-DEFAULT_EXCLUDES = frozenset(
-    {
-        "spec",
-        "journal",
-        ".git",
-        ".venv",
-        "venv",
-        "node_modules",
-        "__pycache__",
-        ".ruff_cache",
-        ".pytest_cache",
-    }
-)
-_MANIFESTS = (
-    "pyproject.toml",
-    "setup.py",
-    "requirements.txt",
-    "package.json",
-    "Cargo.toml",
-    "go.mod",
-    "pom.xml",
-    "build.gradle",
-    "Gemfile",
-    "composer.json",
-    "Makefile",
 )
 _CHECKS_BY_MANIFEST = {
     "pyproject.toml": ["pytest", "ruff check .", "pyright"],
@@ -98,18 +79,9 @@ _TEST_DIR_NAMES = frozenset({"tests", "test", "__tests__", "spec", "e2e"})
 
 def is_greenfield(root: Path) -> bool:
     """True when `root` holds nothing but harness-owned files."""
-    return all(entry.name in HARNESS_OWNED for entry in root.iterdir()) if root.is_dir() else True
-
-
-def _walk(root: Path, exclude: frozenset[str]) -> list[Path]:
-    files: list[Path] = []
-    for path in sorted(root.rglob("*")):
-        relative = path.relative_to(root)
-        if any(part in exclude for part in relative.parts):
-            continue
-        if path.is_file():
-            files.append(path)
-    return files
+    if not root.is_dir():
+        return True
+    return not has_own_spec_folder(root) and all(e.name in HARNESS_OWNED for e in root.iterdir())
 
 
 def _count_lines(path: Path) -> int:
@@ -119,9 +91,9 @@ def _count_lines(path: Path) -> int:
         return 0
 
 
-def build_inventory(root: Path, *, exclude: frozenset[str] = DEFAULT_EXCLUDES) -> Inventory:
+def build_inventory(root: Path) -> Inventory:
     """A deterministic inventory of `root` (same tree -> same result)."""
-    files = _walk(root, exclude)
+    files = sorted(p for p in project_files(root) if p.is_file())
     directories: Counter[str] = Counter()
     root_files: list[str] = []
     languages: Counter[str] = Counter()
@@ -135,7 +107,7 @@ def build_inventory(root: Path, *, exclude: frozenset[str] = DEFAULT_EXCLUDES) -
             root_files.append(parts[0])
         else:
             directories[parts[0]] += 1
-        if path.name in _MANIFESTS:
+        if path.name in MANIFESTS:
             manifests.add(relative.as_posix())
         for index, part in enumerate(parts[:-1]):
             if part in _TEST_DIR_NAMES:
@@ -233,6 +205,7 @@ class SurveyStage:
     prompt_version: str = DEFAULT_TEMPLATE_VERSION
     template_dir: Path | None = None
     regeneration_feedback: str | None = None
+    warn: Callable[[str], None] = field(default=lambda _message: None)
 
     @property
     def inputs(self) -> list[Path]:
@@ -264,6 +237,13 @@ class SurveyStage:
         self, folder: ProjectFolder, adapter: InspectorAdapter, rendered_prompt: str
     ) -> StageResult:
         guard = declared_io_for(self, folder)
+        if has_own_spec_folder(folder.root):
+            self.warn(
+                "the project has a folder `spec/` of its own, and the harness writes its "
+                "specification there too. It leaves your files alone, but a file of yours "
+                f"named like one of its own ({', '.join(sorted(HARNESS_SPEC_ENTRIES))}) "
+                "would be overwritten."
+            )
         detected_greenfield = is_greenfield(folder.root)
         effective_greenfield = (
             detected_greenfield if self.mode == "auto" else self.mode == "greenfield"

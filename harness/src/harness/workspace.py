@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from harness.core.errors import HarnessError
+from harness.tree import is_harness_spec_entry
 
 INTEGRATION_BRANCH = "harness/integration"
 UNIT_BRANCH_PREFIX = "harness/unit-"
@@ -34,7 +35,7 @@ _EXCLUDED = (
     ".mypy_cache/",
 )
 # what the harness writes itself; not the user's unfinished work (PBH-59)
-_HARNESS_DIRS = re.compile(r"(spec|journal|tests/e2e/E\d{2})/")
+_HARNESS_DIRS = re.compile(r"(journal|tests/e2e/E\d{2})/")
 _HARNESS_FILES = ("harness.config.yaml", "requirements.md", "instructions.md", "tickets.zip")
 _SECRET_NAMES = frozenset(
     {
@@ -220,6 +221,9 @@ class Workspace:
                 next(entries, None)  # the name it had before
             if status == "??" and is_secret(path):
                 continue
+            top, _, below = path.partition("/")
+            if top == "spec" and is_harness_spec_entry(below.partition("/")[0]):
+                continue  # the project may have `spec/` files of its own (PBH-67)
             if path in _HARNESS_FILES or _HARNESS_DIRS.match(path):
                 continue
             if (self.root / path).resolve() in self._input_files:

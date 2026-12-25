@@ -9,6 +9,8 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from harness.tree import is_harness_spec_entry
+
 _DIRS = ("spec", "journal")
 _FILES = ("harness.config.yaml", "requirements.md", "instructions.md")
 # the harness appends to it while a call runs: it may only grow
@@ -167,6 +169,9 @@ def _walk(root: Path, allowed: Path | None) -> tuple[list[str], list[str]]:
 
     def add(path: Path) -> None:
         name = path.relative_to(root).as_posix()
+        parts = name.split("/")
+        if parts[0] == "spec" and len(parts) > 1 and not is_harness_spec_entry(parts[1]):
+            return  # the project's own `spec/` files (PBH-67)
         if name == _KEPT and path.is_dir() and not path.is_symlink():
             return
         if name.startswith(f"{_KEPT}/"):
