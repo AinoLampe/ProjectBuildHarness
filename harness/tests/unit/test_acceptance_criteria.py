@@ -34,3 +34,17 @@ def test_sub_headings_and_code_within_the_criteria_are_kept() -> None:
 
 def test_a_ticket_without_the_section_says_so() -> None:
     assert extract(_ticket("### Goal\nx")).startswith("(no explicit")
+
+
+@pytest.mark.parametrize(
+    "criteria",
+    [
+        "### Tests\n- a\n### Behaviour\n- b",
+        "- ```make test``` passes",
+        "~~~sh\n# a comment\n~~~",
+    ],
+)
+def test_other_shapes_of_criteria_are_kept_whole(criteria: str) -> None:
+    body = f"## Goal\n```x``` y\n\n##Acceptance criteria\n{criteria}"
+
+    assert extract(_ticket(body)) == criteria

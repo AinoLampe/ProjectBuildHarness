@@ -27,11 +27,11 @@ from harness.contracts import (
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.sandbox import CommandResult
 
-_HEADING_RE = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
-# the other sections of a ticket (`epic_tickets.md`, `render_ticket_md`)
-_TICKET_SECTIONS = frozenset(
-    {"goal", "creates/changes", "out of scope", "epic", "phase", "tests", "connections"}
-)
+_HEADING_RE = re.compile(r"^(#{2,6}|#(?=\s))\s*(.*?)\s*#*\s*$")
+_FENCE_RE = re.compile(r"\s*(```[^`]*|~~~.*)$")  # not an inline ```span```
+# sections that follow the criteria even when written at a deeper level; the
+# harness renders `Epic` first after the body (`render_ticket_md`)
+_TICKET_SECTIONS = frozenset({"creates/changes", "out of scope", "epic"})
 
 
 def _extract_acceptance_criteria(ticket_text: str) -> str:
@@ -44,7 +44,7 @@ def _extract_acceptance_criteria(ticket_text: str) -> str:
     fenced = False
     for line in ticket_text.splitlines():
         heading = None if fenced else _HEADING_RE.match(line)
-        if line.lstrip().startswith("```"):
+        if _FENCE_RE.match(line):
             fenced = not fenced
         if heading is not None:
             depth, title = len(heading[1]), heading[2].rstrip(":").lower()

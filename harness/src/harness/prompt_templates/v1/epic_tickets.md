@@ -29,7 +29,7 @@ Rules:
   {{next_ticket_number}}; continue in steps of 10 (`010`, `020`, ...).
 - `epic` is `{{epic_id}}` for every ticket here.
 - `body` holds the Goal, Creates/changes, Acceptance criteria and Out of scope sections as
-  markdown. Do **not** write Epic, Tests or Connections sections in it; the harness renders
+  markdown; group within a section with `####` headings. Do **not** write Epic, Tests or Connections sections in it; the harness renders
   them from the structured fields.
 - `tests` lists at least one test file or directory path per ticket — the tests that prove
   this ticket (written test-first).
