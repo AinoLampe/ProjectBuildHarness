@@ -342,6 +342,16 @@ def run(
         )
         raise typer.Exit(code=6)
 
+    if result.halted and result.halt_reason == "call_failed":
+        typer.echo("Stopped — a model call failed:")
+        for warning in result.warnings:
+            typer.echo(f"  - {warning}")
+        typer.echo(
+            "No review round was used. Fix the cause, then run `harness run "
+            f"--project {project}` again to resume."
+        )
+        raise typer.Exit(code=8)
+
     if result.halted and result.halt_reason == "setup_error":
         typer.echo("Stopped — the container setup does not work:")
         for warning in result.warnings:
@@ -658,6 +668,9 @@ def survey_command(
     except UsageLimitReached as limit:
         typer.echo(f"Paused — the Claude subscription limit was reached: {limit}", err=True)
         raise typer.Exit(code=6) from limit
+    except AdapterError as exc:
+        typer.echo(f"The survey call failed: {exc}", err=True)
+        raise typer.Exit(code=8) from exc
     typer.echo(folder.read_text(folder.spec_project_state_md) or "")
 
 

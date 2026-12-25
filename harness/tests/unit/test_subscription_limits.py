@@ -13,7 +13,7 @@ from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.adapters.text import GenerationResult
 from harness.budget import BudgetGuard
 from harness.cli import app
-from harness.core.errors import AdapterError, BudgetExceeded
+from harness.core.errors import AdapterError, AgentCallFailed, BudgetExceeded
 from harness.journal import RunLogEntry, append_run_log, read_decisions, read_progress, read_run_log
 from harness.orchestrator import OrchestratorResult
 from harness.sandbox import Sandbox
@@ -192,7 +192,9 @@ def test_agent_detects_limits_in_stderr_of_a_non_json_failure(tmp_path: Path) ->
 
 def test_agent_ordinary_failures_and_successes_are_not_limits(tmp_path: Path) -> None:
     ordinary = Queue(done(limited("tests failed"), 1))
-    assert agent(tmp_path, ordinary, []).inspect("look").success is False
+    with pytest.raises(AgentCallFailed, match="tests failed"):
+        agent(tmp_path, ordinary, []).inspect("look")
+    assert ordinary.calls == 1
     chatty = json.dumps({"is_error": False, "result": "see rate limit docs", "usage": {}})
     assert agent(tmp_path, Queue(done(chatty)), []).inspect("look").success is True
     with pytest.raises(AdapterError, match="non-JSON"):
@@ -201,8 +203,8 @@ def test_agent_ordinary_failures_and_successes_are_not_limits(tmp_path: Path) ->
 
 def test_api_mode_agent_does_not_interpret_limits(tmp_path: Path) -> None:
     queue = Queue(done(limited("Claude AI usage limit reached|1767225600"), 1))
-    result = agent(tmp_path, queue, [], subscription=False).inspect("look")
-    assert result.success is False  # unchanged v0 behaviour
+    with pytest.raises(AgentCallFailed, match="usage limit reached"):
+        agent(tmp_path, queue, [], subscription=False).inspect("look")
     assert queue.calls == 1
 
 

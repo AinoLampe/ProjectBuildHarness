@@ -14,7 +14,6 @@ complete.
 """
 
 import json
-import re
 import subprocess
 import tempfile
 import time
@@ -26,6 +25,7 @@ from harness.adapters.claude_cli import (
     RATE_LIMIT_RETRIES,
     UsageLimitReached,
     detect_usage_limit,
+    is_transient_error,
     rate_limit_delay_s,
     scrubbed_env,
 )
@@ -40,9 +40,6 @@ TextProcessRunner = Callable[
 
 _MAX_ATTEMPTS = 3
 _BACKOFF_BASE_S = 1.0
-_TRANSIENT_RE = re.compile(
-    r"API Error: 5\d\d|connection error|ECONNRESET|ETIMEDOUT|socket hang up", re.IGNORECASE
-)
 _TRUNCATION_MARKERS = ("max_tokens", "max_output")
 
 
@@ -187,7 +184,7 @@ class ClaudeCodeTextAdapter:
             limit = detect_usage_limit(reason, completed.stderr)
             if limit is not None:
                 raise limit
-            if _TRANSIENT_RE.search(reason):
+            if is_transient_error(reason):
                 raise _Transient(reason[:300])
             raise AdapterError(f"claude -p reported an error: {reason[:500]}")
         return envelope

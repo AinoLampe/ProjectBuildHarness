@@ -81,6 +81,9 @@ _RATE_LIMIT_RE = re.compile(
     r"rate_limit_error|API Error: (?:429|529)|overloaded_error|too many requests",
     re.IGNORECASE,
 )
+_TRANSIENT_RE = re.compile(
+    r"API Error: 5\d\d|connection error|ECONNRESET|ETIMEDOUT|socket hang up", re.IGNORECASE
+)
 _EPOCH_RE = re.compile(r"\|\s*(\d{9,13})\b")
 _RESETS_RE = re.compile(r"resets?\s*(?:at\s*)?([^\n.|]{1,40})", re.IGNORECASE)
 
@@ -120,6 +123,12 @@ def detect_usage_limit(*texts: str) -> UsageLimitReached | None:
     return UsageLimitReached(
         f"Claude subscription {label} reached{when} ({excerpt})", kind=kind, resets_at=resets_at
     )
+
+
+def is_transient_error(text: str) -> bool:
+    """A server or connection error that is worth retrying (rate limits are
+    recognised by `detect_usage_limit`)."""
+    return _TRANSIENT_RE.search(text) is not None
 
 
 def rate_limit_delay_s(attempt: int) -> float:

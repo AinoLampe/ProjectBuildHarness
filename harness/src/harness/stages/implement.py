@@ -25,7 +25,7 @@ from harness.contracts import (
     parse_structured,
 )
 from harness.core.clock import Clock
-from harness.core.errors import EscalationRequired, StageError
+from harness.core.errors import AgentCallFailed, EscalationRequired, StageError
 from harness.dag import (
     TicketNode,
     normalise_ticket_id,
@@ -708,6 +708,11 @@ class ImplementStage:
             watched = unit.watch_dir or workdir
             before = snapshot_tree(watched)
             agent_result = adapter.run(workdir, prompt, self.sandbox)
+            if not agent_result.success:
+                # PBH-42: a failed call is not a piece of work to review
+                raise AgentCallFailed(
+                    f"{unit.unit_id}: the implementer call failed: {agent_result.summary}"
+                )
             changed = diff_changed_paths(before, snapshot_tree(watched))
             agent_summary = agent_result.summary
 

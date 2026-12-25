@@ -10,7 +10,7 @@ import pytest
 
 from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.adapters.coding import CodingAgentAdapter
-from harness.core.errors import AdapterError
+from harness.core.errors import AdapterError, AgentCallFailed
 from harness.sandbox import Sandbox
 from tests.contract.coding_contract import CodingAgentContract
 
@@ -99,10 +99,10 @@ def test_run_reports_failure_when_the_envelope_marks_is_error(tmp_path: Path) ->
         }
     )
     adapter = _adapter_with_stdout(payload)
-    result = adapter.run(tmp_path, "prompt", Sandbox(root=tmp_path))
+    with pytest.raises(AgentCallFailed, match="something went wrong") as raised:
+        adapter.run(tmp_path, "prompt", Sandbox(root=tmp_path))
 
-    assert result.success is False
-    assert result.summary == "something went wrong"
+    assert raised.value.cost_usd == 0.01
 
 
 def test_run_command_includes_a_bash_deny_list(tmp_path: Path) -> None:
