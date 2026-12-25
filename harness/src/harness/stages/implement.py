@@ -80,6 +80,7 @@ from harness.stages.review import (
     GateResult,
     ObjectiveResult,
     ReviewerAdapter,
+    clip_output,
     render_ledger,
     report_finding,
     run_epic_gate_checks,
@@ -1141,9 +1142,9 @@ class ImplementStage:
         checks = self._checks
         if checks is None:
             lint = self.sandbox.run(["ruff", "check", rel])
-            lint_output = f"$ ruff check {rel}\n{lint.stdout}{lint.stderr}"
+            lint_output = f"$ ruff check {rel}\n{clip_output(lint.stdout, lint.stderr)}"
             lint_exit = lint.exit_code
-            lint_details = lint.stdout + lint.stderr
+            lint_details = clip_output(lint.stdout, lint.stderr)
             baseline_command = ["pytest", rel]
         else:
             # a declared toolchain has no path-scoped lint command to run

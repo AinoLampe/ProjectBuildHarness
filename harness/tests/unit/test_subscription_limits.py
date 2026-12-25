@@ -134,7 +134,9 @@ class Queue:
         self.outcomes = list(outcomes)
         self.calls = 0
 
-    def __call__(self, command: list[str], cwd: Path) -> "subprocess.CompletedProcess[str]":
+    def __call__(
+        self, command: list[str], cwd: Path, _stdin: str
+    ) -> "subprocess.CompletedProcess[str]":
         self.calls += 1
         return self.outcomes.pop(0) if len(self.outcomes) > 1 else self.outcomes[0]
 

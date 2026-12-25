@@ -64,7 +64,10 @@ _DISALLOWED_BASH_PATTERNS = (
     "Bash(curl * | bash)",
 )
 
-ProcessRunner = Callable[[list[str], Path], "subprocess.CompletedProcess[str]"]
+# (command, cwd, stdin text) -> completed process. The prompt travels on stdin:
+# as an argument it is limited to 128 KiB on Linux and ~32,000 characters on
+# Windows, and other users could read it in the process list (PBH-49).
+ProcessRunner = Callable[[list[str], Path, str], "subprocess.CompletedProcess[str]"]
 
 # `claude -p --output-format json` emits one JSON envelope: {"type": "result",
 # "subtype": "success" | "error_*", "is_error": bool, "result": "<final text>",
@@ -120,12 +123,15 @@ def _make_default_process_runner(timeout_s: float, *, subscription: bool = False
     """`subscription`: run with the API credentials removed from the
     environment, so `claude` uses the subscription login (PBH-3)."""
 
-    def runner(command: list[str], cwd: Path) -> "subprocess.CompletedProcess[str]":
+    def runner(command: list[str], cwd: Path, stdin: str) -> "subprocess.CompletedProcess[str]":
         return subprocess.run(  # noqa: S603 -- command is built, not user-shell input
             command,
             cwd=cwd,
+            input=stdin,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=timeout_s,
             env=scrubbed_env() if subscription else None,
@@ -210,7 +216,6 @@ class ClaudeCodeAdapter:
         command = [
             "claude",
             "-p",
-            prompt,
             "--permission-mode",
             "dontAsk",
             "--allowedTools",
@@ -222,7 +227,7 @@ class ClaudeCodeAdapter:
             "--output-format",
             "json",
         ]
-        completed = self._invoke(command, workdir, sandbox)
+        completed = self._invoke(command, prompt, workdir, sandbox)
         envelope = self._parse_json_or_raise(completed.stdout)
 
         return AgentResult(
@@ -238,7 +243,6 @@ class ClaudeCodeAdapter:
         command = [
             "claude",
             "-p",
-            prompt,
             "--permission-mode",
             "dontAsk",
             "--allowedTools",
@@ -248,7 +252,7 @@ class ClaudeCodeAdapter:
             "--output-format",
             "json",
         ]
-        completed = self._invoke(command, self.project_root)
+        completed = self._invoke(command, prompt, self.project_root)
         envelope = self._parse_json_or_raise(completed.stdout)
         return AgentResult(
             success=not envelope_is_error(envelope),
@@ -288,11 +292,14 @@ class ClaudeCodeAdapter:
                 f"the in-container agent runs at the project root ({sandbox.root}), not {cwd}"
             )
         return sandbox.build_docker_command(
-            command, network=sandbox.agent_network, env=self.agent_env_passthrough
+            command,
+            network=sandbox.agent_network,
+            env=self.agent_env_passthrough,
+            stdin=True,
         )
 
     def _invoke(
-        self, command: list[str], cwd: Path, sandbox: Sandbox | None = None
+        self, command: list[str], prompt: str, cwd: Path, sandbox: Sandbox | None = None
     ) -> "subprocess.CompletedProcess[str]":
         assert self.process_runner is not None  # guaranteed by __post_init__
         box: Sandbox | None = None
@@ -303,7 +310,7 @@ class ClaudeCodeAdapter:
         for attempt in range(RATE_LIMIT_RETRIES + 1):
             last = attempt == RATE_LIMIT_RETRIES
             try:
-                completed = self.process_runner(command, cwd)
+                completed = self.process_runner(command, cwd, prompt)
             except subprocess.TimeoutExpired as exc:
                 raise AgentCallFailed(
                     f"claude -p timed out after {self.command_timeout_s}s"

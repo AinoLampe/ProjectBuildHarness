@@ -99,7 +99,7 @@ def test_a_missing_python_module_is_a_setup_error(
 def test_the_in_container_agent_reports_docker_errors_as_setup_errors(
     tmp_path: Path, call: str
 ) -> None:
-    def _runner(argv: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
+    def _runner(argv: list[str], cwd: Path, _stdin: str) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(argv, 125, "", "docker: Error response from daemon: x")
 
     box = Sandbox(root=tmp_path)

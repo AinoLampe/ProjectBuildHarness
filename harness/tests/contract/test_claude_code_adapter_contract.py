@@ -33,7 +33,9 @@ class TestClaudeCodeAdapterContract(CodingAgentContract):
             }
         )
 
-        def fake_runner(command: list[str], cwd: Path) -> "subprocess.CompletedProcess[str]":
+        def fake_runner(
+            command: list[str], cwd: Path, _stdin: str
+        ) -> "subprocess.CompletedProcess[str]":
             return _completed(payload)
 
         return ClaudeCodeAdapter(
@@ -44,7 +46,9 @@ class TestClaudeCodeAdapterContract(CodingAgentContract):
         )
 
     def make_failing_adapter(self) -> CodingAgentAdapter:
-        def failing_runner(command: list[str], cwd: Path) -> "subprocess.CompletedProcess[str]":
+        def failing_runner(
+            command: list[str], cwd: Path, _stdin: str
+        ) -> "subprocess.CompletedProcess[str]":
             raise OSError("claude binary not found")
 
         return ClaudeCodeAdapter(
@@ -56,7 +60,9 @@ class TestClaudeCodeAdapterContract(CodingAgentContract):
 
 
 def _adapter_with_stdout(stdout: str) -> ClaudeCodeAdapter:
-    def fake_runner(command: list[str], cwd: Path) -> "subprocess.CompletedProcess[str]":
+    def fake_runner(
+        command: list[str], cwd: Path, _stdin: str
+    ) -> "subprocess.CompletedProcess[str]":
         return _completed(stdout)
 
     return ClaudeCodeAdapter(
@@ -108,7 +114,9 @@ def test_run_reports_failure_when_the_envelope_marks_is_error(tmp_path: Path) ->
 def test_run_command_includes_a_bash_deny_list(tmp_path: Path) -> None:
     recorded: list[list[str]] = []
 
-    def recording_runner(command: list[str], cwd: Path) -> "subprocess.CompletedProcess[str]":
+    def recording_runner(
+        command: list[str], cwd: Path, _stdin: str
+    ) -> "subprocess.CompletedProcess[str]":
         recorded.append(command)
         return _completed(
             json.dumps(
@@ -138,7 +146,9 @@ def test_run_command_includes_a_bash_deny_list(tmp_path: Path) -> None:
 
 
 def test_invoke_wraps_a_timeout_as_adapter_error(tmp_path: Path) -> None:
-    def timing_out_runner(command: list[str], cwd: Path) -> "subprocess.CompletedProcess[str]":
+    def timing_out_runner(
+        command: list[str], cwd: Path, _stdin: str
+    ) -> "subprocess.CompletedProcess[str]":
         raise subprocess.TimeoutExpired(cmd=command, timeout=1800.0)
 
     adapter = ClaudeCodeAdapter(

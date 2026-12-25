@@ -32,8 +32,12 @@ def make_adapter_recording_commands(
 ) -> tuple[ClaudeCodeAdapter, list[list[str]]]:
     recorded: list[list[str]] = []
 
-    def recording_runner(command: list[str], cwd: Path) -> "subprocess.CompletedProcess[str]":
-        recorded.append(command)
+    def recording_runner(
+        command: list[str], cwd: Path, stdin: str
+    ) -> "subprocess.CompletedProcess[str]":
+        # the prompt travels on stdin (PBH-49); keep it next to its argv
+        assert stdin not in command
+        recorded.append([*command, stdin])
         return subprocess.CompletedProcess(args=[], returncode=0, stdout=stdout, stderr="")
 
     adapter = ClaudeCodeAdapter(
@@ -95,7 +99,7 @@ def test_review_uses_the_configured_review_model_and_exact_prompt() -> None:
 
     command = recorded[0]
     assert command[command.index("--model") + 1] == "claude-opus-4-8"
-    assert command[command.index("-p") + 1] == "the exact orchestrator prompt"
+    assert command[-1] == "the exact orchestrator prompt"
 
 
 def test_review_returns_a_passing_ledger() -> None:
@@ -162,7 +166,7 @@ def test_inspect_is_read_only_fresh_and_uses_the_review_model() -> None:
     tools = command[command.index("--allowedTools") + 1]
     assert set(tools.split(",")) == {"Read", "Glob", "Grep"}
     assert command[command.index("--model") + 1] == "claude-opus-4-8"
-    assert command[command.index("-p") + 1] == "survey this"
+    assert command[-1] == "survey this"
     assert result.success is True
     assert result.summary == "summary text"
     assert result.cost_usd == 0.01

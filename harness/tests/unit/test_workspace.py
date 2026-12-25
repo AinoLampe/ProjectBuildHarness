@@ -185,7 +185,7 @@ def test_claude_adapter_with_root_moves_review_cwd_and_sandbox(root: Path) -> No
 
     calls: list[Path] = []
 
-    def runner(command: list[str], cwd: Path) -> "subprocess.CompletedProcess[str]":
+    def runner(command: list[str], cwd: Path, _stdin: str) -> "subprocess.CompletedProcess[str]":
         calls.append(cwd)
         return subprocess.CompletedProcess(command, 0, '{"result": "x", "is_error": false}', "")
 

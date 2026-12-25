@@ -175,15 +175,19 @@ class Sandbox:
         *,
         network: list[str] | None = None,
         env: list[str] | None = None,
+        stdin: bool = False,
     ) -> list[str]:
         """Construct (without executing) the `docker run` invocation for
         `command`, scoped to this sandbox's root and image. `network`
         overrides the instance policy for this invocation (`[]` -> `--network
         none`; non-empty -> the default bridge network); `env` names host
         environment variables to pass through (`-e KEY`, value taken from the
-        host environment by Docker — never placed in the argv)."""
+        host environment by Docker — never placed in the argv). `stdin` keeps
+        the container's standard input open (`-i`)."""
         effective_network = self._network if network is None else network
         docker_command = ["docker", "run"]
+        if stdin:
+            docker_command.append("-i")
         if self._ephemeral:
             docker_command.append("--rm")
         if _is_default_image(self._container_image):
