@@ -131,6 +131,14 @@ def test_tickets_run_in_build_order(tmp_path: Path) -> None:
     assert prompts[1].count("T-020") >= 1
 
 
+def _resolving(reason: str) -> ReviewResult:
+    """A passing review that closes the finding of the round before."""
+    result = review_result(passed=True, reasons=[reason], usage=TokenUsage(0, 0))
+    closed = result.findings.findings[0].model_copy(update={"status": "resolved"})
+    ledger = result.findings.model_copy(update={"findings": [closed]})
+    return ReviewResult(findings=ledger, usage=result.usage)
+
+
 def test_retry_then_success(tmp_path: Path) -> None:
     folder, version = setup_project(tmp_path)
     coding_agent = FakeCodingAgent(
@@ -139,7 +147,7 @@ def test_retry_then_success(tmp_path: Path) -> None:
     reviewer = FakeReviewerAdapter(
         verdicts=[
             review_result(passed=False, reasons=["fix it"], usage=TokenUsage(0, 0)),
-            review_result(passed=True, reasons=[], usage=TokenUsage(0, 0)),
+            _resolving("fix it"),
         ]
     )
     stage = make_stage(folder, version, max_review_rounds=3)
