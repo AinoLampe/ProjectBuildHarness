@@ -332,14 +332,25 @@ class EscalationRecord(BaseModel):
     context: str
     resolution: str | None = None
     increment: str | None = None
+    # the build (tickets) it was raised for, see `build_number` (PBH-46)
+    build: int | None = None
     # the open findings ledger and numbered proposals (T-660)
     ledger: list[Finding] = []
     proposals: list[Proposal] = []
 
 
+def build_number(folder: ProjectFolder) -> int:
+    """How often the increment's tickets were written anew or set up to be
+    implemented again (`journal/build.json`, written by `completion`)."""
+    raw = folder.read_json(folder.journal_dir / "build.json", required=False)
+    return cast("dict[str, int]", raw).get("number", 0) if raw else 0
+
+
 @_serialised
 def record_escalation(folder: ProjectFolder, record: EscalationRecord) -> None:
     record = _stamped(folder, record)
+    if record.build is None:
+        record = record.model_copy(update={"build": build_number(folder)})
     records = read_escalations(folder)
     records.append(record)
     folder.write_json_atomic(
@@ -376,8 +387,20 @@ def latest_escalation_for(folder: ProjectFolder, ticket: str | None) -> Escalati
     """The most recent escalation for `ticket` (or the most recent
     run-level escalation, if `ticket` is `None`) — `None` if there has
     never been one. Check `.resolution is None` to see if it's still open."""
-    matching = [r for r in read_escalations(folder) if r.ticket == ticket]
+    matching = [r for r in current_escalations(folder) if r.ticket == ticket]
     return matching[-1] if matching else None
+
+
+def current_escalations(folder: ProjectFolder) -> list[EscalationRecord]:
+    """The escalations of the active increment's current build. Older ones stay
+    in the journal but are about tickets that no longer exist, even where the
+    ids are the same (PBH-46)."""
+    increment, build = active_increment(folder), build_number(folder)
+    return [
+        r
+        for r in read_escalations(folder)
+        if r.increment in (None, increment) and (r.build or 0) == build
+    ]
 
 
 @_serialised
@@ -550,7 +573,7 @@ def open_escalations(folder: ProjectFolder) -> list[EscalationRecord]:
     """Escalations still awaiting a human: the latest record per ticket (or
     the run-level one) when it carries no resolution."""
     latest: dict[str | None, EscalationRecord] = {}
-    for record in read_escalations(folder):
+    for record in current_escalations(folder):
         latest[record.ticket] = record
     return [r for r in latest.values() if r.resolution is None]
 

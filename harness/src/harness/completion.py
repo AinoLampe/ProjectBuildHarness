@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import cast
 
 from harness.folder import ProjectFolder
-from harness.journal import archive_rounds, read_progress
+from harness.journal import archive_rounds, build_number, read_progress
 
 _UNFINISHED = "unfinished-stages.json"
 _BUILD = "build.json"
@@ -93,7 +93,8 @@ def finish_set_aside(folder: ProjectFolder) -> None:
         if source.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(source), str(target))
-    folder.write_json_atomic(folder.journal_dir / _BUILD, {"units": record.get("units", [])})
+    del record["pending"]
+    folder.write_json_atomic(folder.journal_dir / _BUILD, record)
 
 
 def _move(folder: ProjectFolder, paths: list[Path], units: set[str], destination: Path) -> None:
@@ -104,6 +105,7 @@ def _move(folder: ProjectFolder, paths: list[Path], units: set[str], destination
     folder.write_json_atomic(
         folder.journal_dir / _BUILD,
         {
+            **_record(folder),
             "units": sorted(built_units(folder) | units),
             # written before the first move, so that it can be completed
             "pending": {
@@ -115,11 +117,18 @@ def _move(folder: ProjectFolder, paths: list[Path], units: set[str], destination
     finish_set_aside(folder)
 
 
-def set_aside_results(folder: ProjectFolder, destination: Path) -> bool:
+def set_aside_results(
+    folder: ProjectFolder, destination: Path, *, new_tickets: bool = False
+) -> bool:
     """Move every unit result (progress, review rounds, activated acceptance
     tests) to `destination`, so that all units are implemented again.
-    Returns whether there was anything to move."""
+    Returns whether there was anything to move. With `new_tickets` a new build
+    starts either way: escalations raised before no longer apply (PBH-46)."""
     finish_set_aside(folder)
+    if new_tickets:
+        folder.write_json_atomic(
+            folder.journal_dir / _BUILD, {**_record(folder), "number": build_number(folder) + 1}
+        )
     epics = folder.journal_epics_dir
     results = [
         path
