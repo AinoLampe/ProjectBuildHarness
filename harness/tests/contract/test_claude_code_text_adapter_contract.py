@@ -239,7 +239,7 @@ def test_default_runner_passes_stdin_cwd_and_env(
         seen.update(kwargs)
         return completed(envelope())
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr("harness.adapters.claude_code_text.run_process", fake_run)
     adapter = ClaudeCodeTextAdapter("opus", environ={"ANTHROPIC_API_KEY": "k", "X": "1"})
     adapter.generate("hello", {})
     assert seen["input"] == "hello"

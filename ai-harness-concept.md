@@ -725,6 +725,11 @@ collected" are returned to the test writer as a finding. Other test tools only t
 success from failure (also `make test` or `tox`, even if they run pytest), so for them every non-zero exit code (except the setup codes
 above) counts as red.
 
+**Time limits and stopping.** Every Claude call, test command and container has a time
+limit. When it expires, and on Ctrl-C or SIGTERM, the whole process tree is ended and the
+container removed. A test command that timed out is a failed check whose output says so; a
+Claude call that timed out halts the run (`call_failed`) and the next run resumes the unit.
+
 ---
 
 ## 13. Model and agent pluggability

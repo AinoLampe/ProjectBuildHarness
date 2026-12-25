@@ -96,6 +96,8 @@ def _capture_subprocess_env(monkeypatch: pytest.MonkeyPatch) -> list[object]:
         envs.append(kwargs.get("env"))
         return done(json.dumps({"is_error": False, "result": "ok", "usage": {}}))
 
+    monkeypatch.setattr("harness.adapters.claude_code.run_process", fake_run)
+    monkeypatch.setattr("harness.adapters.claude_code_text.run_process", fake_run)
     monkeypatch.setattr(subprocess, "run", fake_run)
     return envs
 

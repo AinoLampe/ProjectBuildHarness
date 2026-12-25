@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from harness.core.errors import SandboxError, SandboxSetupError
+from harness.processes import ProcessStopped, run_process
 
 # `docker run` exit codes that do not come from the command: 125 = Docker
 # itself failed, 126 = the command cannot be run, 127 = the command is missing.
@@ -34,6 +35,8 @@ _SETUP_EXIT_CODES = {
 # 126/127 can also come from inside a test run (a script calling something the
 # code under test has not provided yet); only Docker's own report, about the
 # command it was asked to start, is a setup problem.
+# the exit code reported for a command that was stopped at its time limit
+TIMEOUT_EXIT_CODE = 124
 _DOCKER_REPORT = "docker: Error response"
 # What the docker client prints when it cannot reach the daemon; some versions
 # exit with 1 then, like a failing test.
@@ -159,9 +162,7 @@ class Sandbox:
     def _docker(self, args: list[str], timeout_s: float) -> CommandResult:
         """A docker management command (not a `run`)."""
         try:
-            completed = subprocess.run(  # noqa: S603 -- fixed argv, no shell
-                ["docker", *args], capture_output=True, text=True, check=False, timeout=timeout_s
-            )
+            completed = run_process(["docker", *args], timeout=timeout_s)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise SandboxSetupError(
                 f"Docker cannot be used (`docker {args[0]}` failed): {exc}. "
@@ -218,9 +219,8 @@ class Sandbox:
     def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:
         """Run `command` inside the configured container. `timeout_s`
         (default: `default_timeout_s`) bounds how long an unattended run can
-        be blocked by one hung command (T-380); on expiry, raises
-        `SandboxError` naming the command and the timeout rather than
-        hanging forever."""
+        be blocked by one hung command (T-380); on expiry the container is
+        removed and the result fails with `TIMEOUT_EXIT_CODE` and a reason."""
         return self._execute(self.build_docker_command(command), command, timeout_s)
 
     def run_agent(
@@ -237,17 +237,21 @@ class Sandbox:
     ) -> CommandResult:
         effective_timeout = timeout_s if timeout_s is not None else self._default_timeout_s
         try:
-            completed = subprocess.run(  # noqa: S603 -- docker_command is built, not user-shell input
-                docker_command,
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=effective_timeout,
-            )
+            completed = run_process(docker_command, timeout=effective_timeout)
         except subprocess.TimeoutExpired as exc:
-            raise SandboxError(
-                f"sandboxed command {command} timed out after {effective_timeout}s"
-            ) from exc
+            # PBH-55: a failed check with a reason, not the end of the run
+            partial = f"{exc.stderr or ''}".strip()
+            reason = (
+                f"the command {' '.join(command)} timed out after {effective_timeout}s "
+                "and was stopped"
+            )
+            return CommandResult(
+                exit_code=TIMEOUT_EXIT_CODE,
+                stdout=f"{exc.output or ''}",
+                stderr=f"{partial}\n{reason}".lstrip(),
+            )
+        except ProcessStopped as exc:
+            raise SandboxError(f"sandboxed command {command} was stopped") from exc
         except OSError as exc:
             raise SandboxSetupError(f"failed to run sandboxed command via Docker: {exc}") from exc
 

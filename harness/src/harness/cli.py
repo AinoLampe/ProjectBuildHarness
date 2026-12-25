@@ -59,6 +59,7 @@ from harness.journal import (
     spend_total,
 )
 from harness.orchestrator import Orchestrator
+from harness.processes import stop_on_signals
 from harness.sandbox import Sandbox
 from harness.stages.concept import check_phasing, sync_phasing
 from harness.stages.implement import (
@@ -72,6 +73,13 @@ from harness.stages.requirements import parse_ambiguity_lines, parse_requirement
 from harness.stages.survey import read_survey_mode
 
 app = typer.Typer(help="AI harness for project initialisation.")
+
+
+@app.callback()
+def _stop_commands_on_signals(ctx: typer.Context) -> None:  # pyright: ignore[reportUnusedFunction]
+    # every command: also preflight checks start processes (PBH-55)
+    ctx.with_resource(stop_on_signals())
+
 
 _STAGE_ARTIFACTS = ("requirements", "concept", "guidelines", "tickets", "implement")
 # the stages with an approval, which `harness gate` can answer

@@ -39,6 +39,7 @@ from harness.adapters.coding import AgentResult
 from harness.adapters.text import TokenUsage
 from harness.contracts import Finding, ReviewFindings, parse_structured
 from harness.core.errors import AdapterError, AgentCallFailed, StageError
+from harness.processes import run_process
 from harness.sandbox import Sandbox
 
 _IMPLEMENT_TOOLS = ("Read", "Edit", "Write", "Bash", "Glob", "Grep")
@@ -124,15 +125,10 @@ def _make_default_process_runner(timeout_s: float, *, subscription: bool = False
     environment, so `claude` uses the subscription login (PBH-3)."""
 
     def runner(command: list[str], cwd: Path, stdin: str) -> "subprocess.CompletedProcess[str]":
-        return subprocess.run(  # noqa: S603 -- command is built, not user-shell input
+        return run_process(
             command,
             cwd=cwd,
             input=stdin,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
             timeout=timeout_s,
             env=scrubbed_env() if subscription else None,
         )

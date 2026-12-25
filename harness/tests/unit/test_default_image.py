@@ -45,7 +45,7 @@ def test_the_default_image_is_never_pulled(tmp_path: Path, monkeypatch: pytest.M
         calls.append(argv)
         return subprocess.CompletedProcess(argv, int(argv[1] == "image"), "", "")
 
-    monkeypatch.setattr("harness.sandbox.subprocess.run", _run)
+    monkeypatch.setattr("harness.sandbox.run_process", _run)
     with pytest.raises(SandboxSetupError, match="docker build -t harness/devcontainer"):
         REAL_PREFLIGHT(Sandbox(root=tmp_path))
     assert [c[1] for c in calls] == ["info", "image"]
@@ -70,7 +70,7 @@ def test_preflight_works_without_the_security_options_field(
     def _run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(argv, int("--format" in argv), "", "")
 
-    monkeypatch.setattr("harness.sandbox.subprocess.run", _run)
+    monkeypatch.setattr("harness.sandbox.run_process", _run)
     REAL_PREFLIGHT(Sandbox(root=tmp_path))
 
 
@@ -80,7 +80,7 @@ def test_rootless_docker_needs_the_image_user(
     def _run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(argv, 0, '["name=rootless"]', "")
 
-    monkeypatch.setattr("harness.sandbox.subprocess.run", _run)
+    monkeypatch.setattr("harness.sandbox.run_process", _run)
     with pytest.raises(SandboxSetupError, match="sandbox.user: image"):
         REAL_PREFLIGHT(Sandbox(root=tmp_path))
     REAL_PREFLIGHT(Sandbox(root=tmp_path, run_as_host_user=False))

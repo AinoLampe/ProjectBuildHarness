@@ -109,7 +109,7 @@ def test_run_wraps_a_missing_docker_binary_as_sandbox_error(
     def _raise_missing(*_args: object, **_kwargs: object) -> None:
         raise FileNotFoundError("docker not found")
 
-    monkeypatch.setattr("harness.sandbox.subprocess.run", _raise_missing)
+    monkeypatch.setattr("harness.sandbox.run_process", _raise_missing)
     with pytest.raises(SandboxError):
         sandbox.run(["echo", "hi"])
 
@@ -122,9 +122,12 @@ def test_run_raises_sandbox_error_on_timeout(
     def _raise_timeout(*_args: object, **kwargs: object) -> None:
         raise subprocess.TimeoutExpired(cmd="docker run ...", timeout=kwargs["timeout"])  # type: ignore[arg-type]
 
-    monkeypatch.setattr("harness.sandbox.subprocess.run", _raise_timeout)
-    with pytest.raises(SandboxError, match="timed out"):
-        sandbox.run(["sleep", "9999"])
+    monkeypatch.setattr("harness.sandbox.run_process", _raise_timeout)
+
+    result = sandbox.run(["sleep", "9999"])
+
+    assert result.exit_code == 124
+    assert "timed out after 5.0s and was stopped" in result.stderr
 
 
 def test_run_passes_the_configured_timeout_to_subprocess(
@@ -136,7 +139,7 @@ def test_run_passes_the_configured_timeout_to_subprocess(
         captured["timeout"] = kwargs.get("timeout")
         return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
 
-    monkeypatch.setattr("harness.sandbox.subprocess.run", _capture)
+    monkeypatch.setattr("harness.sandbox.run_process", _capture)
     sandbox = Sandbox(root=tmp_path, default_timeout_s=42.0)
     sandbox.run(["echo", "hi"])
     assert captured["timeout"] == 42.0
