@@ -655,7 +655,18 @@ one described above, unchanged. Turning it on is recorded as a decision.
   from the project root into every worktree (`implementation.parallel_link_paths`, default
   `.venv` and `node_modules`; entries that do not exist are skipped, paths must be relative
   and inside the project). All sessions therefore share one environment: a unit that
-  installs packages changes it for the others. Anything not listed is absent in the
+  installs packages changes it for the others.
+  A session's container mounts each of these directories read-only at the path it has on the
+  computer, so a session running tests or an agent in a container cannot change what the
+  others use; installing there, or a tool writing its cache inside `node_modules`, fails. An
+  agent running on the computer itself can still write through the link. What was installed
+  on the computer may not fit the container: a `.venv` created there points to the computer's
+  Python (and on macOS holds macOS binaries, as `node_modules` may). Then build the
+  dependencies into `sandbox.container_image` and remove the entry from
+  `parallel_link_paths`. Nothing is mounted on Windows, and `git` does not work inside a
+  session's container, because the folder's `.git` points outside it. Links from inside such a
+  directory back into the project (workspaces, editable installs) do not resolve either, and
+  nothing is mounted for a project that itself lies under `/workspace`. Anything not listed is absent in the
   worktrees, so the test image must provide it. A unit that could not be integrated keeps its work on `harness/escalated-<unit>`
   (`-2`, `-3`, ... for further attempts; no kept branch is ever overwritten).
   Merge order among units that finish at the same moment is by ticket id; otherwise it

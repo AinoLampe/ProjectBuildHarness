@@ -22,7 +22,7 @@ import json
 import os
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
@@ -217,14 +217,16 @@ class ClaudeCodeAdapter:
                 self.command_timeout_s, subscription=self.subscription
             )
 
-    def with_root(self, root: Path) -> "ClaudeCodeAdapter":
+    def with_root(self, root: Path, *, read_only: Sequence[Path] = ()) -> "ClaudeCodeAdapter":
         """A copy of this adapter working in `root` (PBH-6): `review()` /
         `inspect()` run there, and the in-container agent mounts a sandbox
         rooted there — one per parallel session's git worktree."""
         return replace(
             self,
             project_root=root,
-            sandbox=self.sandbox.for_root(root) if self.sandbox is not None else None,
+            sandbox=self.sandbox.for_root(root, read_only=read_only)
+            if self.sandbox is not None
+            else None,
         )
 
     def run(self, workdir: Path, prompt: str, sandbox: Sandbox) -> AgentResult:

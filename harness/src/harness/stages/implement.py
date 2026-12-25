@@ -549,10 +549,13 @@ class ImplementStage:
         are rooted there, while journal and spec writes still go to the
         project folder. Nothing is shared with the sequential path."""
         rooted = getattr(self.reviewer, "with_root", None)
+        linked = self._linked_into(root)
+        # an in-container reviewer needs the same mounts
+        shared = {"read_only": linked} if linked else {}
         view = replace(
             self,
-            sandbox=self.sandbox.for_root(root),
-            reviewer=rooted(root) if callable(rooted) else self.reviewer,
+            sandbox=self.sandbox.for_root(root, read_only=linked),
+            reviewer=rooted(root, **shared) if callable(rooted) else self.reviewer,
             work_root=root,
             parallel_implementation_enabled=False,
         )
@@ -560,6 +563,19 @@ class ImplementStage:
         view._rebuilt = self._rebuilt  # pyright: ignore[reportPrivateUsage]
         view._bases = self._bases  # pyright: ignore[reportPrivateUsage]
         return view
+
+    def _linked_into(self, worktree: Path) -> list[Path]:
+        """The project's dependency directories that `worktree` links to. A
+        container only sees them if they are mounted where the link points
+        (PBH-58); Windows paths cannot be mounted that way."""
+        project = self.folder.root.resolve()
+        linked: list[Path] = []
+        for entry in self.parallel_link_paths:
+            source, link = project / entry, worktree / entry
+            # only the link the harness made: an agent must not choose a mount
+            if os.name != "nt" and link.is_symlink() and Path(os.readlink(link)) == source:
+                linked.append(source)
+        return linked
 
     @property
     def inputs(self) -> list[Path]:

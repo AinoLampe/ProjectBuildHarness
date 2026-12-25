@@ -1,5 +1,6 @@
 """Fake-driven end-to-end tests for Stage 3 (T-210)."""
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -29,7 +30,7 @@ class ScriptedSandbox(Sandbox):
         super().__init__(root=root)
         self._exit_codes = exit_codes or {}
 
-    def for_root(self, root: Path) -> "ScriptedSandbox":
+    def for_root(self, root: Path, *, read_only: Sequence[Path] = ()) -> "ScriptedSandbox":
         return ScriptedSandbox(root, self._exit_codes)
 
     def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:

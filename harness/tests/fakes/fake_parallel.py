@@ -5,7 +5,7 @@ a reviewer that fails chosen units."""
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from harness.adapters.claude_code import ReviewResult
@@ -26,7 +26,7 @@ class RootSandbox(Sandbox):
         super().__init__(root=root)
         self._red = red
 
-    def for_root(self, root: Path) -> "RootSandbox":
+    def for_root(self, root: Path, *, read_only: Sequence[Path] = ()) -> "RootSandbox":
         return RootSandbox(root, self._red)
 
     def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:
