@@ -169,9 +169,9 @@ def test_feedback_on_a_drafted_concept_revises_the_draft(tmp_path: Path) -> None
     assert len(revisions) == 1 and FEEDBACK in revisions[0]
 
 
-def _edit(path: Path) -> None:
+def _edit(path: Path, note: str = "my note") -> None:
     before = path.read_text(encoding="utf-8") if path.exists() else ""
-    path.write_text(before + "\nmy note\n", encoding="utf-8")
+    path.write_text(before + f"\n{note}\n", encoding="utf-8")
 
 
 def _files(folder: ProjectFolder, stage: str) -> list[Path]:
@@ -216,3 +216,44 @@ def test_status_shows_an_edited_ticket_after_a_rejection_as_pending(tmp_path: Pa
     _edit(_files(folder, "tickets")[0])
 
     assert "  - tickets: pending" in CliRunner().invoke(app, status).stdout
+
+
+@pytest.mark.parametrize(
+    ("stage", "name", "source"),
+    [("guidelines", "checks.yaml", "guidelines.md"), ("concept", "phasing.yaml", "concept.md")],
+)
+def test_an_edit_to_a_derived_file_is_kept_as_a_copy_and_named(
+    tmp_path: Path, stage: str, name: str, source: str
+) -> None:
+    orchestrator, folder, _text_adapter = _built(tmp_path)
+    notices: list[str] = []
+    orchestrator.on_notice = notices.append
+    _reject(folder, stage)
+    _edit(folder.spec_dir / name, "# my note")
+
+    _ensure(orchestrator, folder, stage, "auto_approve")
+
+    assert any(name in notice and source in notice for notice in notices)
+    [copy] = folder.spec_invalidated_dir.glob(f"edited-*/{name}")
+    assert copy.read_text(encoding="utf-8").endswith("my note\n")
+
+
+def test_phase_waits_for_an_unused_rejection(tmp_path: Path) -> None:
+    _orchestrator, folder, _text_adapter = _built(tmp_path)
+    _reject(folder, "concept")
+    assert "implementation:\n" in CONFIG_YAML
+    folder.write_text(
+        folder.harness_config_yaml,
+        CONFIG_YAML.replace("implementation:\n", "implementation:\n  phasing: concept_decides\n"),
+    )
+    folder.write_text(
+        folder.spec_phasing_yaml,
+        "phases:\n- id: P1\n  active: true\n- id: P2\n  active: false\n",
+    )
+    before = folder.spec_phasing_yaml.read_text(encoding="utf-8")
+
+    result = CliRunner().invoke(app, ["phase", "--next", "--project", str(folder.root)])
+
+    assert result.exit_code == 1
+    assert "rejected" in result.output
+    assert folder.spec_phasing_yaml.read_text(encoding="utf-8") == before

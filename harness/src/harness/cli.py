@@ -48,6 +48,7 @@ from harness.journal import (
     RunLogEntry,
     choose_proposal,
     latest_escalation_for,
+    latest_gate_outcome,
     latest_run,
     open_escalations,
     read_decisions,
@@ -1008,6 +1009,18 @@ def phase_command(
     if target is None:
         typer.echo("no phase to activate", err=True)
         raise typer.Exit(code=1)
+
+    # activating changes these results, which would pass for an edit by the
+    # user and drop the feedback of the rejection (PBH-77)
+    for stage in ("concept", "tickets"):
+        outcome = latest_gate_outcome(folder, stage)
+        if outcome is not None and outcome.decision == "reject" and not outcome.feedback_used:
+            typer.echo(
+                f"the {stage} stage was rejected and has not been generated again yet; "
+                "run `harness run` first",
+                err=True,
+            )
+            raise typer.Exit(code=1)
 
     for candidate in phases:
         candidate["active"] = candidate is target

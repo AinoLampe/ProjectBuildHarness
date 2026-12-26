@@ -74,6 +74,7 @@ from harness.journal import (
     read_increment,
     record_decision,
     record_gate_outcome,
+    stage_files,
     write_increment,
 )
 from harness.phases import later_phase_waits, left_over_warning
@@ -934,6 +935,7 @@ class Orchestrator:
             rejected = latest_gate_outcome(self.folder, stage)
             if rejected is not None and edited_since(self.folder, stage, path, rejected):
                 feedback = None  # edited since: the user's version is gated
+                self._keep_derived_edit(stage, rejected)
         if feedback is not None or not path.exists():
             self._generate_stage(stage, generate, feedback)
         before_gate()
@@ -948,6 +950,30 @@ class Orchestrator:
             self._generate_stage(stage, generate, str(exc))
             before_gate()
             self._apply_gate_to_file(stage, path, resolve())
+
+    def _keep_derived_edit(self, stage: str, rejected: GateOutcome) -> None:
+        """`checks.yaml` and `phasing.yaml` are written from the approved
+        text, so an edit to them does not last: keep a copy and say so."""
+        derived = {
+            "guidelines": (self.folder.spec_checks_yaml, "guidelines.md"),
+            "concept": (self.folder.spec_phasing_yaml, "concept.md"),
+        }.get(stage)
+        if derived is None or rejected.files is None:
+            return
+        path, source = derived
+        name = path.relative_to(self.folder.root).as_posix()
+        if stage_files(self.folder, stage).get(name) == rejected.files.get(name):
+            return
+        if not path.is_file():
+            return
+        version = f"edited-{self.clock.now().strftime('%Y%m%dT%H%M%S%fZ')}"
+        target = self.folder.spec_invalidated_dir / version / path.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
+        self.on_notice(
+            f"{name} is written from {source}, so your change to it does not last: make it "
+            f"in {source}. A copy is in spec/.invalidated/{version}/"
+        )
 
     def _settle_concept_change(self) -> None:
         """PBH-47: ask before the concept is changed. A rejection keeps the
