@@ -55,6 +55,7 @@ from harness.journal import (
     AcceptanceBaseline,
     DecisionRecord,
     EscalationRecord,
+    PendingMerge,
     ProgressEntry,
     archive_rounds,
     clear_pending_merge,
@@ -93,7 +94,13 @@ from harness.stages.review import (
     run_review_gate,
 )
 from harness.tree import project_files
-from harness.workspace import ProjectNotReady, Workspace, unit_slug
+from harness.workspace import (
+    PENDING_BRANCH_PREFIX,
+    ProjectNotReady,
+    Workspace,
+    WorkspaceError,
+    unit_slug,
+)
 
 _CONNECTIONS_LINE_RE = re.compile(r"-\s*(depends on|blocks)\s*:\s*(.*)", re.IGNORECASE)
 _FILENAME_NUMBER_RE = re.compile(r"^(\d{3})")
@@ -1551,34 +1558,26 @@ class ImplementStage:
         Only a parallel run merges it, so a sequential one must not implement
         it again without saying so (PBH-69)."""
         workspace = Workspace(self.folder.root)
-        held: list[tuple[str, str]] = []
-        for ticket in tickets:
-            kept = read_pending_merge(self.folder, ticket)
-            if kept is None:
-                continue
-            session = workspace.pending_session(ticket, kept.base_commit)
-            if session is None:  # the user has removed or renamed the branch
-                # the journalled review rounds are about code that is not in the
-                # project: judged by them, the ticket would count as done without it
-                archive_rounds(self.folder, ticket)
-                clear_pending_merge(self.folder, ticket)
-                continue
-            if kept.basis != self._decision_key(ticket):
-                self.notify(
-                    f"the finished work of {ticket} on the branch {session.branch} was made "
-                    "before the ticket changed; the ticket is implemented again and the "
-                    "branch is kept"
-                )
-                # without the record no later parallel run deletes the branch
-                clear_pending_merge(self.folder, ticket)
-                continue
-            held.append((ticket, session.branch))
-        if not held:
-            return
+        records = [(t, read_pending_merge(self.folder, t)) for t in tickets]
+        try:
+            held = [
+                (ticket, branch)
+                for ticket, kept in records
+                if kept is not None
+                and (branch := self._held_back_branch(workspace, ticket, kept)) is not None
+            ]
+            if not held:
+                return
+            renames = "; ".join(
+                f"`git branch -m {branch} {workspace.held_back_name(ticket)}`"
+                for ticket, branch in held
+            )
+        except (WorkspaceError, OSError) as exc:
+            raise ProjectNotReady(
+                "finished work may be held back for merging, but git cannot tell; nothing "
+                f"was implemented or deleted. Repair the repository and run again: {exc}"
+            ) from exc
         names = ", ".join(f"{ticket} (branch {branch})" for ticket, branch in held)
-        renames = "; ".join(
-            f"`git branch -m {branch} held-back-{ticket}`" for ticket, branch in held
-        )
         raise ProjectNotReady(
             f"finished work is held back for merging: {names}. Only a parallel run merges it; "
             "nothing was implemented or deleted. Either switch parallel mode on again "
@@ -1586,6 +1585,31 @@ class ImplementStage:
             "or more) and run again, or, to implement it anew instead, rename the branch: "
             f"{renames}"
         )
+
+    def _held_back_branch(
+        self, workspace: Workspace, ticket: str, kept: PendingMerge
+    ) -> str | None:
+        """The branch a run has to stop for, or `None` if `ticket` is to be
+        implemented again."""
+        branch = f"{PENDING_BRANCH_PREFIX}{unit_slug(ticket)}"
+        if not workspace.has_branch(branch):
+            self.notify(
+                f"the branch {branch} with held-back work of {ticket} was removed or renamed; "
+                "the ticket is implemented again"
+            )
+        elif kept.basis != self._decision_key(ticket):
+            name = workspace.set_aside_pending(ticket)
+            self.notify(
+                f"the finished work of {ticket} was made before the ticket changed; it is "
+                f"implemented again and the earlier work is kept on {name}"
+            )
+        else:
+            return branch
+        # the journalled review rounds are about code that is not in the
+        # project: judged by them, the ticket would count as done without it
+        archive_rounds(self.folder, ticket)
+        clear_pending_merge(self.folder, ticket)
+        return None
 
     def run(
         self, folder: ProjectFolder, adapter: CodingAgentAdapter, rendered_prompt: str

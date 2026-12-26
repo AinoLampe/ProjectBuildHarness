@@ -8,7 +8,7 @@ import pytest
 from harness.adapters.claude_cli import UsageLimitReached
 from harness.folder import ProjectFolder
 from harness.stages.parallel import Integrator
-from harness.workspace import ProjectNotReady, Session, Workspace
+from harness.workspace import ProjectNotReady, Session, Workspace, WorkspaceError
 from tests.unit.test_parallel import (
     ParallelAgent,
     make_project,
@@ -68,7 +68,7 @@ def test_a_sequential_run_stops_instead_of_implementing_held_back_work_again(
     message = str(stopped.value)
     assert f"T-010 (branch {BRANCH})" in message
     assert "parallel_implementation_enabled: true" in message
-    assert f"git branch -m {BRANCH} " in message
+    assert f"git branch -m {BRANCH} harness/held-back-T-010" in message
     assert agent.calls == []  # nothing was implemented or paid for
     assert BRANCH in _branches(folder)
 
@@ -108,7 +108,69 @@ def test_held_back_work_of_an_edited_ticket_is_kept_and_announced(
         make_stage(folder, version), parallel_implementation_enabled=False, notify=told.append
     ).run(folder, agent, rendered_prompt="")
 
+    kept = "harness/held-back-T-010"
     assert "T-010" in {call[1] for call in agent.calls}
-    assert BRANCH in _branches(folder)
-    assert any(BRANCH in message and "changed" in message for message in told)
+    assert kept in _branches(folder) and BRANCH not in _branches(folder)
+    assert any(kept in message and "changed" in message for message in told)
     assert not (folder.journal_unit_dir("T-010") / "pending-merge.json").exists()
+
+    # no later parallel run touches it, also not one that merges the ticket
+    folder.write_text(ticket, (folder.read_text(ticket) or "") + "changed again\n")
+    make_stage(folder, version).run(folder, ParallelAgent({}), rendered_prompt="")
+    assert kept in _branches(folder)
+
+
+def test_a_parallel_run_keeps_the_held_back_work_of_an_edited_ticket(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder, version = _hold_back(tmp_path, monkeypatch)
+    ticket = folder.spec_tickets_dir / "010-t.md"
+    folder.write_text(ticket, (folder.read_text(ticket) or "") + "\nchanged\n")
+    told: list[str] = []
+
+    agent = ParallelAgent({})
+    replace(make_stage(folder, version), notify=told.append).run(folder, agent, rendered_prompt="")
+
+    assert "T-010" in {call[1] for call in agent.calls}
+    assert "harness/held-back-T-010" in _branches(folder)
+    assert any("harness/held-back-T-010" in message for message in told)
+
+
+def test_git_failing_is_not_taken_for_a_removed_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder, version = _hold_back(tmp_path, monkeypatch)
+
+    def broken(self: Workspace, *args: str, **kwargs: object) -> str:
+        raise WorkspaceError("detected dubious ownership")
+
+    monkeypatch.setattr(Workspace, "git", broken)
+    agent = ParallelAgent({})
+
+    with pytest.raises(ProjectNotReady, match="git cannot tell.*dubious ownership"):
+        replace(make_stage(folder, version), parallel_implementation_enabled=False).run(
+            folder, agent, rendered_prompt=""
+        )
+
+    assert agent.calls == []
+    assert (folder.journal_unit_dir("T-010") / "pending-merge.json").is_file()
+
+
+def test_other_work_under_the_pending_name_is_not_overwritten(tmp_path: Path) -> None:
+    folder, _version = make_project(tmp_path, {10: []})
+    workspace = make_workspace(folder)
+    workspace.ensure_repo()
+    base = workspace.git("rev-parse", "HEAD")
+    workspace.git("checkout", "-q", "-b", "earlier")
+    folder.write_text(folder.root / "earlier.py", "OLD\n")
+    workspace.commit_root("earlier work")
+    earlier = workspace.git("rev-parse", "HEAD")
+    workspace.git("checkout", "-q", "harness/integration")
+    workspace.keep_pending("T-010", earlier)
+
+    workspace.keep_pending("T-010", base)
+    workspace.keep_pending("T-010", base)
+
+    assert workspace.git("rev-parse", "harness/held-back-T-010") == earlier
+    assert workspace.git("rev-parse", BRANCH) == base
+    assert "harness/held-back-T-010-2" not in _branches(folder)

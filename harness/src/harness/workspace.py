@@ -8,7 +8,7 @@ current at dispatch time. Finished units are merged back by `integrate`
 (PBH-9). The harness's own bookkeeping (`journal/`) is never versioned: it is
 written only at the project root, under a lock (PBH-7).
 
-Requires the `git` binary. Sequential mode never touches this module.
+Requires the `git` binary. A sequential run only asks it about work held back for merging.
 """
 
 import os
@@ -25,6 +25,8 @@ INTEGRATION_BRANCH = "harness/integration"
 UNIT_BRANCH_PREFIX = "harness/unit-"
 ESCALATED_BRANCH_PREFIX = "harness/escalated-"
 PENDING_BRANCH_PREFIX = "harness/pending-"
+# finished work nobody will merge any more; never deleted (PBH-69)
+HELD_BACK_BRANCH_PREFIX = "harness/held-back-"
 _EXCLUDED = (
     "journal/",
     "__pycache__/",
@@ -388,7 +390,35 @@ class Workspace:
     def keep_pending(self, unit_id: str, commit: str) -> None:
         """Hold a finished, unmerged unit's work on a branch `cleanup_stale`
         does not delete."""
-        self.git("branch", "-f", f"{PENDING_BRANCH_PREFIX}{unit_slug(unit_id)}", commit)
+        branch = f"{PENDING_BRANCH_PREFIX}{unit_slug(unit_id)}"
+        # other work under this name (e.g. of an earlier build) must not be lost
+        if self.has_branch(branch) and not self._git_ok(
+            "merge-base", "--is-ancestor", branch, commit
+        ):
+            self._tell(f"earlier held-back work is now on {self.set_aside_pending(unit_id)}")
+        self.git("branch", "-f", branch, commit)
+
+    def has_branch(self, branch: str) -> bool:
+        """Raises `WorkspaceError` if git cannot tell, so that a failing git is
+        never taken for a branch that is gone."""
+        listing = self.git("for-each-ref", "--format=%(refname:short)", "refs/heads/")
+        return branch in listing.splitlines()
+
+    def held_back_name(self, unit_id: str) -> str:
+        """A free branch name for held-back work that is set aside."""
+        base = f"{HELD_BACK_BRANCH_PREFIX}{unit_slug(unit_id)}"
+        name, number = base, 1
+        while self.has_branch(name):
+            number += 1
+            name = f"{base}-{number}"
+        return name
+
+    def set_aside_pending(self, unit_id: str) -> str:
+        """Move the unit's held-back work to a branch of its own that no later
+        run touches; returns its name."""
+        name = self.held_back_name(unit_id)
+        self.git("branch", "-m", f"{PENDING_BRANCH_PREFIX}{unit_slug(unit_id)}", name)
+        return name
 
     def pending_session(self, unit_id: str, base_commit: str) -> Session | None:
         """The session to merge a kept unit from; `None` if its branch is gone."""

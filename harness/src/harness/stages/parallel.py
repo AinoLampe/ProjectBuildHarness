@@ -662,8 +662,16 @@ class _TicketScheduler:
         if kept is None:
             return None
         session = self.ws.pending_session(ticket, kept.base_commit)
-        if session is None or kept.basis != stage._decision_key(ticket):  # pyright: ignore[reportPrivateUsage]
-            self._forget_kept_work(ticket)
+        if session is None:
+            clear_pending_merge(stage.folder, ticket)
+            return None
+        if kept.basis != stage._decision_key(ticket):  # pyright: ignore[reportPrivateUsage]
+            name = self.ws.set_aside_pending(ticket)
+            clear_pending_merge(stage.folder, ticket)
+            stage.notify(
+                f"the finished work of {ticket} was made before the ticket changed; it is "
+                f"implemented again and the earlier work is kept on {name}"
+            )
             return None
         return session, DialogueOutcome(kept.report, kept.summary, kept.rounds)
 
@@ -685,8 +693,11 @@ class _TicketScheduler:
         )
 
     def _forget_kept_work(self, ticket: str) -> None:
+        """After the unit was integrated: drop what was held back for it."""
+        # a branch without a record is from an earlier build: it stays
+        if read_pending_merge(self.stage.folder, ticket) is not None:
+            self.ws.drop_pending(ticket)
         clear_pending_merge(self.stage.folder, ticket)
-        self.ws.drop_pending(ticket)
 
     def _restore_code(self, view: ImplementStage, session: Session) -> None:
         """To finish a unit on the user's decision, its session needs the code

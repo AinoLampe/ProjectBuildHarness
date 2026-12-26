@@ -664,8 +664,9 @@ one described above, unchanged. Turning it on is recorded as a decision.
   on `harness/pending-<unit>` and merged by the next run without implementing it again,
   unless what it was judged against has changed. Only parallel mode picks such a unit up. A
   sequential run stops before implementing anything (exit 7) and says so: switch parallel
-  mode on again, or rename the branch to have the unit implemented anew. If what it was
-  judged against has changed, the sequential run says so, keeps the branch and implements it.
+  mode on again, or rename the branch to have the unit implemented anew. Held-back work whose
+  ticket has changed since is moved to `harness/held-back-<unit>`, which no run deletes, and
+  the unit is implemented again; either mode says so.
 - **Prerequisites and limits.** The first parallel run turns the project root into a git
   repository on `harness/integration` and commits it as a baseline (except `journal/`,
   caches and secret files). An existing repository (also a git worktree) must have no
