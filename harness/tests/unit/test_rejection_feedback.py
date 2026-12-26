@@ -167,3 +167,52 @@ def test_feedback_on_a_drafted_concept_revises_the_draft(tmp_path: Path) -> None
         if name == "concept_revise"
     ]
     assert len(revisions) == 1 and FEEDBACK in revisions[0]
+
+
+def _edit(path: Path) -> None:
+    before = path.read_text(encoding="utf-8") if path.exists() else ""
+    path.write_text(before + "\nmy note\n", encoding="utf-8")
+
+
+def _files(folder: ProjectFolder, stage: str) -> list[Path]:
+    """The files of a stage a user may edit, besides the one that is approved."""
+    if stage == "tickets":
+        return sorted(
+            p
+            for p in folder.spec_tickets_dir.rglob("*")
+            if p.is_file() and p.name != "000-overview.md"
+        )
+    if stage == "concept":
+        return [folder.spec_open_questions_md]
+    return [folder.spec_checks_yaml]
+
+
+@pytest.mark.parametrize(
+    ("stage", "kind"),
+    [("tickets", "010-"), ("tickets", "E01"), ("concept", ""), ("guidelines", "")],
+)
+def test_an_edit_to_another_file_of_the_stage_counts(tmp_path: Path, stage: str, kind: str) -> None:
+    orchestrator, folder, text = _built(tmp_path)
+    _reject(folder, stage)
+    names = [p.name for p in _files(folder, stage)]
+    matching = [p for p in _files(folder, stage) if p.name.startswith(kind)]
+    assert matching, names
+    edited = matching[0]
+    _edit(edited)
+    calls = len(text.calls)
+
+    _ensure(orchestrator, folder, stage, "auto_approve")
+
+    assert len(text.calls) == calls, "nothing is generated again"
+    assert edited.read_text(encoding="utf-8").endswith("my note\n")
+
+
+def test_status_shows_an_edited_ticket_after_a_rejection_as_pending(tmp_path: Path) -> None:
+    _orchestrator, folder, _text_adapter = _built(tmp_path)
+    _reject(folder, "tickets")
+    status = ["status", "--project", str(folder.root)]
+    assert "  - tickets: reject" in CliRunner().invoke(app, status).stdout
+
+    _edit(_files(folder, "tickets")[0])
+
+    assert "  - tickets: pending" in CliRunner().invoke(app, status).stdout

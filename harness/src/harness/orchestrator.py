@@ -26,6 +26,7 @@ from harness.adapters.text import (
 from harness.budget import BudgetGuard, estimate_tokens_from_text
 from harness.completion import (
     approval_state,
+    edited_since,
     finish_set_aside,
     set_aside_results,
     stage_steps,
@@ -111,16 +112,6 @@ def _sha256_bytes_file(path: Path) -> str:
 
 def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
-
-
-def _sha256_text_file(path: Path) -> str:
-    """Hash the *decoded text*, not raw bytes: text-mode I/O translates
-    newlines on write (`\\n` -> the platform line separator), so hashing raw
-    bytes would make the same logical content hash differently across
-    platforms and mismatch the hash recorded from an in-memory string
-    (T-320). Only used for gate-approval hashes, which are always over
-    text artifacts (concept/guidelines/overview markdown)."""
-    return _sha256_text(path.read_text(encoding="utf-8"))
 
 
 @dataclass
@@ -941,7 +932,7 @@ class Orchestrator:
             self._set_aside_partial_output(stage)
         elif feedback is not None and path.is_file():
             rejected = latest_gate_outcome(self.folder, stage)
-            if rejected is not None and rejected.artifact_hash != _sha256_text_file(path):
+            if rejected is not None and edited_since(self.folder, stage, path, rejected):
                 feedback = None  # edited since: the user's version is gated
         if feedback is not None or not path.exists():
             self._generate_stage(stage, generate, feedback)
