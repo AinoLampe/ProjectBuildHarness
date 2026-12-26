@@ -46,16 +46,34 @@ _PROBE_TIMEOUT_S = 60.0
 
 NetworkAccess = Literal["offline", "full"]
 
-# Built locally from docker/devcontainer/Dockerfile. It is never pulled: the name
-# is not ours on a public registry.
-DEFAULT_IMAGE = "harness/devcontainer:latest"
+# Built locally from docker/devcontainer/Dockerfile. `.invalid` is reserved
+# (RFC 2606), so no public registry can ever serve this name (PBH-72).
+DEFAULT_IMAGE = "harness.invalid/devcontainer:latest"
+# the earlier default: a Docker Hub name somebody else owns
+_OLD_IMAGE = "harness/devcontainer"
 DEFAULT_IMAGE_BUILD = f"docker build -t {DEFAULT_IMAGE} harness/docker/devcontainer"
 
 
 def _is_default_image(image: str) -> bool:
-    """Whether `image` names the default image in any of Docker's spellings."""
-    name = image.removeprefix("docker.io/")
-    return name in (DEFAULT_IMAGE, DEFAULT_IMAGE.removesuffix(":latest"))
+    """Whether `image` names the default image, with or without its tag."""
+    return image in (DEFAULT_IMAGE, DEFAULT_IMAGE.removesuffix(":latest"))
+
+
+def _refuse_old_image(image: str) -> None:
+    """Under the old name somebody else's image could be fetched and run with
+    the project mounted: it is not used in any spelling."""
+    name = image.removeprefix("index.docker.io/").removeprefix("docker.io/")
+    if name.split("@")[0].split(":")[0] != _OLD_IMAGE:
+        return
+    raise SandboxSetupError(
+        f"the container image {image} is no longer used: the name {_OLD_IMAGE} belongs to "
+        "somebody else on Docker Hub. In harness.config.yaml, set\n"
+        f"  sandbox.container_image: {DEFAULT_IMAGE}\n"
+        f"and build it in the harness repository:\n  {DEFAULT_IMAGE_BUILD}\n"
+        "If you built the old image yourself, this is enough:\n"
+        f"  docker tag {_OLD_IMAGE}:latest {DEFAULT_IMAGE}\n"
+        f"An image of your own that starts `FROM {_OLD_IMAGE}` needs the new name there too."
+    )
 
 
 @dataclass(frozen=True)
@@ -149,6 +167,7 @@ class Sandbox:
                 "Set sandbox.user: image in harness.config.yaml."
             )
         image = self._container_image
+        _refuse_old_image(image)
         if self._docker(["image", "inspect", image], _PROBE_TIMEOUT_S).exit_code == 0:
             return
         if _is_default_image(image):
@@ -189,6 +208,7 @@ class Sandbox:
         environment variables to pass through (`-e KEY`, value taken from the
         host environment by Docker — never placed in the argv). `stdin` keeps
         the container's standard input open (`-i`)."""
+        _refuse_old_image(self._container_image)
         effective_network = self._network if network is None else network
         docker_command = ["docker", "run"]
         if stdin:
