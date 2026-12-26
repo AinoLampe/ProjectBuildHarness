@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Generator
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,13 @@ from harness.processes import ProcessStopped, allow_again, run_process, stop_all
 from harness.sandbox import Sandbox
 from tests.fakes.docker import linux_docker
 from tests.fakes.launcher import python_launcher
+
+
+@pytest.fixture(autouse=True)
+def _commands_allowed_again() -> Generator[None]:
+    """A test that fails after a stop must not fail the ones after it."""
+    yield
+    allow_again()
 
 
 def _kill_self(number: int) -> None:
@@ -129,10 +137,13 @@ def test_a_signal_during_the_start_of_a_command_ends_it(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     start = subprocess.Popen
+    sent: list[int] = []
 
     def interrupted(*args: object, **kwargs: object) -> "subprocess.Popen[str]":
         process = start(*args, **kwargs)  # type: ignore[call-overload]
-        _kill_self(signal.SIGINT)
+        if not sent:  # not again for the `taskkill` that ends it on Windows
+            sent.append(signal.SIGINT)
+            _kill_self(signal.SIGINT)
         return process  # pyright: ignore[reportUnknownVariableType]
 
     command = _hanging(tmp_path)
