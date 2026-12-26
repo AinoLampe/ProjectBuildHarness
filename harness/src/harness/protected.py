@@ -1,9 +1,13 @@
 """The harness's own files, which an implementer call must not change
 (PBH-54): the spec, the journal, the config and the user's input files. A
 change is undone, what the call left there is kept in another directory, and
-the caller turns the returned names into a review finding."""
+the caller turns the returned names into a review finding. While a call runs,
+the state is also kept beside the project, for the next run to compare with if
+the harness is killed (PBH-70)."""
 
+import base64
 import contextlib
+import json
 import os
 import shutil
 import stat
@@ -30,10 +34,11 @@ class Protected:
     junctions: frozenset[str]  # those of `links` that are Windows junctions
     unreadable: frozenset[str]
     identity: tuple[int, int]  # of the root directory itself
+    dirs: tuple[str, ...] = _DIRS
 
     @staticmethod
-    def take(root: Path, allowed: Path | None = None) -> "Protected":
-        paths, links = _walk(root, allowed)
+    def take(root: Path, allowed: Path | None = None, dirs: tuple[str, ...] = _DIRS) -> "Protected":
+        paths, links = _walk(root, allowed, dirs)
         contents = {name: _read(root / name) for name in paths}
         return Protected(
             root,
@@ -43,7 +48,54 @@ class Protected:
             frozenset(name for name in links if os.path.isjunction(root / name)),
             frozenset(name for name, data in contents.items() if data is None),
             _identity(root),
+            dirs,
         )
+
+    def persist(self, record: Path) -> None:
+        """Write this state to `record`, all or nothing."""
+        allowed = self.allowed
+        data = {
+            "allowed": None if allowed is None else allowed.relative_to(self.root).as_posix(),
+            "dirs": list(self.dirs),
+            "files": {n: base64.b64encode(d).decode("ascii") for n, d in self.files.items()},
+            "links": self.links,
+            "unreadable": sorted(self.unreadable),
+        }
+        record.parent.mkdir(parents=True, exist_ok=True)
+        temporary = record.with_suffix(".tmp")
+        temporary.write_text(json.dumps(data), encoding="utf-8")
+        os.replace(temporary, record)
+
+    @staticmethod
+    def load(root: Path, record: Path) -> "Protected":
+        data = json.loads(record.read_text(encoding="utf-8"))
+        allowed = data["allowed"]
+        return Protected(
+            root,
+            None if allowed is None else root / allowed,
+            {n: base64.b64decode(d) for n, d in data["files"].items()},
+            data["links"],
+            frozenset(),
+            frozenset(data["unreadable"]),
+            _identity(root),
+            tuple(data["dirs"]),
+        )
+
+    def differences(self) -> list[str]:
+        """The protected names that are not as this state has them."""
+        now = Protected.take(self.root, self.allowed, self.dirs)
+        names = {*self.files, *self.links, *now.files, *now.links}
+        found: list[str] = []
+        for name in sorted(names - self.unreadable - now.unreadable):
+            before, after = self.files.get(name), now.files.get(name)
+            if self.links.get(name) != now.links.get(name):
+                found.append(name)
+            elif before == after:
+                continue
+            # the log only grows
+            elif name != _APPEND_ONLY or after is None or not after.startswith(before or b""):
+                found.append(name)
+        return found
 
     def restore(self, keep: Path) -> list[str]:
         """Undo every change since `take`; returns the changed names. What the
@@ -58,9 +110,9 @@ class Protected:
         staging = Path(tempfile.mkdtemp(prefix="harness-reverted-"))
         changed: list[str] = []
         try:
-            for top in _DIRS:
+            for top in self.dirs:
                 _open_up(self.root / top)
-            paths, links = _walk(self.root, self.allowed)
+            paths, links = _walk(self.root, self.allowed, self.dirs)
             names = {*paths, *links, *self.files, *self.links}
             # What the call added goes first: where names ignore case, a renamed
             # file would otherwise be moved away after it was restored. Among
@@ -162,6 +214,40 @@ class Protected:
         return None
 
 
+def guard_dir(root: Path) -> Path:
+    """Where the state from before a call is kept while it runs: beside the
+    project, not in the directory the call works in."""
+    return root.parent / f".{root.name}-harness-guard"
+
+
+def check_interrupted(root: Path, stamp: str) -> str | None:
+    """Compare the project with what it was before the calls of a run that was
+    killed. Returns what to tell the user, once; nothing is changed, because
+    the user may have edited files since. The earlier versions are saved in
+    `journal/reverted/`."""
+    records = sorted(guard_dir(root).glob("*.json"))
+    changed: set[str] = set()
+    keep = root / _KEPT / f"interrupted-{stamp}"
+    for record in records:
+        before = Protected.load(root, record)
+        for name in before.differences():
+            changed.add(name)
+            if name in before.files:
+                target = keep / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(before.files[name])
+    for record in records:
+        record.unlink()
+    if not changed:
+        return None
+    return (
+        "the last run was stopped during a call, and these harness files are not as they "
+        f"were before it: {', '.join(sorted(changed))}. The call may have changed them, or "
+        f"you have since. The earlier versions are in {keep.relative_to(root).as_posix()}/: "
+        "restore what you did not change yourself, then run again"
+    )
+
+
 def is_link(path: Path) -> bool:
     """A symbolic link or a Windows junction. A junction needs no privilege to
     create, and `is_symlink()` does not report it."""
@@ -226,7 +312,9 @@ def _open_up(top: Path) -> None:
             continue  # reported when a file below it cannot be restored
 
 
-def _walk(root: Path, allowed: Path | None) -> tuple[list[str], list[str]]:
+def _walk(
+    root: Path, allowed: Path | None, dirs: tuple[str, ...] = _DIRS
+) -> tuple[list[str], list[str]]:
     """The protected files under `root` and the symbolic links among or above
     them, as POSIX paths relative to it."""
     files: list[str] = []
@@ -245,7 +333,7 @@ def _walk(root: Path, allowed: Path | None) -> tuple[list[str], list[str]]:
             return
         (links if is_link(path) else files).append(name)
 
-    for top in _DIRS:
+    for top in dirs:
         base = root / top
         if is_link(base) or base.is_file():
             add(base)

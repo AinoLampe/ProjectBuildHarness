@@ -80,6 +80,7 @@ from harness.journal import (
     write_increment,
 )
 from harness.phases import later_phase_waits, left_over_warning
+from harness.protected import check_interrupted
 from harness.sandbox import Sandbox
 from harness.stages.concept import ConceptStage, check_phasing, sync_phasing
 from harness.stages.guidelines import GuidelinesStage, sync_checks_yaml
@@ -459,6 +460,15 @@ class Orchestrator:
         a failure: the run pauses cleanly (completed work is already on disk)
         and the next `harness run` resumes where it stopped (PBH-15)."""
         completed: list[str] = []
+        # before this run writes anything itself (PBH-70)
+        stamp = self.clock.now().strftime("%Y%m%dT%H%M%SZ")
+        if changed := check_interrupted(self.folder.root, stamp):
+            return OrchestratorResult(
+                completed_stages=completed,
+                halted=True,
+                halt_reason="not_ready",
+                warnings=[changed],
+            )
         self._record_backend()
         try:
             return self._run_stages(completed)
