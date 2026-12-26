@@ -1037,6 +1037,7 @@ def phase_command(
         for ticket_path in sorted(deferred_dir.glob("*.md")):
             destination = folder.spec_tickets_dir / ticket_path.name
             ticket_path.rename(destination)
+            folder.note_moved(ticket_path, destination)
             promoted.append(ticket_path.name)
 
     typer.echo(f"Activated phase {target_id!r}.")

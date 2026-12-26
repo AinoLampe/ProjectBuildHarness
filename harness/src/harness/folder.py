@@ -229,10 +229,18 @@ class ProjectFolder:
         path.write_text(content, encoding="utf-8")
 
     def written_hashes(self) -> dict[str, str]:
-        """What the harness last wrote to each file of the spec, as `file_hash`
+        """What the harness last wrote to each file of the spec, as `content_hash`
         of it, by path in the project: a file that differs was changed by
         somebody else (PBH-78)."""
         return self.read_json(self.journal_dir / _WRITTEN, required=False) or {}
+
+    def note_moved(self, source: Path, destination: Path) -> None:
+        """The harness renamed a file of the spec: its hash goes along."""
+        hashes = self.written_hashes()
+        known = hashes.pop(source.relative_to(self.root).as_posix(), None)
+        if known is not None:
+            hashes[destination.relative_to(self.root).as_posix()] = known
+            self.write_json_atomic(self.journal_dir / _WRITTEN, hashes)
 
     def _note_written(self, path: Path, content: str) -> None:
         if not path.is_relative_to(self.spec_dir):

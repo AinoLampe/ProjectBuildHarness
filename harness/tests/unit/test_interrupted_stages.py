@@ -250,11 +250,11 @@ def test_an_edit_is_pointed_out_before_the_new_result_is_approved(
     seen: list[str] = []
     second.on_notice = seen.append
 
-    def reject(artifact: str) -> GateResponse:
+    def approve(artifact: str) -> GateResponse:
         seen.append("<gate>")
         return GateResponse("approve")
 
-    second.gate_io = reject
+    second.gate_io = approve
     # also where the gate would approve on its own
     second.config.gates.guidelines = "auto_approve"
 
@@ -274,3 +274,56 @@ def test_the_reminder_ends_with_the_approval(
     second.run()
 
     assert edited_before_rerun(folder, "guidelines") == []
+
+
+def test_an_edit_is_pointed_out_although_the_shown_file_comes_out_the_same(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first, folder, _text, _coding = build_orchestrator(tmp_path)
+    first.run()
+    first, folder = _resume(tmp_path, "tickets")
+    first.invalidate_from("tickets")
+    _interrupt_write(monkeypatch, "tickets/010-*.md")
+    with pytest.raises(Interrupted):
+        first.run()
+    [epic] = folder.spec_tickets_epics_dir.glob("E01-*.md")
+    _edit(epic)
+    second, folder = _resume(tmp_path, "tickets")
+    asked: list[str] = []
+
+    def approve(artifact: str) -> GateResponse:
+        asked.append(artifact)
+        return GateResponse("approve")
+
+    second.gate_io = approve
+
+    second.run()
+
+    assert asked
+    assert edited_before_rerun(folder, "tickets") == []
+
+
+@pytest.mark.parametrize("path", ["run --from", "older harness"])
+def test_an_edit_is_noted_on_every_way_to_start_over(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: str
+) -> None:
+    folder = _interrupted_guidelines(tmp_path, monkeypatch)
+    _edit(folder.spec_guidelines_md)
+    second, folder = _resume(tmp_path, "guidelines")
+    if path == "older harness":
+        (folder.journal_dir / "written.json").unlink()
+    else:
+        second.invalidate_from("guidelines")
+    asked: list[str] = []
+    second.on_notice = asked.append
+
+    def approve(_artifact: str) -> GateResponse:
+        asked.append("<gate>")
+        return GateResponse("approve")
+
+    second.gate_io = approve
+
+    second.run()
+
+    before_gate = asked[: asked.index("<gate>")]
+    assert any("spec/guidelines.md is in spec/.invalidated/" in n for n in before_gate)

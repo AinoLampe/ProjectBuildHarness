@@ -660,6 +660,7 @@ class Orchestrator:
             self.folder.spec_lock_dir,
             journal / "build.json",
             journal / "concept-change.json",
+            journal / "edited-before-rerun.json",
             journal / "PROGRESS.md",
             journal / "progress.json",
             journal / "tickets",
@@ -782,6 +783,9 @@ class Orchestrator:
         deleting. The next `run()` regenerates them; re-freezing (and its
         own downstream invalidation) happens automatically once the concept/
         guidelines content actually changes."""
+        # what an interrupted stage had written is looked at for edits first
+        for unfinished in unfinished_stages(self.folder):
+            self._set_aside_partial_output(unfinished)
         version = f"manual-{self.clock.now().strftime('%Y%m%dT%H%M%SZ')}"
         if stage == "requirements":
             self._move_aside(
@@ -1103,16 +1107,21 @@ class Orchestrator:
                 if not file.is_file():
                     continue
                 name = file.relative_to(folder.root).as_posix()
-                if name == "tickets.zip":
-                    named.append(name)
-                elif name not in written:
-                    named.append(f"{name} (no record of the stage writing it)")
-                elif written[name] == content_hash(file.read_bytes()):
+                if (
+                    name == "tickets.zip"
+                    or name not in written
+                    and (file.name.startswith(".") or name.endswith("~"))
+                    or written.get(name) == content_hash(file.read_bytes())
+                ):
                     named.append(name)
                 else:
-                    named.append(f"{name} (changed after the stage wrote it)")
                     moved = (Path(version) / file.relative_to(path.parent)).as_posix()
-                    edited.append(f"your version of {name} is in spec/.invalidated/{moved}")
+                    if name in written:
+                        named.append(f"{name} (changed after the stage wrote it)")
+                        edited.append(f"your version of {name} is in spec/.invalidated/{moved}")
+                    else:  # an older harness, or a file it did not write
+                        named.append(f"{name} (no record of the stage writing it)")
+                        edited.append(f"what may be your {name} is in spec/.invalidated/{moved}")
         set_edited_before_rerun(folder, stage, edited)
         for path in partial:
             self._move_aside(version, path, path.name)
