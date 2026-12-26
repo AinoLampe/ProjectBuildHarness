@@ -16,7 +16,9 @@ from harness.core.errors import AdapterError, BudgetExceeded
 from harness.folder import ProjectFolder
 from harness.freeze import freeze_spec
 from harness.journal import (
+    CLOSING_ACTIONS,
     ProgressEntry,
+    choose_proposal,
     latest_escalation_for,
     open_escalations,
     read_decisions,
@@ -382,27 +384,116 @@ def test_unmergeable_reimplementation_escalates_the_merge_conflict(tmp_path: Pat
         assert "twenty" in shown
 
 
-def test_reimplementation_failing_review_escalates_once(tmp_path: Path) -> None:
+class FailsFromSecondReview(UnitReviewer):
+    """T-020 passes its first review, then none."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen = 0
+
+    def review(self, ticket: str, *args: object, **kwargs: object) -> ReviewResult:  # type: ignore[override]
+        if ticket == "T-020":
+            self.seen += 1
+            if self.seen > 1:
+                return review_result(passed=False, reasons=["still wrong"])
+        return review_result(passed=True)
+
+
+def _escalated_branches(folder: ProjectFolder) -> set[str]:
+    listing = subprocess.run(
+        ["git", "for-each-ref", "--format=%(refname:short)", "refs/heads/harness/escalated-*"],
+        cwd=folder.root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return set(listing.split())
+
+
+def _on_branch(folder: ProjectFolder, branch: str, path: str) -> str:
+    return subprocess.run(
+        ["git", "show", f"{branch}:{path}"],
+        cwd=folder.root,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+
+
+def test_reimplementation_failing_review_keeps_and_names_both_attempts(tmp_path: Path) -> None:
     folder, version = make_project(tmp_path, {10: [], 20: []})
-    agent = ParallelAgent(CONFLICT_FILES | {("resolve", "T-020"): [{}]}, after=shared_first(folder))
+    agent = ParallelAgent(
+        CONFLICT_FILES
+        | {
+            ("resolve", "T-020"): [{}],
+            ("implement", "T-020"): [
+                {"src/shared.py": "VALUE = 'from twenty'\n"},
+                {"src/second.py": "SECOND = 20\n"},
+            ],
+        },
+        after=shared_first(folder),
+    )
 
-    class FailsSecondTime(UnitReviewer):
-        def __init__(self) -> None:
-            super().__init__()
-            self.seen = 0
-
-        def review(self, ticket: str, *args: object, **kwargs: object) -> ReviewResult:  # type: ignore[override]
-            if ticket == "T-020":
-                self.seen += 1
-                if self.seen > 1:
-                    return review_result(passed=False, reasons=["still wrong"])
-            return review_result(passed=True)
-
-    stage = make_stage(folder, version, reviewer=FailsSecondTime())  # type: ignore[arg-type]
+    stage = make_stage(folder, version, reviewer=FailsFromSecondReview())  # type: ignore[arg-type]
     result = stage.run(folder, agent, rendered_prompt="")
+
     assert read_merges(folder)[-1].status == "escalated"
-    assert len(open_escalations(folder)) == 1  # the review escalation, not a second one
-    assert any("T-020" in q for q in result.blocking_questions)
+    [escalation] = open_escalations(folder)  # the review escalation, not a second one
+    assert escalation.kind == "review_exhausted"
+    assert escalation.ledger and escalation.proposals  # still answerable as before
+    first, second = "harness/escalated-T-020", "harness/escalated-T-020-2"
+    assert _escalated_branches(folder) == {first, second}
+    assert "from twenty" in _on_branch(folder, first, "src/shared.py")
+    assert "SECOND" in _on_branch(folder, second, "src/second.py")
+    assert f"first attempt, which could not be merged, is kept on {first}" in escalation.context
+    assert f"re-implementation on {second}" in escalation.context
+    assert any(second in question for question in result.blocking_questions)
+
+
+def test_accepting_a_failed_reimplementation_merges_its_code(tmp_path: Path) -> None:
+    folder, version = make_project(tmp_path, {10: [], 20: []})
+    agent = ParallelAgent(
+        CONFLICT_FILES
+        | {
+            ("resolve", "T-020"): [{}],
+            ("implement", "T-020"): [
+                {"src/shared.py": "VALUE = 'from twenty'\n"},
+                {"src/second.py": "SECOND = 20\n"},
+            ],
+        },
+        after=shared_first(folder),
+    )
+    stage = make_stage(folder, version, reviewer=FailsFromSecondReview())  # type: ignore[arg-type]
+    stage.run(folder, agent, rendered_prompt="")
+    [escalation] = open_escalations(folder)
+    accept = next(p for p in escalation.proposals if p.action in CLOSING_ACTIONS)
+    choose_proposal(folder, "T-020", accept.id, FIXED)
+
+    later = ParallelAgent({})
+    result = make_stage(folder, version).run(folder, later, rendered_prompt="")
+
+    assert result.blocking_questions == []
+    assert "src/second.py" in merged_files(folder)
+
+
+def test_reimplementation_without_changes_names_the_first_attempt_only(tmp_path: Path) -> None:
+    folder, version = make_project(tmp_path, {10: [], 20: []})
+    agent = ParallelAgent(
+        CONFLICT_FILES
+        | {
+            ("resolve", "T-020"): [{}],
+            ("implement", "T-020"): [{"src/shared.py": "VALUE = 'from twenty'\n"}, {}],
+        },
+        after=shared_first(folder),
+    )
+
+    stage = make_stage(folder, version, reviewer=FailsFromSecondReview())  # type: ignore[arg-type]
+    stage.run(folder, agent, rendered_prompt="")
+
+    [escalation] = open_escalations(folder)
+    assert _escalated_branches(folder) == {"harness/escalated-T-020"}
+    assert "is kept on harness/escalated-T-020" in escalation.context
+    assert "re-implementation on" not in escalation.context
 
 
 def test_regression_on_the_merged_tree_is_attributed_and_reimplemented(tmp_path: Path) -> None:

@@ -79,6 +79,33 @@ class _Attempt:
     detail: str = ""
 
 
+class _ReimplementationEscalated(Exception):
+    """The second implementation of a unit did not get through either."""
+
+    def __init__(self, branch: str | None) -> None:
+        super().__init__(branch)
+        self.branch = branch  # where its work is kept, if it changed anything
+
+
+def keep_escalated(stage: ImplementStage, ws: Workspace, session: Session) -> str | None:
+    """Keep an escalated unit's code on its `harness/escalated-*` branch and
+    return that branch. A session without new work leaves what was kept before
+    alone."""
+    if not session.path.exists():
+        return None
+    head = ws.commit_session(session, f"{session.unit_id}: escalated")
+    if head == session.base_commit:
+        return None
+    branch = ws.preserve_branch(session)
+    write_kept_code(
+        stage.folder,
+        session.unit_id,
+        head,
+        stage._decision_key(session.unit_id),  # pyright: ignore[reportPrivateUsage]
+    )
+    return branch
+
+
 class Integrator:
     """The merge queue: serial integration of finished units."""
 
@@ -127,8 +154,13 @@ class Integrator:
         try:
             fresh_session, fresh_outcome = self._reimplement(spec, reason)
             self.latest = (self.ws.head(fresh_session.path), fresh_session, fresh_outcome)
-        except EscalationRequired:
-            self._escalate(ticket, first, "the re-implementation did not pass review either", kept)
+        except _ReimplementationEscalated as failure:
+            branches = f"The first attempt, which could not be merged, is kept on {kept}"
+            if failure.branch is not None:
+                branches += f", the re-implementation on {failure.branch}"
+            self._escalate(
+                ticket, first, "the re-implementation did not pass review either", branches
+            )
             return None
         second = self._attempt(fresh_session, spec, resolver_allowed=False)
         if second.status is not None:
@@ -140,7 +172,12 @@ class Integrator:
 
         # step 3: the user decides; both attempts stay as branches
         second_kept = self.ws.preserve_branch(fresh_session)
-        self._escalate(ticket, second, second.detail or reason, f"{kept}, {second_kept}")
+        self._escalate(
+            ticket,
+            second,
+            second.detail or reason,
+            f"The work is kept on branch(es): {kept}, {second_kept}",
+        )
         return None
 
     # -- one merge attempt -------------------------------------------------------
@@ -261,6 +298,8 @@ class Integrator:
         token = current_session.set(spec.id)
         try:
             outcome = view._run_dialogue(self.adapter, unit)  # pyright: ignore[reportPrivateUsage]
+        except EscalationRequired as exc:
+            raise _ReimplementationEscalated(keep_escalated(stage, self.ws, session)) from exc
         finally:
             current_session.reset(token)
         self.ws.commit_session(session, f"{spec.id}: {outcome.summary[:70]}")
@@ -304,7 +343,7 @@ class Integrator:
                 ),
             )
 
-    def _escalate(self, ticket: str, attempt: _Attempt, detail: str, branches: str = "") -> None:
+    def _escalate(self, ticket: str, attempt: _Attempt, detail: str, branches: str) -> None:
         stage = self.stage
         record_merge(
             stage.folder,
@@ -316,8 +355,20 @@ class Integrator:
                 detail=detail,
             ),
         )
-        if latest_open(stage, ticket):
-            return  # the re-implementation's own review escalation already stands
+        standing = latest_escalation_for(stage.folder, ticket)
+        if standing is not None and standing.resolution is None:
+            # the re-implementation's own review escalation stays the one to
+            # answer; it has to say where the work is (PBH-68)
+            record_escalation(
+                stage.folder,
+                standing.model_copy(
+                    update={
+                        "timestamp": stage.clock.now(),
+                        "context": f"{standing.context}. {branches}.",
+                    }
+                ),
+            )
+            return
         record_escalation(
             stage.folder,
             EscalationRecord(
@@ -327,8 +378,7 @@ class Integrator:
                 ticket=ticket,
                 context=(
                     f"{ticket} could not be merged into the integration branch: {detail}. "
-                    "The resolver agent and a re-implementation both failed."
-                    + (f" The work is kept on branch(es): {branches}." if branches else "")
+                    f"The resolver agent and a re-implementation both failed. {branches}."
                 ),
                 proposals=[
                     Proposal(
@@ -361,11 +411,6 @@ class Integrator:
                 ],
             ),
         )
-
-
-def latest_open(stage: ImplementStage, ticket: str) -> bool:
-    record = latest_escalation_for(stage.folder, ticket)
-    return record is not None and record.resolution is None
 
 
 # -- the scheduler ------------------------------------------------------------------
@@ -590,7 +635,7 @@ class _TicketScheduler:
                                 self._mark(ticket, session, "merged", began)
                                 done.add(ticket)
                         elif isinstance(error, EscalationRequired):
-                            self._keep(session)
+                            keep_escalated(self.stage, self.ws, session)
                             self._mark(ticket, session, "failed", began)
                             fail(ticket)
                         elif isinstance(error, BudgetExceeded):
@@ -657,22 +702,6 @@ class _TicketScheduler:
         settles = view._settles(escalation)  # pyright: ignore[reportPrivateUsage]
         current = kept[1] == stage._decision_key(unit)  # pyright: ignore[reportPrivateUsage]
         view.code_restored = settles and current and self.ws.restore(session, kept[0])
-
-    def _keep(self, session: Session) -> None:
-        """Keep an escalated unit's code on its `harness/escalated-*` branch. A
-        session without new work leaves what was kept before alone."""
-        if not session.path.exists():
-            return
-        head = self.ws.commit_session(session, f"{session.unit_id}: escalated")
-        if head == session.base_commit:
-            return
-        self.ws.preserve_branch(session)
-        write_kept_code(
-            self.stage.folder,
-            session.unit_id,
-            head,
-            self.stage._decision_key(session.unit_id),  # pyright: ignore[reportPrivateUsage]
-        )
 
     def _escalate_git_failure(self, ticket: str, error: WorkspaceError) -> None:
         record_escalation(
