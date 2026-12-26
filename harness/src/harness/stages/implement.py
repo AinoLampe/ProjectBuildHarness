@@ -5,6 +5,7 @@ loop with a final acceptance pass against the original requirements.
 """
 
 import asyncio
+import contextlib
 import os
 import re
 from collections.abc import Callable
@@ -879,6 +880,67 @@ class ImplementStage:
             for i, (title, text, action) in enumerate(_FALLBACK_PROPOSALS, 1)
         ]
 
+    def _stop_for_unverifiable_findings(
+        self,
+        unit_id: str,
+        kind: str,
+        prior: ReviewFindings | None,
+        escalation: EscalationRecord | None,
+    ) -> None:
+        """With the LLM review switched off nothing can verify a finding of an
+        earlier round, so an open blocking one stops the unit until the user
+        closes it (PBH-74). `prior` is the ledger the next round starts from;
+        after an answer, which starts the rounds over, the escalated one."""
+        if self.require_llm_review:
+            return
+        if prior is not None:
+            findings = prior.findings
+        elif escalation is not None and escalation.basis in (None, self._decision_key(unit_id)):
+            findings = self._decided_ledger(escalation)
+        else:
+            return
+        # findings about failed checks and reports are found out anew
+        carried = [
+            f for f in findings if f.is_unresolved and not f.id.startswith(("F-OBJ-", "F-RPT-"))
+        ]
+        if not self._blocking(carried):
+            return
+        context = (
+            f"{unit_id}: implementation.review.require_llm_review is false, but {len(carried)} "
+            "finding(s) of earlier review rounds are still open and nothing can verify them. "
+            "Close them by picking a proposal, or set require_llm_review: true, answer this "
+            "escalation and run again"
+        )
+        ids = [f.id for f in carried]
+        record_escalation(
+            self.folder,
+            EscalationRecord(
+                timestamp=self.clock.now(),
+                kind=kind,
+                ticket=unit_id,
+                context=context,
+                ledger=carried,
+                proposals=[
+                    Proposal(id=i, title=title, description=text, action=action, finding_ids=ids)  # type: ignore[arg-type]  # fixed literals
+                    for i, (title, text, action) in enumerate(_FALLBACK_PROPOSALS, 1)
+                    if action in CLOSING_ACTIONS
+                ],
+                basis=self._decision_key(unit_id),
+            ),
+        )
+        raise EscalationRequired(context)
+
+    def _stop_before_dropping_findings(self, ticket: str) -> None:
+        """A parallel run starts an interrupted unit over, without the rounds.
+        With the LLM review off their open findings would be gone for good, so
+        they are escalated first (PBH-74)."""
+        last = latest_round(self.folder, ticket)
+        own = latest_escalation_for(self.folder, ticket)
+        if last is None or (own is not None and own.resolution is None):
+            return
+        with contextlib.suppress(EscalationRequired):  # its worker raises it again
+            self._stop_for_unverifiable_findings(ticket, "review_exhausted", last.findings, None)
+
     def _run_dialogue(self, adapter: CodingAgentAdapter, unit: DialogueUnit) -> DialogueOutcome:
         """Bounded implementer <-> reviewer rounds for one unit (concept
         §10.3-§10.4): fresh IA and RA processes every round, the round
@@ -917,6 +979,7 @@ class ImplementStage:
             if finished is not None:
                 return finished
 
+        self._stop_for_unverifiable_findings(unit.unit_id, unit.escalation_kind, prior, escalation)
         agent_summary = ""
         while round_number <= self.max_review_rounds:
             if round_number == 1:
@@ -1015,6 +1078,16 @@ class ImplementStage:
             ledger, passed = self._apply_closed(
                 ledger.model_copy(update={"round": round_number}), gate, closed
             )
+            if not self.require_llm_review and prior is not None:
+                # no reviewer says anything about them: open ones that do not
+                # block stay in the ledger (PBH-74)
+                listed = {f.id for f in ledger.findings}
+                left = [
+                    f
+                    for f in prior.unresolved()
+                    if f.id not in listed and not f.id.startswith(("F-OBJ-", "F-RPT-"))
+                ]
+                ledger = ledger.model_copy(update={"findings": [*left, *ledger.findings]})
             ledger = ledger.validate_verdict(self.blocking_severities)
             if tampered:
                 passed = False
@@ -1506,6 +1579,8 @@ class ImplementStage:
             and self._close_objective(epic).all_passed
         )
         if not read_rounds(self.folder, unit_id) and not open_ and not finishes:
+            # the first check below passes a unit without a review round
+            self._stop_for_unverifiable_findings(unit_id, "epic_gate", None, escalation)
             closed = self._closed_findings(escalation)
             prior = (
                 ReviewFindings(
