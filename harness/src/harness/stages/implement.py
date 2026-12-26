@@ -1181,8 +1181,9 @@ class ImplementStage:
                 write_rounds_basis(self.folder, unit.unit_id, self._bases[unit.unit_id])
             record_round(self.folder, unit.unit_id, round_number, report, ledger)
             mark_session_rounds(self.folder, unit.unit_id, self.work_root is not None)
-            if self.work_root is None:
-                # this work is in the project: a parallel run's code is outdated
+            if not self.code_restored:
+                # a new attempt, made without the kept code: that one is outdated,
+                # also if this round changes nothing (its branch stays)
                 clear_kept_code(self.folder, unit.unit_id)
             clear_round_baseline(self.folder, unit.unit_id)
 

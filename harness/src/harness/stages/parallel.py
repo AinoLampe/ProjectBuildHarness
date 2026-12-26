@@ -579,6 +579,13 @@ class _TicketScheduler:
             failed.add(ticket)
             blocked.update(transitive_dependents(nodes, ticket))
 
+        for ticket in set(ticket_ids) - done:
+            # it could not be merged before the user answers: implementing it
+            # now would be paid for and thrown away, held-back work with it
+            waiting = latest_escalation_for(stage.folder, merge_unit_id(ticket))
+            if waiting is not None and waiting.resolution is None:
+                fail(ticket)
+
         try:
             with ThreadPoolExecutor(max_workers=stage.max_parallel_sessions) as pool:
                 while True:
