@@ -24,12 +24,14 @@ from typing import cast
 
 from harness.folder import ProjectFolder
 from harness.journal import (
+    GateOutcome,
     active_increment,
     archive_rounds,
     build_number,
     latest_gate_outcome,
     read_progress,
     set_aside_count,
+    stage_files,
 )
 
 _UNFINISHED = "unfinished-stages.json"
@@ -64,6 +66,23 @@ def stage_steps(folder: ProjectFolder, stage: str) -> Generator[None]:
     mark_finished(folder, stage)
 
 
+def _text_changed(path: Path, outcome: GateOutcome) -> bool:
+    # text, not bytes: newlines are translated on write, and the recorded hash
+    # is of the text in memory
+    text = path.read_text(encoding="utf-8")
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() != outcome.artifact_hash
+
+
+def edited_since(folder: ProjectFolder, stage: str, path: Path, outcome: GateOutcome) -> bool:
+    """Whether the user has edited the result `outcome` was decided about:
+    `path`, which was shown, or any other file of the stage (PBH-77). A
+    decision recorded by an older harness knows `path` only."""
+    if not path.is_file():
+        return False
+    others = outcome.files is not None and stage_files(folder, stage) != outcome.files
+    return _text_changed(path, outcome) or others
+
+
 def approval_state(folder: ProjectFolder, stage: str, path: Path) -> str:
     """Where the approval of `stage`, whose result is `path`, stands for the
     next run: `approve`, `edit`, `reject` or `pending`. A decision holds for
@@ -74,15 +93,11 @@ def approval_state(folder: ProjectFolder, stage: str, path: Path) -> str:
         return "pending"
     if outcome.increment not in (None, active_increment(folder)):
         return "pending"  # decided for an earlier increment (T-620)
-    # text, not bytes: newlines are translated on write, and the recorded hash
-    # is of the text in memory
-    changed = path.is_file() and (
-        hashlib.sha256(path.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
-        != outcome.artifact_hash
-    )
+    changed = path.is_file() and _text_changed(path, outcome)
     if outcome.decision == "reject":
         # the run regenerates, unless the user has edited what they rejected
-        return "pending" if changed and stage not in unfinished_stages(folder) else "reject"
+        edited = edited_since(folder, stage, path, outcome)
+        return "pending" if edited and stage not in unfinished_stages(folder) else "reject"
     if changed or not path.is_file() or stage in unfinished_stages(folder):
         return "pending"
     return outcome.decision

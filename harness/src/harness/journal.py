@@ -3,6 +3,7 @@
 `Clock`; this module never reads the wall clock itself."""
 
 import functools
+import hashlib
 import threading
 import uuid
 from collections.abc import Callable
@@ -116,6 +117,35 @@ class GateOutcome(BaseModel):
     increment: str | None = None
     # the stage was generated again with this rejection's feedback (PBH-37)
     feedback_used: bool = False
+    # hashes of the stage's editable files when the decision was made (PBH-77)
+    files: dict[str, str] | None = None
+
+
+def stage_files(folder: ProjectFolder, stage: str) -> dict[str, str]:
+    """A hash of every file of `stage`'s result that a user may edit, by its
+    path in the project. Line ends do not count as a change."""
+    paths = {
+        "requirements": [
+            folder.spec_requirements_normalised_md,
+            folder.spec_requirements_normalised_json,
+        ],
+        "survey": [folder.spec_project_state_md, folder.spec_project_state_json],
+        "concept": [
+            folder.spec_concept_md,
+            folder.spec_open_questions_md,
+            folder.spec_phasing_yaml,
+        ],
+        "guidelines": [folder.spec_guidelines_md, folder.spec_checks_yaml],
+        "tickets": sorted(folder.spec_tickets_dir.rglob("*")),
+    }.get(stage, [])
+    return {
+        path.relative_to(folder.root).as_posix(): hashlib.sha256(
+            path.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest()
+        for path in paths
+        # not the editor's own files
+        if path.is_file() and not path.name.startswith(".") and not path.name.endswith("~")
+    }
 
 
 class IncrementRecord(BaseModel):
@@ -311,6 +341,8 @@ def read_progress(folder: ProjectFolder) -> list[ProgressEntry]:
 @_serialised
 def record_gate_outcome(folder: ProjectFolder, outcome: GateOutcome) -> None:
     outcome = _stamped(folder, outcome)
+    if outcome.files is None and not outcome.feedback_used:
+        outcome = outcome.model_copy(update={"files": stage_files(folder, outcome.stage)})
     outcomes = read_gate_outcomes(folder)
     outcomes.append(outcome)
     folder.write_json_atomic(

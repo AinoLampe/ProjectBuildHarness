@@ -721,8 +721,11 @@ boundary is itself a gate: `phase_boundary: stop` halts after the active phase.
 
 The feedback of a rejection is used to create the result again, once: right away
 during `harness run`, or on the next run after `harness gate --reject` or after a
-second rejection, also with `auto_approve`. A file edited since the rejection is not
-overwritten; it is shown for approval. Tickets of a rejected attempt are moved to
+second rejection, also with `auto_approve`. If any file of the result was edited since
+the rejection (also a single ticket, epic or check file), nothing is generated again;
+the result is shown for approval. `checks.yaml` and `phasing.yaml` are written from the
+approved text: an edit to them is copied to `spec/.invalidated/` and the run says where
+to make it. `harness phase` waits while a rejection of the concept or tickets is unused. Tickets of a rejected attempt are moved to
 `spec/.invalidated/`.
 
 `harness status` lists every approval, also the survey's, as the next run will see it:
