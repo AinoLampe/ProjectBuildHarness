@@ -549,6 +549,8 @@ class ImplementStage:
     work_root: Path | None = None
     # parallel mode: the worktree holds the escalated unit's code again (PBH-45)
     code_restored: bool = False
+    # the accepted code no longer merges: the decision closes nothing
+    restore_failed: bool = False
     # the guidelines' declared check commands, read from the frozen spec in
     # `run()` (T-700); `None` keeps the Python defaults
     _checks: CheckCommands | None = field(default=None, init=False, repr=False)
@@ -948,6 +950,7 @@ class ImplementStage:
             "escalation and run again"
         )
         ids = [f.id for f in carried]
+        self._forget_replaced_code(unit_id)
         record_escalation(
             self.folder,
             EscalationRecord(
@@ -964,6 +967,7 @@ class ImplementStage:
                 basis=self._decision_key(unit_id),
                 carry_findings=True,
             ),
+            keep_closed=not self.restore_failed,
         )
         raise EscalationRequired(context)
 
@@ -1020,7 +1024,7 @@ class ImplementStage:
             )
         escalation = self._decision_for(unit.unit_id, escalation)
         human_resolution = escalation.resolution if escalation is not None else None
-        closed = self._closed_findings(escalation)
+        closed = {} if self.restore_failed else self._closed_findings(escalation)
 
         prior: ReviewFindings | None = unit.initial_ledger
         if prior is None and closed and escalation is not None:
@@ -1196,6 +1200,9 @@ class ImplementStage:
         proposals = self._proposals(
             unit, prior, previous_report.render() if previous_report else ""
         )
+        # before the record: a kill in between must not leave a new question
+        # with the replaced code behind it
+        self._forget_replaced_code(unit.unit_id)
         record_escalation(
             self.folder,
             EscalationRecord(
@@ -1211,12 +1218,20 @@ class ImplementStage:
                 closed=list(closed.values()),
                 basis=self._decision_key(unit.unit_id),
             ),
+            keep_closed=not self.restore_failed,
         )
         raise EscalationRequired(
             f"{unit.unit_id} failed review after {self.max_review_rounds} round(s); escalating "
             f"to the user. Unresolved: {[f.render() for f in prior.unresolved()]}. "
             "Pick a proposal with `harness resolve --choose N`."
         )
+
+    def _forget_replaced_code(self, unit_id: str) -> None:
+        """A session that did not start from the kept code is escalated: a later
+        decision is about its attempt, also if it changed nothing. The older
+        attempt's branch stays."""
+        if self.work_root is not None and not self.code_restored:
+            clear_kept_code(self.folder, unit_id)
 
     def _decision_for(self, unit_id: str, own: EscalationRecord | None) -> EscalationRecord | None:
         """The answered escalation whose decision holds for `unit_id`: its own,

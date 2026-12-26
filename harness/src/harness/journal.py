@@ -465,7 +465,11 @@ def set_aside_count(folder: ProjectFolder) -> int:
 
 
 @_serialised
-def record_escalation(folder: ProjectFolder, record: EscalationRecord) -> None:
+def record_escalation(
+    folder: ProjectFolder, record: EscalationRecord, *, keep_closed: bool = True
+) -> None:
+    """`keep_closed=False`: the earlier closures were about code that is not
+    part of this attempt, only the answers are taken over."""
     record = _stamped(folder, record)
     if record.build is None:
         record = record.model_copy(update={"build": build_number(folder)})
@@ -475,7 +479,10 @@ def record_escalation(folder: ProjectFolder, record: EscalationRecord) -> None:
         if previous is not None and previous.build is not None and previous.basis == record.basis:
             # what the user closed stays closed through later escalations
             record = record.model_copy(
-                update={"closed": previous.closed, "answers": previous.answers}
+                update={
+                    "closed": previous.closed if keep_closed else [],
+                    "answers": previous.answers,
+                }
             )
     records = read_escalations(folder)
     records.append(record)
