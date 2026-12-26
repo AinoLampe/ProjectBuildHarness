@@ -3,6 +3,7 @@ implementer cannot change the harness's own files."""
 
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -226,6 +227,7 @@ def test_a_root_replaced_by_a_link_is_left_alone(tmp_path: Path) -> None:
     assert (other / "requirements.md").read_text(encoding="utf-8") == "theirs"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows file names are always Unicode")
 def test_a_name_that_is_not_utf_8_is_reported_printably(tmp_path: Path) -> None:
     root = _project(tmp_path)
     guard = Protected.take(root)

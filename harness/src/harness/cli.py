@@ -4,8 +4,10 @@ orchestrator (T-220) and config (T-030); `status` reads the journal (T-050);
 """
 
 import hashlib
+import io
 import json
 import os
+import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal, cast
@@ -85,6 +87,16 @@ app = typer.Typer(help="AI harness for project initialisation.")
 def _stop_commands_on_signals(ctx: typer.Context) -> None:  # pyright: ignore[reportUnusedFunction]
     # every command: also preflight checks start processes (PBH-55)
     ctx.with_resource(stop_on_signals())
+    _print_what_the_output_cannot_show()
+
+
+def _print_what_the_output_cannot_show() -> None:
+    """Redirected output is not UTF-8 on every system (cp1252 on Windows). A
+    character it lacks, e.g. in a text of a model, must not end the run: it is
+    printed as `?` (PBH-61)."""
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(errors="replace")
 
 
 _STAGE_ARTIFACTS = ("requirements", "concept", "guidelines", "tickets", "implement")

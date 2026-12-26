@@ -312,3 +312,33 @@ def test_work_already_kept_gets_no_second_branch(root: Path) -> None:
     _git(again.path, "reset", "-q", "--hard", commit)
 
     assert ws.preserve_branch(again) == first
+
+
+def test_removing_a_session_leaves_the_linked_directory_alone(root: Path) -> None:
+    (root / ".venv").mkdir()
+    (root / ".venv" / "keep").write_text("x", encoding="utf-8")
+    ws = Workspace(root, link_paths=[".venv"])
+    ws.ensure_repo()
+    session = ws.create_session("T-001")
+
+    ws.remove_session(session)
+
+    assert not session.path.exists()
+    assert (root / ".venv" / "keep").read_text(encoding="utf-8") == "x"
+
+
+def test_a_link_that_cannot_be_created_says_what_to_do(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Windows allows symbolic links only with Developer Mode or elevation."""
+    (root / ".venv").mkdir()
+    ws = Workspace(root, link_paths=[".venv"])
+    ws.ensure_repo()
+
+    def refused(*_args: object, **_kwargs: object) -> None:
+        raise OSError("A required privilege is not held by the client")
+
+    monkeypatch.setattr(Path, "symlink_to", refused)
+
+    with pytest.raises(WorkspaceError, match="parallel_link_paths"):
+        ws.create_session("T-001")

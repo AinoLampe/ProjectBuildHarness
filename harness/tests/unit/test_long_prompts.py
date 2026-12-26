@@ -2,7 +2,6 @@
 
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -11,9 +10,9 @@ from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.sandbox import CommandResult, Sandbox
 from harness.stages.review import MAX_CHECK_OUTPUT_CHARS, clip_output, run_objective_checks
 from tests.fakes.fake_parallel import RootSandbox
+from tests.fakes.launcher import python_launcher
 
-STAND_IN = """#!{python}
-import json, sys
+STAND_IN = """import json, sys
 prompt = sys.stdin.buffer.read().decode("utf-8")
 print(json.dumps({{"type": "result", "subtype": "success", "is_error": False,
     "result": f"{{len(prompt)}} {{prompt[-3:]}} {{len(' '.join(sys.argv))}}",
@@ -21,14 +20,10 @@ print(json.dumps({{"type": "result", "subtype": "success", "is_error": False,
 """
 
 
-@pytest.mark.skipif(os.name == "nt", reason="the stand-in is a script with a shebang line")
 def test_a_prompt_of_more_than_200_000_characters_reaches_a_real_process(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    stand_in = tmp_path / "bin" / "claude"
-    stand_in.parent.mkdir()
-    stand_in.write_text(STAND_IN.format(python=sys.executable), encoding="utf-8")
-    stand_in.chmod(0o755)
+    stand_in = python_launcher(tmp_path / "bin", "claude", STAND_IN.format())
     monkeypatch.setenv("PATH", f"{stand_in.parent}{os.pathsep}{os.environ['PATH']}")
     adapter = ClaudeCodeAdapter(project_root=tmp_path, implement_model="m", review_model="r")
     prompt = "ä" * 250_000 + "end"

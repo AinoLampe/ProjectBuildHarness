@@ -1,17 +1,17 @@
 """Gated smoke tests: real `claude -p` invocations. Skipped unless the
-`claude` CLI is on PATH (guidelines §4.2 — real adapters smoke-tested
+`claude` CLI is on PATH and can call a model (guidelines §4.2 — real adapters smoke-tested
 separately from the contract suite)."""
 
-import shutil
 from pathlib import Path
 
 import pytest
 
 from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.sandbox import Sandbox
+from tests.fakes.claude_login import claude_can_call_a_model
 
 pytestmark = pytest.mark.skipif(
-    shutil.which("claude") is None, reason="requires the claude CLI on PATH for a live smoke test"
+    not claude_can_call_a_model(), reason="requires a logged-in claude CLI for a live smoke test"
 )
 
 

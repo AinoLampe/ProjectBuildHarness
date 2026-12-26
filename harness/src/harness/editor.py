@@ -2,7 +2,8 @@
 
 `click.edit` would do this, but typer no longer ships click as an
 importable dependency, so the harness carries the few lines itself: a temp
-file opened in `$VISUAL` / `$EDITOR` (default `vi`)."""
+file opened in `$VISUAL` / `$EDITOR` (default `vi`, on Windows
+`notepad`)."""
 
 import os
 import shlex
@@ -27,7 +28,11 @@ def edit_text(initial: str) -> str | None:
     """Open `initial` in the editor and return the saved text, or `None` if
     the editor could not be run or exited unsuccessfully (an abandoned
     edit)."""
-    editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+    editor = (
+        os.environ.get("VISUAL")
+        or os.environ.get("EDITOR")
+        or ("notepad" if sys.platform == "win32" else "vi")
+    )
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "harness-edit.md"
         path.write_text(initial, encoding="utf-8")

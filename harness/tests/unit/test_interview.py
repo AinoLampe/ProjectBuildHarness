@@ -3,7 +3,6 @@ stage, draft-concept mode, `open-questions.md` rendering, and the CLI input
 paths (`--answers-file`, interactive prompts, editor-backed edits)."""
 
 import json
-import stat
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -37,6 +36,7 @@ from tests.fakes.fake_interview import (
     scripted_answers,
 )
 from tests.fakes.fake_text import FakeTextAdapter
+from tests.fakes.launcher import python_launcher
 from tests.unit.test_cli import VALID_CONFIG, StubOrchestrator, seed_project
 from tests.unit.test_concept_stage import READY_CONCEPT_WITH_PHASING, gen
 
@@ -235,7 +235,8 @@ def test_concept_draft_config_defaults_to_none_and_resolves_against_the_root(
     assert draft == Path("d.md")
     assert draft is not None
     assert folder.resolve_project_path(draft) == tmp_path / "d.md"
-    assert folder.resolve_project_path(Path("/abs/d.md")) == Path("/abs/d.md")
+    absolute = Path("/abs/d.md").resolve()  # with a drive letter on Windows
+    assert folder.resolve_project_path(absolute) == absolute
 
 
 # --- CLI input ---------------------------------------------------------------------------
@@ -371,10 +372,9 @@ def test_run_wires_the_answers_file_into_the_orchestrator(
 def test_edit_text_returns_what_the_editor_saved(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    script = tmp_path / "fake-editor.sh"
-    script.write_text('#!/bin/sh\nprintf "typed by editor\\n" > "$1"\n', encoding="utf-8")
-    script.chmod(script.stat().st_mode | stat.S_IEXEC)
-    monkeypatch.setenv("VISUAL", str(script))
+    code = "import sys\nopen(sys.argv[1], 'w', encoding='utf-8').write('typed by editor\\n')\n"
+    editor = python_launcher(tmp_path, "editor", code)
+    monkeypatch.setenv("VISUAL", f'"{editor}"')
     assert edit_text("initial") == "typed by editor\n"
 
 
