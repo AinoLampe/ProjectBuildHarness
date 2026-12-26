@@ -706,6 +706,7 @@ class _TicketScheduler:
             return None
         try:
             name = self.ws.hold_back(ticket, latest[0])
+            clear_kept_code(self.stage.folder, ticket)  # this work is newer
             self._forget_kept_work(ticket)
         except WorkspaceError:
             return None
@@ -715,6 +716,7 @@ class _TicketScheduler:
         assert self.integrator.latest is not None
         commit, session, outcome = self.integrator.latest
         self.ws.keep_pending(ticket, commit)
+        clear_kept_code(self.stage.folder, ticket)  # this work is newer
         write_pending_merge(
             self.stage.folder,
             ticket,

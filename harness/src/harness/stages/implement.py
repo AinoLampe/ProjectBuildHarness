@@ -1738,6 +1738,8 @@ class ImplementStage:
         return self._run_dialogue(adapter, self._acceptance_unit(epic, resolution))
 
     def _record_unit(self, unit_id: str, outcome: DialogueOutcome) -> None:
+        # the unit's work is in the project: an earlier attempt's code is outdated
+        clear_kept_code(self.folder, unit_id)
         record_progress(
             self.folder,
             ProgressEntry(
@@ -1806,6 +1808,8 @@ class ImplementStage:
                 if ran_parallel or workspace.worktrees_dir.is_dir():
                     self._set_aside_interrupted(workspace, ticket)
                 self._drop_rounds_of_lost_sessions(ticket)
+        except ProjectNotReady:
+            raise  # also a `WorkspaceError`, but it says itself what to do
         except (WorkspaceError, OSError) as exc:
             raise ProjectNotReady(
                 "a parallel run left work behind, but git cannot tell about it; nothing was "
@@ -1824,7 +1828,7 @@ class ImplementStage:
             if basis != self._decision_key(ticket) or workspace.contains(commit):
                 continue
             # either attempt of a failed merge may be the one merged by hand
-            if escalation.kind == "merge_conflict" and any(
+            if any(
                 workspace.contains(branch.rstrip("."))
                 for branch in re.findall(r"harness/escalated-[\w.-]+", escalation.context)
             ):
@@ -1915,6 +1919,7 @@ class ImplementStage:
         elif kept.basis == self._decision_key(ticket) and workspace.contains(kept.commit):
             workspace.drop_pending(ticket)
             clear_pending_merge(self.folder, ticket)
+            clear_kept_code(self.folder, ticket)
             mark_session_rounds(self.folder, ticket, False)
             self.notify(f"the held-back work of {ticket} is in the project: it was merged by hand")
             return None

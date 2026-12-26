@@ -6,7 +6,12 @@ from pathlib import Path
 import pytest
 
 from harness.folder import ProjectFolder
-from harness.journal import choose_proposal, read_progress
+from harness.journal import (
+    choose_proposal,
+    read_kept_code,
+    read_progress,
+    resolve_escalation,
+)
 from harness.stages import parallel
 from harness.stages.parallel import Integrator
 from harness.workspace import Workspace, WorkspaceError
@@ -59,6 +64,7 @@ def test_an_accepted_unit_is_not_done_while_its_code_is_on_a_branch(tmp_path: Pa
     message = str(result)
     assert "T-010" not in _done(folder)
     assert f"git merge {KEPT}" in message
+    assert "git cannot tell" not in message
     assert f"git branch -m {KEPT} harness/held-back-T-010" in message
     assert "parallel_implementation_enabled: true" in message
     assert agent.calls == []
@@ -192,3 +198,16 @@ def test_a_project_without_a_parallel_run_does_not_need_git(
     orchestrator.run()
 
     assert "T-010" in _done(folder)
+
+
+def test_an_attempt_that_newer_work_replaced_is_forgotten(tmp_path: Path) -> None:
+    orchestrator, folder = build(tmp_path, PARALLEL_CONFIG, ParallelAgent(clean_files()))
+    orchestrator.reviewer_adapter = UnitReviewer({"T-010"})
+    assert orchestrator.run().warnings
+    assert read_kept_code(folder, "T-010") is not None
+    resolve_escalation(folder, "T-010", "do it differently", FIXED)
+
+    _run(tmp_path, PARALLEL_CONFIG, ParallelAgent(clean_files()))
+
+    assert "T-010" in _done(folder)
+    assert read_kept_code(folder, "T-010") is None
