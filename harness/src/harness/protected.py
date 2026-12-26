@@ -83,7 +83,7 @@ class Protected:
 
     def _restore_one(self, name: str, staging: Path) -> bool:
         path = self.root / name
-        linked = _is_link(path)
+        linked = is_link(path)
         if name in self.links:
             junction = name in self.junctions
             if (
@@ -122,7 +122,7 @@ class Protected:
         for index, part in enumerate(parts):
             current = current / part
             last = index == len(parts) - 1
-            if _is_link(current):
+            if is_link(current):
                 name = current.relative_to(self.root).as_posix()
                 if not last and self.links.get(name) == os.readlink(current):
                     raise OSError(0, "it lies behind a link")
@@ -130,6 +130,11 @@ class Protected:
             elif current.exists() and (last or current.is_file()):
                 target = staging.joinpath(*parts[: index + 1])
                 target.parent.mkdir(parents=True, exist_ok=True)
+                # something below it may have been moved there already
+                number = 1
+                while os.path.lexists(target):
+                    number += 1
+                    target = target.with_name(f"{part}-{number}")
                 _make_deletable(current)
                 shutil.move(current, target)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -157,10 +162,22 @@ class Protected:
         return None
 
 
-def _is_link(path: Path) -> bool:
+def is_link(path: Path) -> bool:
     """A symbolic link or a Windows junction. A junction needs no privilege to
     create, and `is_symlink()` does not report it."""
     return path.is_symlink() or os.path.isjunction(path)
+
+
+def real_files(directory: Path) -> list[Path]:
+    """The files that are in `directory` itself or below it, sorted: nothing a
+    link or junction there leads to, and none if `directory` is one."""
+    if is_link(directory):
+        return []
+    found: list[Path] = []
+    for current, subdirs, names in os.walk(directory):
+        subdirs[:] = [d for d in subdirs if not is_link(Path(current) / d)]
+        found += [Path(current) / n for n in names if not is_link(Path(current) / n)]
+    return sorted(p for p in found if p.is_file())
 
 
 def _make_junction(path: Path, target: str) -> None:
@@ -177,10 +194,11 @@ def _make_deletable(path: Path) -> None:
         return
     found = [path]
     for directory, subdirs, names in os.walk(path):
-        subdirs[:] = [d for d in subdirs if not _is_link(Path(directory) / d)]
+        subdirs[:] = [d for d in subdirs if not is_link(Path(directory) / d)]
         found += [Path(directory) / n for n in names]
     for item in found:
-        if item.is_file() and not _is_link(item):
+        # a hard link shares its attributes with a file that may lie outside
+        if item.is_file() and not is_link(item) and item.stat().st_nlink == 1:
             with contextlib.suppress(OSError):
                 item.chmod(item.stat().st_mode | stat.S_IWRITE)
 
@@ -196,14 +214,14 @@ def _identity(root: Path) -> tuple[int, int]:
 
 def _open_up(top: Path) -> None:
     """Give the owner access again to directories the call closed."""
-    if _is_link(top) or not top.is_dir():
+    if is_link(top) or not top.is_dir():
         return
     pending = [top]
     while pending:
         directory = pending.pop()
         try:
             directory.chmod(directory.stat().st_mode | 0o700)
-            pending += [p for p in directory.iterdir() if p.is_dir() and not _is_link(p)]
+            pending += [p for p in directory.iterdir() if p.is_dir() and not is_link(p)]
         except OSError:
             continue  # reported when a file below it cannot be restored
 
@@ -219,23 +237,23 @@ def _walk(root: Path, allowed: Path | None) -> tuple[list[str], list[str]]:
         parts = name.split("/")
         if parts[0] == "spec" and len(parts) > 1 and not is_harness_spec_entry(parts[1]):
             return  # the project's own `spec/` files (PBH-67)
-        if name == _KEPT and path.is_dir() and not _is_link(path):
+        if name == _KEPT and path.is_dir() and not is_link(path):
             return
         if name.startswith(f"{_KEPT}/"):
             return
         if allowed is not None and (path == allowed or allowed in path.parents):
             return
-        (links if _is_link(path) else files).append(name)
+        (links if is_link(path) else files).append(name)
 
     for top in _DIRS:
         base = root / top
-        if _is_link(base) or base.is_file():
+        if is_link(base) or base.is_file():
             add(base)
             continue
         for directory, subdirs, names in os.walk(base):
             for entry in list(subdirs):
                 child = Path(directory) / entry
-                if _is_link(child):
+                if is_link(child):
                     add(child)
                     subdirs.remove(entry)  # `os.walk` would go into a junction
                 elif child.relative_to(root).as_posix() == _KEPT:
@@ -243,7 +261,7 @@ def _walk(root: Path, allowed: Path | None) -> tuple[list[str], list[str]]:
             for entry in names:
                 add(Path(directory) / entry)
     for name in _FILES:
-        if _is_link(root / name) or (root / name).is_file():
+        if is_link(root / name) or (root / name).is_file():
             add(root / name)
     return files, links
 

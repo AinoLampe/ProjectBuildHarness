@@ -73,7 +73,7 @@ from harness.journal import (
 )
 from harness.phases import DeferredTicket, deferred_tickets, epic_note, final_check_note
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
-from harness.protected import Protected
+from harness.protected import Protected, is_link, real_files
 from harness.sandbox import TIMEOUT_EXIT_CODE, Sandbox
 from harness.stages.base import StageResult, declared_io_for
 from harness.stages.requirements import parse_requirement_lines
@@ -1212,7 +1212,7 @@ class ImplementStage:
         pyright, never a green run) plus the one baseline run, recorded in
         the journal. A green baseline is a `major` finding."""
         pending = self.folder.spec_epic_acceptance_dir(epic.id)
-        files = sorted(pending.rglob("*.py")) if pending.is_dir() else []
+        files = [p for p in real_files(pending) if p.suffix == ".py"]
         if not files:
             missing = f"no acceptance test files were found under {self._rel(pending)}"
             return (
@@ -1332,7 +1332,7 @@ class ImplementStage:
                 unit_id=unit_id,
                 epic=epic,
                 unit_context=context,
-                changed_paths=changed or sorted(pending.rglob("*.py")),
+                changed_paths=changed or [p for p in real_files(pending) if p.suffix == ".py"],
                 objective=objective,
                 round_number=round_number,
                 prior=prior,
@@ -1375,10 +1375,10 @@ class ImplementStage:
         """Move the pending tests into `tests/e2e/<epic>/` (idempotent: a
         no-op once moved or when the epic has none)."""
         pending = self.folder.spec_epic_acceptance_dir(epic.id)
-        if not self.epics_acceptance_tests or not pending.is_dir():
+        if not self.epics_acceptance_tests or not pending.is_dir() or is_link(pending):
             return
         target_root = self.folder.tests_e2e_dir(epic.id)
-        sources = sorted(p for p in pending.rglob("*") if p.is_file())
+        sources = real_files(pending)
         record_activated_tests(
             self.folder, epic.id, [target_root / p.relative_to(pending) for p in sources]
         )
@@ -1386,8 +1386,9 @@ class ImplementStage:
             target = target_root / source.relative_to(pending)
             target.parent.mkdir(parents=True, exist_ok=True)
             os.replace(source, target)
-        for directory in sorted((p for p in pending.rglob("*") if p.is_dir()), reverse=True):
-            if not any(directory.iterdir()):
+        directories = [Path(current) for current, _, _ in os.walk(pending)]
+        for directory in sorted(directories[1:], reverse=True):
+            if not is_link(directory) and not any(directory.iterdir()):
                 directory.rmdir()
         if not any(pending.iterdir()):
             pending.rmdir()

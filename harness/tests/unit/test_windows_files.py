@@ -109,3 +109,21 @@ def test_removing_a_session_leaves_what_a_junction_in_it_points_to(tmp_path: Pat
     workspace.remove_session(session)
 
     assert (outside / "mine.txt").read_text(encoding="utf-8") == "keep me"
+
+
+@pytest.mark.parametrize("name", ["journal/progress.json", "spec/concept.md"])
+def test_a_file_replaced_by_a_directory_holding_the_same_name_is_restored(
+    tmp_path: Path, name: str
+) -> None:
+    root, _, keep = _project(tmp_path)
+    (root / name).write_text("original", encoding="utf-8")
+    before = Protected.take(root)
+    (root / name).unlink()
+    (root / name).mkdir()
+    (root / name / Path(name).name).write_text("inner", encoding="utf-8")
+
+    changed = before.restore(keep)
+
+    assert (root / name).read_text(encoding="utf-8") == "original", changed
+    copies = [p for p in keep.rglob(Path(name).name) if p.is_file()]
+    assert [p.read_text(encoding="utf-8") for p in copies] == ["inner"]
