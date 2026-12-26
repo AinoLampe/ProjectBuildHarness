@@ -21,7 +21,7 @@ from tests.fakes.launcher import python_launcher
 
 
 @pytest.fixture(autouse=True)
-def _commands_allowed_again() -> Generator[None]:
+def _commands_allowed_again() -> Generator[None]:  # pyright: ignore[reportUnusedFunction]
     """A test that fails after a stop must not fail the ones after it."""
     yield
     allow_again()
