@@ -43,11 +43,16 @@ class _Running:
         self.call_id = call_id
         self.stopped = False
         if sys.platform == "win32":
-            self.job = Job(process)  # also lets the suspended process run
+            try:
+                self.job = Job(process)  # also lets the suspended process run
+            except BaseException:
+                process.kill()  # it would stay suspended
+                raise
 
     def kill(self) -> None:
         if sys.platform == "win32":
-            self.job.terminate()
+            with _lock:  # not while the handle is being closed
+                self.job.terminate()
         _kill_tree(self.process, self.call_id)
         if self.container is not None:
             _remove_container(self.container)

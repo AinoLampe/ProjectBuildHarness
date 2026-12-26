@@ -22,7 +22,9 @@ What differs or does not work:
   not see them. Put the dependencies into the image (`docs/container-image.md`).
 * Output that is redirected or piped uses the system's encoding. A character it does not have
   is printed as `?`; the harness's own files are UTF-8 and keep it.
-* Without `VISUAL` or `EDITOR`, `edit` opens `notepad`.
+* Without `VISUAL` or `EDITOR`, `edit` opens `notepad`. Only a stand-in editor was tried in
+  CI. An editor that returns before the file is closed counts as an unchanged edit; give it
+  its "wait" option, e.g. `code --wait`.
 * A batch launcher such as `claude.cmd` cannot be given an argument that `cmd.exe` would
   interpret (`%`, `"`, and unquoted `&|<>^`); such a call fails with a message, e.g. for a
   `Read(...)` deny rule that contains one.

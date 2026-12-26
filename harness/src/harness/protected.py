@@ -3,8 +3,11 @@
 change is undone, what the call left there is kept in another directory, and
 the caller turns the returned names into a review finding."""
 
+import contextlib
 import os
 import shutil
+import stat
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +27,7 @@ class Protected:
     allowed: Path | None  # the directory this unit is meant to write
     files: dict[str, bytes]
     links: dict[str, str]  # name -> target
+    junctions: frozenset[str]  # those of `links` that are Windows junctions
     unreadable: frozenset[str]
     identity: tuple[int, int]  # of the root directory itself
 
@@ -36,6 +40,7 @@ class Protected:
             allowed,
             {name: data for name, data in contents.items() if data is not None},
             {name: os.readlink(root / name) for name in links},
+            frozenset(name for name in links if os.path.isjunction(root / name)),
             frozenset(name for name, data in contents.items() if data is None),
             _identity(root),
         )
@@ -57,8 +62,12 @@ class Protected:
                 _open_up(self.root / top)
             paths, links = _walk(self.root, self.allowed)
             names = {*paths, *links, *self.files, *self.links}
-            # outer paths first: what stands in the way goes before what lies below
-            for name in sorted(names - self.unreadable):
+            # What the call added goes first: where names ignore case, a renamed
+            # file would otherwise be moved away after it was restored. Among
+            # each, outer paths first: what stands in the way goes before what
+            # lies below.
+            known = {*self.files, *self.links}
+            for name in sorted(names - self.unreadable, key=lambda n: (n in known, n)):
                 try:
                     if self._restore_one(name, staging):
                         changed.append(name)
@@ -66,6 +75,7 @@ class Protected:
                     changed.append(f"{name} (could not be restored: {exc.strerror})")
         except OSError as exc:
             changed.append(f"{self.root} (could not be checked: {exc.strerror})")
+        changed.sort()  # by name, not by the order they were restored in
         if note := self._file_away(staging, keep):
             changed.append(note)
         # a file name need not be valid UTF-8; the journal is
@@ -73,12 +83,20 @@ class Protected:
 
     def _restore_one(self, name: str, staging: Path) -> bool:
         path = self.root / name
-        linked = path.is_symlink()
+        linked = _is_link(path)
         if name in self.links:
-            if linked and os.readlink(path) == self.links[name]:
+            junction = name in self.junctions
+            if (
+                linked
+                and os.path.isjunction(path) == junction
+                and os.readlink(path) == self.links[name]
+            ):
                 return False
             self._clear(path, staging)
-            path.symlink_to(self.links[name])
+            if junction:
+                _make_junction(path, self.links[name])
+            else:
+                path.symlink_to(self.links[name])
             return True
         before = self.files.get(name)
         now = _read(path) if not linked and path.is_file() else None
@@ -104,7 +122,7 @@ class Protected:
         for index, part in enumerate(parts):
             current = current / part
             last = index == len(parts) - 1
-            if current.is_symlink():
+            if _is_link(current):
                 name = current.relative_to(self.root).as_posix()
                 if not last and self.links.get(name) == os.readlink(current):
                     raise OSError(0, "it lies behind a link")
@@ -112,6 +130,7 @@ class Protected:
             elif current.exists() and (last or current.is_file()):
                 target = staging.joinpath(*parts[: index + 1])
                 target.parent.mkdir(parents=True, exist_ok=True)
+                _make_deletable(current)
                 shutil.move(current, target)
         path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -138,6 +157,34 @@ class Protected:
         return None
 
 
+def _is_link(path: Path) -> bool:
+    """A symbolic link or a Windows junction. A junction needs no privilege to
+    create, and `is_symlink()` does not report it."""
+    return path.is_symlink() or os.path.isjunction(path)
+
+
+def _make_junction(path: Path, target: str) -> None:
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(target.removeprefix("\\\\?\\"), str(path))
+
+
+def _make_deletable(path: Path) -> None:
+    """Across drives a move copies and then deletes, and Windows does not
+    delete a read-only file."""
+    if sys.platform != "win32":
+        return
+    found = [path]
+    for directory, subdirs, names in os.walk(path):
+        subdirs[:] = [d for d in subdirs if not _is_link(Path(directory) / d)]
+        found += [Path(directory) / n for n in names]
+    for item in found:
+        if item.is_file() and not _is_link(item):
+            with contextlib.suppress(OSError):
+                item.chmod(item.stat().st_mode | stat.S_IWRITE)
+
+
 def _identity(root: Path) -> tuple[int, int]:
     """What is at `root` itself, not what a link there leads to."""
     try:
@@ -149,14 +196,14 @@ def _identity(root: Path) -> tuple[int, int]:
 
 def _open_up(top: Path) -> None:
     """Give the owner access again to directories the call closed."""
-    if top.is_symlink() or not top.is_dir():
+    if _is_link(top) or not top.is_dir():
         return
     pending = [top]
     while pending:
         directory = pending.pop()
         try:
             directory.chmod(directory.stat().st_mode | 0o700)
-            pending += [p for p in directory.iterdir() if p.is_dir() and not p.is_symlink()]
+            pending += [p for p in directory.iterdir() if p.is_dir() and not _is_link(p)]
         except OSError:
             continue  # reported when a file below it cannot be restored
 
@@ -172,30 +219,31 @@ def _walk(root: Path, allowed: Path | None) -> tuple[list[str], list[str]]:
         parts = name.split("/")
         if parts[0] == "spec" and len(parts) > 1 and not is_harness_spec_entry(parts[1]):
             return  # the project's own `spec/` files (PBH-67)
-        if name == _KEPT and path.is_dir() and not path.is_symlink():
+        if name == _KEPT and path.is_dir() and not _is_link(path):
             return
         if name.startswith(f"{_KEPT}/"):
             return
         if allowed is not None and (path == allowed or allowed in path.parents):
             return
-        (links if path.is_symlink() else files).append(name)
+        (links if _is_link(path) else files).append(name)
 
     for top in _DIRS:
         base = root / top
-        if base.is_symlink() or base.is_file():
+        if _is_link(base) or base.is_file():
             add(base)
             continue
         for directory, subdirs, names in os.walk(base):
             for entry in list(subdirs):
                 child = Path(directory) / entry
-                if child.is_symlink():
+                if _is_link(child):
                     add(child)
+                    subdirs.remove(entry)  # `os.walk` would go into a junction
                 elif child.relative_to(root).as_posix() == _KEPT:
                     subdirs.remove(entry)
             for entry in names:
                 add(Path(directory) / entry)
     for name in _FILES:
-        if (root / name).is_symlink() or (root / name).is_file():
+        if _is_link(root / name) or (root / name).is_file():
             add(root / name)
     return files, links
 

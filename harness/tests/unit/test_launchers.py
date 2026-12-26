@@ -32,6 +32,8 @@ needs_claude = pytest.mark.skipif(
 @pytest.fixture
 def no_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Nothing to authenticate with, so no model can be called."""
+    if sys.platform == "darwin":
+        pytest.skip("on macOS the login is in the keychain, which cannot be hidden")
     for name in (*API_CREDENTIAL_ENV_VARS, "CLAUDE_CODE_OAUTH_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))

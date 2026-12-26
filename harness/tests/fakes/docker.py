@@ -9,7 +9,14 @@ def linux_docker() -> bool:
     runner runs Windows containers, which cannot run the Linux images."""
     if shutil.which("docker") is None:
         return False
-    info = subprocess.run(
-        ["docker", "info", "--format", "{{.OSType}}"], capture_output=True, text=True, check=False
-    )
+    try:
+        info = subprocess.run(
+            ["docker", "info", "--format", "{{.OSType}}"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
     return info.returncode == 0 and info.stdout.strip() == "linux"
