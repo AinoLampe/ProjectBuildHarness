@@ -59,8 +59,10 @@ from harness.journal import (
     PendingMerge,
     ProgressEntry,
     archive_rounds,
+    clear_kept_code,
     clear_pending_merge,
     clear_round_baseline,
+    latest_archived_round,
     latest_escalation_for,
     latest_round,
     read_pending_merge,
@@ -837,8 +839,11 @@ class ImplementStage:
             ),
         )
 
-    def _escalate_ambiguity(self, unit: DialogueUnit, questions: list[str]) -> None:
+    def _escalate_ambiguity(
+        self, unit: DialogueUnit, questions: list[str], prior: ReviewFindings | None
+    ) -> None:
         context = "the implementer raised open question(s) before review: " + "; ".join(questions)
+        unresolved = prior.unresolved() if prior else []
         record_escalation(
             self.folder,
             EscalationRecord(
@@ -847,6 +852,8 @@ class ImplementStage:
                 ticket=unit.unit_id,
                 context=context,
                 basis=self._decision_key(unit.unit_id),
+                ledger=unresolved,
+                carry_findings=bool(self._blocking(unresolved)),
             ),
         )
         raise EscalationRequired(
@@ -895,7 +902,8 @@ class ImplementStage:
             return
         if prior is not None:
             findings = prior.findings
-        elif escalation is not None and escalation.basis in (None, self._decision_key(unit_id)):
+        elif self._still_holds(unit_id, escalation):
+            assert escalation is not None
             findings = self._decided_ledger(escalation)
         else:
             return
@@ -904,6 +912,11 @@ class ImplementStage:
             f for f in findings if f.is_unresolved and not f.id.startswith(("F-OBJ-", "F-RPT-"))
         ]
         if not self._blocking(carried):
+            if carried:
+                self.notify(
+                    f"{unit_id}: the LLM review is switched off; open finding(s) that do not "
+                    f"block are left as they are: {'; '.join(f.render() for f in carried)}"
+                )
             return
         context = (
             f"{unit_id}: implementation.review.require_llm_review is false, but {len(carried)} "
@@ -926,9 +939,30 @@ class ImplementStage:
                     if action in CLOSING_ACTIONS
                 ],
                 basis=self._decision_key(unit_id),
+                carry_findings=True,
             ),
         )
         raise EscalationRequired(context)
+
+    def _still_holds(self, unit_id: str, escalation: EscalationRecord | None) -> bool:
+        """Whether the findings of an answered escalation are still the unit's
+        open ones: about the same work, and no later round has passed it."""
+        if escalation is None or unit_id.endswith("::merge"):
+            return False
+        if escalation.basis not in (None, self._decision_key(unit_id)):
+            return False
+        last = latest_archived_round(self.folder, unit_id)
+        return last is None or last.verdict != "pass"
+
+    def _tell_of_dropped_findings(self, merge_unit: str) -> None:
+        last = latest_round(self.folder, merge_unit)
+        if self.require_llm_review or last is None or not last.findings.unresolved():
+            return
+        self.notify(
+            f"{merge_unit}: the interrupted merge starts over; with the LLM review switched off "
+            "these findings about it are not checked again: "
+            + "; ".join(f.render() for f in last.findings.unresolved())
+        )
 
     def _stop_before_dropping_findings(self, ticket: str) -> None:
         """A parallel run starts an interrupted unit over, without the rounds.
@@ -939,7 +973,15 @@ class ImplementStage:
         if last is None or (own is not None and own.resolution is None):
             return
         with contextlib.suppress(EscalationRequired):  # its worker raises it again
-            self._stop_for_unverifiable_findings(ticket, "review_exhausted", last.findings, None)
+            try:
+                self._stop_for_unverifiable_findings(
+                    ticket, "review_exhausted", last.findings, None
+                )
+            except EscalationRequired:
+                # the newest work is gone with its session: an older kept
+                # attempt must not be taken for it
+                clear_kept_code(self.folder, ticket)
+                raise
 
     def _run_dialogue(self, adapter: CodingAgentAdapter, unit: DialogueUnit) -> DialogueOutcome:
         """Bounded implementer <-> reviewer rounds for one unit (concept
@@ -964,6 +1006,20 @@ class ImplementStage:
                 verdict="changes_requested",
                 findings=self._decided_ledger(escalation),
             )
+        carried_note = ""
+        if (
+            escalation is not None
+            and escalation.carry_findings
+            and self._still_holds(unit.unit_id, escalation)
+        ):
+            prior = ReviewFindings(
+                round=0,
+                verdict="changes_requested",
+                findings=self._decided_ledger(escalation),
+            )
+            carried_note = "\n\n## Open findings of earlier review rounds\n" + render_ledger(
+                prior.model_copy(update={"findings": prior.unresolved()})
+            )
         previous_report: ResolutionReport | None = None
         round_number = 1
         done = read_rounds(self.folder, unit.unit_id)
@@ -983,7 +1039,7 @@ class ImplementStage:
         agent_summary = ""
         while round_number <= self.max_review_rounds:
             if round_number == 1:
-                prompt = unit.first_prompt
+                prompt = unit.first_prompt + carried_note
             else:
                 prompt = unit.round_prompt(
                     RoundContext(
@@ -1037,7 +1093,7 @@ class ImplementStage:
                         ),
                     )
                 if report.open_questions:
-                    self._escalate_ambiguity(unit, report.open_questions)
+                    self._escalate_ambiguity(unit, report.open_questions, prior)
 
             for_review = _without_objective(prior)
             rpt_findings: list[Finding] = []

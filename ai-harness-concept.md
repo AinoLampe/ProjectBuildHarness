@@ -537,8 +537,9 @@ stdout needs the rest.
    anew each round instead.
    With `require_llm_review` switched off in the middle of a unit, nothing can verify such a
    finding: an open blocking one stops the unit with an escalation that offers to close it
-   (accept or waive), or the review is switched on again. Open findings that do not block
-   stay in the ledger.
+   (accept or waive). With the review switched on again instead, the finding goes on into
+   the next round after any answer. Findings that do not block are left open and the run
+   names them.
 3. **Fix or argue.** For every open or declined-rejected finding the IA's
    `ResolutionReport` carries a response (`fixed`, `partially_fixed`, `declined` +
    explanation). The reviewer settles each dispute in the next round

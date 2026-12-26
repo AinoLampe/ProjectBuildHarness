@@ -9,6 +9,7 @@ from harness.adapters.coding import AgentResult
 from harness.contracts import Severity
 from harness.core.errors import EscalationRequired
 from harness.journal import (
+    archive_rounds,
     choose_proposal,
     open_escalations,
     read_rounds,
@@ -85,12 +86,17 @@ def test_switching_the_review_on_again_reviews_the_unit(tmp_path: Path) -> None:
     with pytest.raises(EscalationRequired):
         stage.run(folder, coding(), "")
     resolve_escalation(folder, "T-010", "review is on again", FIXED)
-    reviewer = ScriptedReviewer([])
+    fixed = finding("F-001", "major", "leaks-marker", status="resolved")
+    reviewer = ScriptedReviewer([result_of(fixed)])
 
-    replace(stage, require_llm_review=True, reviewer=reviewer).run(folder, coding(), "")
+    agent = coding()
 
-    assert reviewer.prompts
-    assert open_escalations(folder) == []
+    replace(stage, require_llm_review=True, reviewer=reviewer).run(folder, agent, "")
+
+    # the finding goes on: the implementer and the reviewer are shown it
+    assert "leaks-marker" in agent.calls[0][1]
+    assert "leaks-marker" in reviewer.prompts[0]
+    assert read_rounds(folder, "T-010")[-1].findings.findings[0].id == "F-001"
 
 
 def test_a_unit_without_open_findings_passes_as_before(tmp_path: Path) -> None:
@@ -135,3 +141,42 @@ def test_a_parallel_run_keeps_the_findings_of_an_interrupted_unit(tmp_path: Path
     [escalation] = open_escalations(project)
     assert escalation.ledger and "require_llm_review" in escalation.context
     assert any("require_llm_review" in question for question in result.blocking_questions)
+
+
+def test_findings_survive_a_question_of_the_implementer(tmp_path: Path) -> None:
+    reviewer = ScriptedReviewer(
+        [result_of(finding("F-001", "major", "leaks-marker"), verdict="changes_requested")]
+    )
+    stage, folder = make_stage(tmp_path, reviewer)
+    asking = FakeCodingAgent(
+        [
+            ScriptedRun(agent_ok("r1")),
+            ScriptedRun(agent_ok("blocked", open_questions=["which database?"])),
+        ]
+    )
+    with pytest.raises(EscalationRequired, match="open question"):
+        stage.run(folder, asking, "")
+    resolve_escalation(folder, "T-010", "SQLite", FIXED)
+    off = replace(stage, require_llm_review=False, reviewer=ScriptedReviewer([]))
+
+    with pytest.raises(EscalationRequired, match="require_llm_review"):
+        off.run(folder, coding(), "")
+
+    assert [f.id for f in open_escalations(folder)[0].ledger] == ["F-001"]
+
+
+def test_an_old_escalation_is_not_revived_after_a_later_round_passed(tmp_path: Path) -> None:
+    reviewer = ScriptedReviewer([result_of(finding("F-001", "major", "x"))])
+    stage, folder = make_stage(tmp_path, reviewer, max_rounds=1)
+    with pytest.raises(EscalationRequired):
+        stage.run(folder, coding(), "")
+    resolve_escalation(folder, "T-010", "change the approach", FIXED)
+    replace(stage, reviewer=ScriptedReviewer([])).run(folder, coding(), "")
+    # as after a parallel run that stopped before the merge: rounds archived,
+    # the unit not recorded as done
+    archive_rounds(folder, "T-010")
+    folder.write_json_atomic(folder.journal_progress_json, [])
+
+    replace(stage, require_llm_review=False).run(folder, coding(), "")
+
+    assert open_escalations(folder) == []
