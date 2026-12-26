@@ -28,6 +28,7 @@ from harness.journal import (
     active_increment,
     archive_rounds,
     build_number,
+    edited_before_rerun,
     latest_gate_outcome,
     read_progress,
     set_aside_count,
@@ -91,6 +92,8 @@ def approval_state(folder: ProjectFolder, stage: str, path: Path) -> str:
     outcome = latest_gate_outcome(folder, stage)
     if outcome is None:
         return "pending"
+    if outcome.decision != "reject" and edited_before_rerun(folder, stage):
+        return "pending"  # an edit of the user was replaced: they look first (PBH-78)
     if outcome.increment not in (None, active_increment(folder)):
         return "pending"  # decided for an earlier increment (T-620)
     changed = path.is_file() and _text_changed(path, outcome)

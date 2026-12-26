@@ -47,6 +47,7 @@ from harness.journal import (
     RoundRecord,
     RunLogEntry,
     choose_proposal,
+    edited_before_rerun,
     latest_escalation_for,
     latest_gate_outcome,
     latest_run,
@@ -905,6 +906,8 @@ def gate(
         typer.echo(f"There is no {stage} result yet; run `harness run` first.", err=True)
         raise typer.Exit(code=1)
     text = folder.read_text(path) or ""
+    for note in edited_before_rerun(folder, stage):
+        typer.echo(f"Note: {note}; it is not part of the result you are deciding about.")
     try:
         approved = apply_gate(text, policy="interactive", io=lambda _artifact: response)
     except GateRejected as exc:
@@ -1034,6 +1037,7 @@ def phase_command(
         for ticket_path in sorted(deferred_dir.glob("*.md")):
             destination = folder.spec_tickets_dir / ticket_path.name
             ticket_path.rename(destination)
+            folder.note_moved(ticket_path, destination)
             promoted.append(ticket_path.name)
 
     typer.echo(f"Activated phase {target_id!r}.")
