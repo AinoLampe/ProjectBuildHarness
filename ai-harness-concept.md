@@ -714,6 +714,10 @@ second rejection, also with `auto_approve`. A file edited since the rejection is
 overwritten; it is shown for approval. Tickets of a rejected attempt are moved to
 `spec/.invalidated/`.
 
+`harness status` lists every approval, also the survey's, as the next run will see it:
+`pending` when the file was changed, removed or left unfinished since the decision. The
+survey of a greenfield folder is `not needed`.
+
 | Gate            | Default     | Purpose                                            |
 |-----------------|-------------|----------------------------------------------------|
 | Requirements    | interactive | Show the normalised requirements (Stage 0a).       |

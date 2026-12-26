@@ -23,7 +23,14 @@ from pathlib import Path
 from typing import cast
 
 from harness.folder import ProjectFolder
-from harness.journal import archive_rounds, build_number, read_progress, set_aside_count
+from harness.journal import (
+    active_increment,
+    archive_rounds,
+    build_number,
+    latest_gate_outcome,
+    read_progress,
+    set_aside_count,
+)
 
 _UNFINISHED = "unfinished-stages.json"
 _BUILD = "build.json"
@@ -55,6 +62,30 @@ def stage_steps(folder: ProjectFolder, stage: str) -> Generator[None]:
     mark_unfinished(folder, stage)
     yield
     mark_finished(folder, stage)
+
+
+def approval_state(folder: ProjectFolder, stage: str, path: Path) -> str:
+    """Where the approval of `stage`, whose result is `path`, stands for the
+    next run: `approve`, `edit`, `reject` or `pending`. A decision holds for
+    the text it was given for: after a hand edit, a stage run again or an
+    interrupted one it has to be asked again (T-320, PBH-43)."""
+    outcome = latest_gate_outcome(folder, stage)
+    if outcome is None:
+        return "pending"
+    if outcome.increment not in (None, active_increment(folder)):
+        return "pending"  # decided for an earlier increment (T-620)
+    # text, not bytes: newlines are translated on write, and the recorded hash
+    # is of the text in memory
+    changed = path.is_file() and (
+        hashlib.sha256(path.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
+        != outcome.artifact_hash
+    )
+    if outcome.decision == "reject":
+        # the run regenerates, unless the user has edited what they rejected
+        return "pending" if changed and stage not in unfinished_stages(folder) else "reject"
+    if changed or not path.is_file() or stage in unfinished_stages(folder):
+        return "pending"
+    return outcome.decision
 
 
 def _record(folder: ProjectFolder) -> dict[str, object]:

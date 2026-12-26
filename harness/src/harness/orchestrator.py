@@ -25,6 +25,7 @@ from harness.adapters.text import (
 )
 from harness.budget import BudgetGuard, estimate_tokens_from_text
 from harness.completion import (
+    approval_state,
     finish_set_aside,
     set_aside_results,
     stage_steps,
@@ -882,14 +883,7 @@ class Orchestrator:
         approved (T-320) — not merely present on disk. A crash between
         generation and gate approval, or an artifact edited after approval,
         both fall through to `False` and re-run the gate (or the stage)."""
-        if not path.is_file():
-            return False
-        outcome = latest_gate_outcome(self.folder, stage)
-        if outcome is None or outcome.decision == "reject":
-            return False
-        if outcome.increment is not None and outcome.increment != active_increment(self.folder):
-            return False  # approved for an earlier increment (T-620)
-        return outcome.artifact_hash == _sha256_text_file(path)
+        return approval_state(self.folder, stage, path) in ("approve", "edit")
 
     def _record_gate_outcome(
         self, stage: str, *, decision: str, artifact_text: str, feedback: str | None
