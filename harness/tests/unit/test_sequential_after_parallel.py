@@ -7,8 +7,9 @@ import pytest
 
 from harness.folder import ProjectFolder
 from harness.journal import choose_proposal, read_progress
+from harness.stages import parallel
 from harness.stages.parallel import Integrator
-from harness.workspace import Workspace
+from harness.workspace import Workspace, WorkspaceError
 from tests.fakes.fake_parallel import ParallelAgent, UnitReviewer
 from tests.test_e2e_parallel import PARALLEL_CONFIG, build, clean_files
 from tests.test_e2e_pipeline import FIXED
@@ -119,3 +120,75 @@ def test_an_interrupted_parallel_unit_is_implemented_again(
     branches = _branches(root)
     assert "harness/held-back-T-010" in branches and "harness/unit-T-010" not in branches
     assert CODE in Workspace(root).git("ls-tree", "-r", "--name-only", "harness/held-back-T-010")
+
+
+def _kill_during(
+    tmp_path: Path, patch: pytest.MonkeyPatch, owner: object, name: str, reviewer: set[str]
+) -> ProjectFolder:
+    def killed(*_args: object, **_kwargs: object) -> None:
+        raise KeyboardInterrupt
+
+    with patch.context() as during:
+        during.setattr(owner, name, killed)
+        orchestrator, folder = build(tmp_path, PARALLEL_CONFIG, ParallelAgent(clean_files()))
+        if reviewer:
+            orchestrator.reviewer_adapter = UnitReviewer(reviewer)
+        with pytest.raises(KeyboardInterrupt):
+            orchestrator.run()
+    return folder
+
+
+def test_a_passed_review_without_any_branch_is_not_taken_as_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _kill_during(tmp_path, monkeypatch, Integrator, "integrate", set())
+    workspace = Workspace(folder.root)
+    session = workspace.leftover_session("T-010")
+    assert session is not None
+    workspace.set_aside_session(session)  # as after a kill in a failed merge
+    agent = ParallelAgent(clean_files())
+
+    _run(tmp_path, SEQUENTIAL, agent)
+
+    assert "T-010" in _implemented(agent)
+    assert (folder.root / CODE).is_file()
+
+
+def test_a_kill_while_keeping_escalated_code_loses_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _kill_during(tmp_path, monkeypatch, parallel.Workspace, "preserve_branch", {"T-010"})
+    choose_proposal(folder, "T-010", 2, FIXED)
+    agent = ParallelAgent({})
+
+    result, folder = _run(tmp_path, SEQUENTIAL, agent)
+
+    assert "T-010" not in _done(folder)
+    assert "git merge harness/unit-T-010" in str(result)
+
+
+def test_files_git_does_not_keep_survive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = _kill_during(tmp_path, monkeypatch, Integrator, "integrate", set())
+    worktrees = Workspace(folder.root).worktrees_dir
+    (worktrees / "T-010" / ".env").write_text("KEY=1\n", encoding="utf-8")
+
+    _run(tmp_path, SEQUENTIAL, ParallelAgent(clean_files()))
+
+    kept = list((worktrees.parent / f"{worktrees.name}-held-back").glob("T-010*/.env"))
+    assert [p.read_text(encoding="utf-8") for p in kept] == ["KEY=1\n"]
+
+
+def test_a_project_without_a_parallel_run_does_not_need_git(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    orchestrator, folder = build(tmp_path, SEQUENTIAL, ParallelAgent(clean_files()))
+    (folder.root / ".git").mkdir()
+
+    def broken(*_args: object, **_kwargs: object) -> str:
+        raise WorkspaceError("dubious ownership")
+
+    monkeypatch.setattr(Workspace, "git", broken)
+
+    orchestrator.run()
+
+    assert "T-010" in _done(folder)

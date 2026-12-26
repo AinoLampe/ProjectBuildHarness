@@ -13,6 +13,7 @@ Requires the `git` binary. A sequential run only asks it about work held back fo
 
 import os
 import re
+import shutil
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -414,16 +415,57 @@ class Workspace:
         )
 
     def set_aside_session(self, session: Session) -> str:
-        """Remove the session's worktree and keep its work on a held-back
-        branch, which no run deletes. Returns the name."""
-        if session.path.exists():
-            self.git("worktree", "remove", "--force", str(session.path), check=False)
-            if session.path.exists():
-                _rmtree(session.path)
-        self.git("worktree", "prune", check=False)
+        """Keep the session's work on a held-back branch, which no run deletes.
+        Returns the name."""
+        self._retire_worktree(session)
         name = self.held_back_name(session.unit_id)
         self.git("branch", "-m", session.branch, name)
         return name
+
+    def discard_session(self, session: Session) -> None:
+        """Like `remove_session`, for a session this run did not make: files
+        git does not keep stay on disk."""
+        self._retire_worktree(session)
+        self.git("branch", "-D", session.branch)
+
+    def _retire_worktree(self, session: Session) -> None:
+        """Remove the session's worktree. If files in it are not committed
+        (ignored ones, or secrets such as `.env`), it is moved aside instead, out of
+        the reach of later runs."""
+        if session.path.exists():
+            if self._has_uncommitted_files(session.path):
+                aside = self.worktrees_dir.parent / f"{self.worktrees_dir.name}-held-back"
+                aside.mkdir(parents=True, exist_ok=True)
+                target, number = aside / session.path.name, 1
+                while target.exists():
+                    number += 1
+                    target = aside / f"{session.path.name}-{number}"
+                shutil.move(session.path, target)
+                self._tell(
+                    f"{session.unit_id}: its worktree has files that are not committed; it was "
+                    f"moved to {target}"
+                )
+            else:
+                self.git("worktree", "remove", "--force", str(session.path), check=False)
+                if session.path.exists():
+                    _rmtree(session.path)
+        self.git("worktree", "prune", check=False)
+
+    def _has_uncommitted_files(self, worktree: Path) -> bool:
+        listing = self.git(
+            "ls-files",
+            "--others",
+            "--directory",
+            "-z",
+            cwd=worktree,
+            strip=False,
+        )
+        caches = {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
+        return any(
+            not (worktree / name.rstrip("/")).is_symlink() and not caches & set(Path(name).parts)
+            for name in listing.split("\0")
+            if name
+        )
 
     def restore(self, session: Session, commit: str) -> bool:
         """Bring an escalated unit's kept work into its fresh session. `False`

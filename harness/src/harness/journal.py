@@ -719,6 +719,22 @@ def clear_kept_code(folder: ProjectFolder, unit_id: str) -> None:
     (folder.journal_unit_dir(unit_id) / _KEPT_CODE).unlink(missing_ok=True)
 
 
+# the unit's latest round was made in a parallel session, not in the project
+_IN_SESSION = "rounds-in-session"
+
+
+def mark_session_rounds(folder: ProjectFolder, unit_id: str, in_session: bool) -> None:
+    path = folder.journal_unit_dir(unit_id) / _IN_SESSION
+    if in_session:
+        folder.write_text(path, "the latest round was made in a parallel session\n")
+    else:
+        path.unlink(missing_ok=True)
+
+
+def rounds_from_session(folder: ProjectFolder, unit_id: str) -> bool:
+    return (folder.journal_unit_dir(unit_id) / _IN_SESSION).is_file()
+
+
 _PENDING_MERGE = "pending-merge.json"
 
 

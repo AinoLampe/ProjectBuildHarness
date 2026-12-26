@@ -68,6 +68,7 @@ from harness.journal import (
     latest_archived_round,
     latest_escalation_for,
     latest_round,
+    mark_session_rounds,
     read_kept_code,
     read_pending_merge,
     read_progress,
@@ -78,6 +79,7 @@ from harness.journal import (
     record_progress,
     record_round,
     resume_state,
+    rounds_from_session,
     set_aside_count,
     write_acceptance_baseline,
     write_kept_code,
@@ -1178,6 +1180,7 @@ class ImplementStage:
             if unit.unit_id in self._bases:
                 write_rounds_basis(self.folder, unit.unit_id, self._bases[unit.unit_id])
             record_round(self.folder, unit.unit_id, round_number, report, ledger)
+            mark_session_rounds(self.folder, unit.unit_id, self.work_root is not None)
             if self.work_root is None:
                 # this work is in the project: a parallel run's code is outdated
                 clear_kept_code(self.folder, unit.unit_id)
@@ -1796,13 +1799,18 @@ class ImplementStage:
         workspace = Workspace(self.folder.root, notify=self.notify)
         try:
             self._check_escalated_code(workspace, tickets)
-            if workspace.is_repo():
-                for ticket in tickets:
+            # git is only asked where a parallel run has been: a project that
+            # never had one must not depend on it
+            ran_parallel = self.folder.journal_sessions_json.is_file()
+            for ticket in tickets:
+                if ran_parallel or workspace.worktrees_dir.is_dir():
                     self._set_aside_interrupted(workspace, ticket)
+                self._drop_rounds_of_lost_sessions(ticket)
         except (WorkspaceError, OSError) as exc:
             raise ProjectNotReady(
                 "a parallel run left work behind, but git cannot tell about it; nothing was "
-                f"deleted. Repair the repository and run again: {exc}"
+                f"deleted. Repair the repository (worktrees are in {workspace.worktrees_dir}) "
+                f"and run again: {exc}"
             ) from exc
 
     def _check_escalated_code(self, workspace: Workspace, tickets: list[str]) -> None:
@@ -1814,6 +1822,12 @@ class ImplementStage:
                 continue  # an open escalation stops the run at the unit itself
             commit, basis = kept
             if basis != self._decision_key(ticket) or workspace.contains(commit):
+                continue
+            # either attempt of a failed merge may be the one merged by hand
+            if escalation.kind == "merge_conflict" and any(
+                workspace.contains(branch.rstrip("."))
+                for branch in re.findall(r"harness/escalated-[\w.-]+", escalation.context)
+            ):
                 continue
             branches = workspace.branches_of(commit)
             if not branches:
@@ -1850,14 +1864,17 @@ class ImplementStage:
             if session.path.exists()
             else workspace.git("rev-parse", session.branch)
         )
-        worked = head != session.base_commit
-        if worked and workspace.contains(head):
-            workspace.remove_session(session)  # merged: its rounds hold
+        contained = workspace.contains(head)
+        # not by the base alone: an expired reflog gives a later one
+        worked = head != session.base_commit or not contained
+        if worked and contained:
+            workspace.discard_session(session)  # merged: its rounds hold
+            mark_session_rounds(self.folder, ticket, False)
             return
         # first: a kill from here on must not leave rounds without their marker
         archive_rounds(self.folder, ticket)
         if not worked:
-            workspace.remove_session(session)
+            workspace.discard_session(session)
             return
         write_kept_code(self.folder, ticket, head, self._decision_key(ticket))
         name = workspace.set_aside_session(session)
@@ -1865,6 +1882,23 @@ class ImplementStage:
         self.notify(
             f"{ticket} was interrupted in a parallel run and is implemented again; its "
             f"unmerged work is kept on {name}"
+        )
+
+    def _drop_rounds_of_lost_sessions(self, ticket: str) -> None:
+        """Rounds made in a parallel session whose branch is gone or renamed,
+        e.g. after a kill: the next round must start from the project."""
+        escalation = latest_escalation_for(self.folder, ticket)
+        if (
+            not rounds_from_session(self.folder, ticket)
+            or not read_rounds(self.folder, ticket)
+            or (escalation is not None and escalation.resolution is None)
+        ):
+            return
+        archive_rounds(self.folder, ticket)
+        mark_session_rounds(self.folder, ticket, False)
+        self.notify(
+            f"{ticket} was reviewed in a parallel run but not merged; it is implemented again "
+            "(the harness/* branches keep the earlier work)"
         )
 
     def _held_back_branch(
@@ -1878,6 +1912,12 @@ class ImplementStage:
                 f"the branch {branch} with held-back work of {ticket} was removed or renamed; "
                 "the ticket is implemented again"
             )
+        elif kept.basis == self._decision_key(ticket) and workspace.contains(kept.commit):
+            workspace.drop_pending(ticket)
+            clear_pending_merge(self.folder, ticket)
+            mark_session_rounds(self.folder, ticket, False)
+            self.notify(f"the held-back work of {ticket} is in the project: it was merged by hand")
+            return None
         elif kept.basis != self._decision_key(ticket):
             name = workspace.set_aside_pending(ticket)
             self.notify(

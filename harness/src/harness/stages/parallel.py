@@ -96,14 +96,14 @@ def keep_escalated(stage: ImplementStage, ws: Workspace, session: Session) -> st
     head = ws.commit_session(session, f"{session.unit_id}: escalated")
     if head == session.base_commit:
         return None
-    branch = ws.preserve_branch(session)
+    # recorded before the branch is renamed: a kill in between loses nothing
     write_kept_code(
         stage.folder,
         session.unit_id,
         head,
         stage._decision_key(session.unit_id),  # pyright: ignore[reportPrivateUsage]
     )
-    return branch
+    return ws.preserve_branch(session)
 
 
 class Integrator:
@@ -159,6 +159,8 @@ class Integrator:
             branches = f"The first attempt, which could not be merged, is kept on {kept}"
             if failure.branch is not None:
                 branches += f", the re-implementation on {failure.branch}"
+            if read_kept_code(self.stage.folder, ticket) is None:
+                self._record_attempt(ticket, failure.branch or kept)
             self._escalate(ticket, first, "the re-implementation escalated too", branches)
             return None
         second = self._attempt(fresh_session, spec, resolver_allowed=False)
@@ -171,6 +173,7 @@ class Integrator:
 
         # step 3: the user decides; both attempts stay as branches
         second_kept = self.ws.preserve_branch(fresh_session)
+        self._record_attempt(ticket, second_kept)
         self._escalate(
             ticket,
             second,
@@ -178,6 +181,15 @@ class Integrator:
             f"The work is kept on branch(es): {kept}, {second_kept}",
         )
         return None
+
+    def _record_attempt(self, ticket: str, branch: str) -> None:
+        """Say where the newest code of an escalated merge is (PBH-80)."""
+        write_kept_code(
+            self.stage.folder,
+            ticket,
+            self.ws.git("rev-parse", branch),
+            self.stage._decision_key(ticket),  # pyright: ignore[reportPrivateUsage]
+        )
 
     # -- one merge attempt -------------------------------------------------------
 
