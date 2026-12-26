@@ -85,6 +85,30 @@ def test_accepting_a_later_escalation_does_not_bring_back_rejected_code(tmp_path
     choose_proposal(folder, "T-010", 2, FIXED)
     run(ParallelAgent({}))
 
-    done = "T-010" in {e.ticket for e in read_progress(folder)}
-    integrated = Workspace(folder.root).git("ls-files")
-    assert not (done and "src/alpha.py" in integrated), "the rejected code was merged"
+    # the waive holds for the attempt it was about, which changed nothing
+    assert "T-010" in {e.ticket for e in read_progress(folder)}
+    assert "src/alpha.py" not in Workspace(folder.root).git("ls-files"), "rejected code merged"
+    assert "harness/escalated-T-010" in Workspace(folder.root).git("branch", "--list", "harness/*")
+
+
+def test_accepted_code_that_no_longer_merges_is_not_counted_as_done(tmp_path: Path) -> None:
+    orchestrator, folder = build(tmp_path, PARALLEL_CONFIG, ParallelAgent(clean_files()))
+    orchestrator.reviewer_adapter = UnitReviewer({"T-010"})
+    orchestrator.run()
+    choose_proposal(folder, "T-010", 2, FIXED)
+    # the project moved on where the accepted code wants to go
+    git = Workspace(folder.root).git
+    (folder.root / "src").mkdir(exist_ok=True)
+    (folder.root / "src" / "alpha.py").write_text("something else\n", encoding="utf-8")
+    git("add", "src/alpha.py")
+    git("commit", "-q", "-m", "by hand")
+
+    orchestrator, folder = build(tmp_path, PARALLEL_CONFIG, ParallelAgent({}))
+    orchestrator.reviewer_adapter = UnitReviewer({"T-010"})
+    told: list[str] = []
+    orchestrator.on_notice = told.append
+    orchestrator.on_warning = told.append
+    result = orchestrator.run()
+
+    assert "T-010" not in {e.ticket for e in read_progress(folder)}
+    assert any("no longer merges" in message for message in [*told, *result.warnings])

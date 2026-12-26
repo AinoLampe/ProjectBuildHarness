@@ -755,7 +755,15 @@ class _TicketScheduler:
         view.code_restored = True
         settles = view._settles(escalation)  # pyright: ignore[reportPrivateUsage]
         current = kept[1] == stage._decision_key(unit)  # pyright: ignore[reportPrivateUsage]
-        view.code_restored = settles and current and self.ws.restore(session, kept[0])
+        wanted = settles and current
+        view.code_restored = wanted and self.ws.restore(session, kept[0])
+        view.restore_failed = wanted and not view.code_restored
+        if view.restore_failed:
+            branches = ", ".join(self.ws.branches_of(kept[0])) or "(branch removed)"
+            stage.notify(
+                f"the accepted code of {unit} no longer merges; the ticket is implemented "
+                f"again and your decision closes nothing. The code is on {branches}"
+            )
 
     def _escalate_git_failure(self, ticket: str, error: WorkspaceError, branch: str | None) -> None:
         record_escalation(
