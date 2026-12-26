@@ -682,6 +682,11 @@ one described above, unchanged. Turning it on is recorded as a decision.
   ticket has changed since is moved to `harness/held-back-<unit>`, which no run deletes, and
   the unit is implemented again; either mode says so. After a git error while merging, the
   finished work is kept on such a branch too, and the escalation names it.
+- **Switching to sequential mode.** A sequential run takes no record of a parallel session for
+  work in the project. If the answered escalation's code is only on its branch, the run stops
+  (exit 7) until it is merged, the branch is renamed (the unit is then implemented again, and
+  the answer closes nothing without its code) or parallel mode is on again. The work of an
+  interrupted unit is moved to `harness/held-back-<unit>`, and the unit is implemented again.
 - **Prerequisites and limits.** The first parallel run turns the project root into a git
   repository on `harness/integration` and commits it as a baseline (except `journal/`,
   caches and secret files). An existing repository (also a git worktree) must have no

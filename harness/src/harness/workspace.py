@@ -13,6 +13,7 @@ Requires the `git` binary. A sequential run only asks it about work held back fo
 
 import os
 import re
+import shutil
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -376,6 +377,95 @@ class Workspace:
             kept = f"{base}-{number}"
         self.git("branch", "-m", session.branch, kept)
         return kept
+
+    def contains(self, commit: str) -> bool:
+        """Whether the project's history has the work of `commit`: merged, or
+        brought in another way (e.g. squashed), so that merging it would change
+        nothing (PBH-80). `False` if git cannot tell."""
+        if self._git_ok("merge-base", "--is-ancestor", commit, "HEAD"):
+            return True
+        try:
+            merged = self.git("merge-tree", "--write-tree", "HEAD", commit)
+            return merged == self.git("rev-parse", "HEAD^{tree}")
+        except WorkspaceError:  # conflicts, or the commit is gone
+            return False
+
+    def branches_of(self, commit: str) -> list[str]:
+        """The branches of escalated or unfinished units that hold `commit`.
+        None if it is gone."""
+        if not self._git_ok("rev-parse", "--verify", "-q", f"{commit}^{{commit}}"):
+            return []
+        listing = self.git(
+            "for-each-ref", "--contains", commit, "--format=%(refname:short)", "refs/heads/"
+        )
+        prefixes = (ESCALATED_BRANCH_PREFIX, UNIT_BRANCH_PREFIX)
+        return [b for b in listing.splitlines() if b.startswith(prefixes)]
+
+    def leftover_session(self, unit_id: str) -> Session | None:
+        """The session a parallel run left behind for the unit, if any."""
+        slug = unit_slug(unit_id)
+        branch = f"{UNIT_BRANCH_PREFIX}{slug}"
+        if not self.has_branch(branch):
+            return None
+        # where the branch started: the oldest entry of its reflog
+        started = self.git("reflog", "show", "--format=%H", branch, check=False).split()
+        base = started[-1] if started else self.git("merge-base", "HEAD", branch)
+        return Session(
+            unit_id=unit_id, path=self.worktrees_dir / slug, branch=branch, base_commit=base
+        )
+
+    def set_aside_session(self, session: Session) -> str:
+        """Keep the session's work on a held-back branch, which no run deletes.
+        Returns the name."""
+        self._retire_worktree(session)
+        name = self.held_back_name(session.unit_id)
+        self.git("branch", "-m", session.branch, name)
+        return name
+
+    def discard_session(self, session: Session) -> None:
+        """Like `remove_session`, for a session this run did not make: files
+        git does not keep stay on disk."""
+        self._retire_worktree(session)
+        self.git("branch", "-D", session.branch)
+
+    def _retire_worktree(self, session: Session) -> None:
+        """Remove the session's worktree. If files in it are not committed
+        (ignored ones, or secrets such as `.env`), it is moved aside instead, out of
+        the reach of later runs."""
+        if session.path.exists():
+            if self._has_uncommitted_files(session.path):
+                aside = self.worktrees_dir.parent / f"{self.worktrees_dir.name}-held-back"
+                aside.mkdir(parents=True, exist_ok=True)
+                target, number = aside / session.path.name, 1
+                while target.exists():
+                    number += 1
+                    target = aside / f"{session.path.name}-{number}"
+                shutil.move(session.path, target)
+                self._tell(
+                    f"{session.unit_id}: its worktree has files that are not committed; it was "
+                    f"moved to {target}"
+                )
+            else:
+                self.git("worktree", "remove", "--force", str(session.path), check=False)
+                if session.path.exists():
+                    _rmtree(session.path)
+        self.git("worktree", "prune", check=False)
+
+    def _has_uncommitted_files(self, worktree: Path) -> bool:
+        listing = self.git(
+            "ls-files",
+            "--others",
+            "--directory",
+            "-z",
+            cwd=worktree,
+            strip=False,
+        )
+        caches = {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
+        return any(
+            not (worktree / name.rstrip("/")).is_symlink() and not caches & set(Path(name).parts)
+            for name in listing.split("\0")
+            if name
+        )
 
     def restore(self, session: Session, commit: str) -> bool:
         """Bring an escalated unit's kept work into its fresh session. `False`
