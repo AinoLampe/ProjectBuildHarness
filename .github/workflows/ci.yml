@@ -34,3 +34,26 @@ jobs:
         run: docker build -t harness/devcontainer:latest docker/devcontainer
       - name: pytest
         run: uv run pytest
+
+  check-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: harness
+    env:
+      # start the installed `claude` in the tests; without credentials
+      HARNESS_TEST_CLAUDE_CLI: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "latest"
+      - name: Install Python
+        run: uv python install 3.12
+      - name: Sync dependencies
+        run: uv sync --all-groups
+      - name: Install Claude Code (provides claude.cmd)
+        run: npm install -g @anthropic-ai/claude-code@2
+      - name: pytest
+        run: uv run pytest -rs
