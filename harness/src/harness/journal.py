@@ -3,7 +3,6 @@
 `Clock`; this module never reads the wall clock itself."""
 
 import functools
-import hashlib
 import threading
 import uuid
 from collections.abc import Callable
@@ -17,7 +16,7 @@ from pydantic import BaseModel
 from harness.contracts import Finding, Proposal, ResolutionReport, ReviewFindings
 from harness.core.ids import format_increment_id
 from harness.core.session import current_session
-from harness.folder import ProjectFolder
+from harness.folder import ProjectFolder, content_hash
 
 # Parallel implementation sessions write the journal concurrently (PBH-7).
 # Every writer below is a read-modify-write (or a multi-file update), so they
@@ -139,13 +138,34 @@ def stage_files(folder: ProjectFolder, stage: str) -> dict[str, str]:
         "tickets": sorted(folder.spec_tickets_dir.rglob("*")),
     }.get(stage, [])
     return {
-        path.relative_to(folder.root).as_posix(): hashlib.sha256(
-            path.read_bytes().replace(b"\r\n", b"\n")
-        ).hexdigest()
+        path.relative_to(folder.root).as_posix(): content_hash(path.read_bytes())
         for path in paths
         # not the editor's own files
         if path.is_file() and not path.name.startswith(".") and not path.name.endswith("~")
     }
+
+
+_EDITED = "edited-before-rerun.json"
+
+
+def edited_before_rerun(folder: ProjectFolder, stage: str) -> list[str]:
+    """What the user is told before approving `stage`: files they had edited
+    that an interrupted stage's new run moved aside (PBH-78)."""
+    return _edited_notes(folder).get(stage, [])
+
+
+def _edited_notes(folder: ProjectFolder) -> dict[str, list[str]]:
+    raw = folder.read_json(folder.journal_dir / _EDITED, required=False)
+    return cast("dict[str, list[str]]", raw) if raw else {}
+
+
+def set_edited_before_rerun(folder: ProjectFolder, stage: str, notes: list[str]) -> None:
+    noted = _edited_notes(folder)
+    if notes:
+        noted[stage] = notes
+    elif noted.pop(stage, None) is None:
+        return
+    folder.write_json_atomic(folder.journal_dir / _EDITED, noted)
 
 
 class IncrementRecord(BaseModel):
@@ -343,6 +363,8 @@ def record_gate_outcome(folder: ProjectFolder, outcome: GateOutcome) -> None:
     outcome = _stamped(folder, outcome)
     if outcome.files is None and not outcome.feedback_used:
         outcome = outcome.model_copy(update={"files": stage_files(folder, outcome.stage)})
+    if outcome.decision != "reject":  # approved: seen
+        set_edited_before_rerun(folder, outcome.stage, [])
     outcomes = read_gate_outcomes(folder)
     outcomes.append(outcome)
     folder.write_json_atomic(

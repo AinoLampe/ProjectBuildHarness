@@ -12,7 +12,7 @@ from harness.completion import mark_unfinished, unfinished_stages
 from harness.folder import ProjectFolder
 from harness.freeze import latest_version, read_frozen
 from harness.gates import GateResponse
-from harness.journal import read_progress
+from harness.journal import edited_before_rerun, read_progress
 from harness.orchestrator import Orchestrator
 from tests.fakes.fake_text import FakeTextAdapter
 from tests.test_e2e_pipeline import CONFIG_YAML, build_orchestrator, text_script
@@ -206,3 +206,71 @@ def test_the_gate_command_refuses_an_unfinished_stage(tmp_path: Path) -> None:
 
     assert result.exit_code == 1
     assert "has not finished" in result.output
+
+
+def _interrupted_guidelines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ProjectFolder:
+    """Interrupted after `guidelines.md` and before `checks.yaml`."""
+    first, folder, _text, _coding = build_orchestrator(tmp_path)
+    _interrupt_write(monkeypatch, "spec/checks.yaml")
+    with pytest.raises(Interrupted):
+        first.run()
+    return folder
+
+
+def _edit(path: Path) -> None:
+    path.write_text(path.read_text(encoding="utf-8") + "\nmy own rule\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("edited", [True, False])
+def test_the_message_names_each_file_and_says_if_it_was_edited(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, edited: bool
+) -> None:
+    folder = _interrupted_guidelines(tmp_path, monkeypatch)
+    if edited:
+        _edit(folder.spec_guidelines_md)
+    second, folder = _resume(tmp_path, "guidelines")
+    notices: list[str] = []
+    second.on_notice = notices.append
+
+    second.run()
+
+    [message] = [n for n in notices if "did not finish" in n]
+    assert "spec/guidelines.md" in message
+    assert ("changed after the stage wrote it" in message) == edited
+    [copy] = folder.spec_invalidated_dir.glob("interrupted-*/guidelines.md")
+    assert ("my own rule" in copy.read_text(encoding="utf-8")) == edited
+
+
+def test_an_edit_is_pointed_out_before_the_new_result_is_approved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _interrupted_guidelines(tmp_path, monkeypatch)
+    _edit(folder.spec_guidelines_md)
+    second, folder = _resume(tmp_path, "guidelines")
+    seen: list[str] = []
+    second.on_notice = seen.append
+
+    def reject(artifact: str) -> GateResponse:
+        seen.append("<gate>")
+        return GateResponse("approve")
+
+    second.gate_io = reject
+    # also where the gate would approve on its own
+    second.config.gates.guidelines = "auto_approve"
+
+    second.run()
+
+    before_gate = seen[: seen.index("<gate>")]
+    assert any("your version of spec/guidelines.md" in n for n in before_gate)
+
+
+def test_the_reminder_ends_with_the_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = _interrupted_guidelines(tmp_path, monkeypatch)
+    _edit(folder.spec_guidelines_md)
+    second, folder = _resume(tmp_path, "guidelines")
+    second.gate_io = lambda _artifact: GateResponse("approve")
+    second.run()
+
+    assert edited_before_rerun(folder, "guidelines") == []

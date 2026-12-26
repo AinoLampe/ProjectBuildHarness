@@ -878,7 +878,9 @@ asked again after an invalid answer, is attached ahead of the prompt under its f
 - **Interrupted stage** → a stage counts as created only when all its steps have
   finished. It is marked in `journal/unfinished-stages.json` while it runs; an
   interrupted stage runs again and its partial output is moved to
-  `spec/.invalidated/`. A spec version without `manifest.json` (written last) is not
+  `spec/.invalidated/`. The message names each file, and says if it was changed
+  after the harness wrote it (`journal/written.json`); the new result of such a stage is
+  not approved without the user, also with `auto_approve`. A spec version without `manifest.json` (written last) is not
   a freeze and is replaced.
 - **New increment** → a changed `requirements.md` starts a new increment; the previous
   spec is archived under `spec/.history/<increment>/`. A new increment is **refused**

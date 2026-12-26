@@ -56,7 +56,7 @@ from harness.core.errors import (
     StageError,
 )
 from harness.drift import ADD_TICKETS, GapTickets, is_open, latest_drift
-from harness.folder import ProjectFolder
+from harness.folder import ProjectFolder, content_hash
 from harness.freeze import freeze_spec, latest_version, read_frozen
 from harness.gates import GateIO, GatePolicy, apply_gate
 from harness.journal import (
@@ -67,6 +67,7 @@ from harness.journal import (
     active_increment,
     append_run_log,
     begin_run,
+    edited_before_rerun,
     latest_gate_outcome,
     next_increment_id,
     open_escalations,
@@ -74,6 +75,7 @@ from harness.journal import (
     read_increment,
     record_decision,
     record_gate_outcome,
+    set_edited_before_rerun,
     stage_files,
     write_increment,
 )
@@ -893,6 +895,15 @@ class Orchestrator:
 
     def _apply_gate_to_file(self, stage: str, path: Path, policy: GatePolicy) -> None:
         text = self.folder.read_text(path) or ""
+        edited = edited_before_rerun(self.folder, stage)
+        if edited:
+            # an edit of theirs was replaced: the user decides, also where the
+            # gate would approve on its own (PBH-78)
+            self.on_notice(
+                f"before you approve the new {stage} result: {'; '.join(edited)}. It is not "
+                "part of the new result"
+            )
+            policy = "interactive"
         try:
             approved = apply_gate(text, policy=policy, io=self.gate_io)
         except GateRejected as exc:
@@ -1082,13 +1093,33 @@ class Orchestrator:
         }.get(stage, [])
         version = f"interrupted-{self.clock.now().strftime('%Y%m%dT%H%M%SZ')}"
         partial = [path for path in outputs if path.exists()]
+        if not partial:
+            return
+        written = folder.written_hashes()
+        named: list[str] = []
+        edited = edited_before_rerun(folder, stage)
+        for path in partial:
+            for file in sorted(path.rglob("*")) if path.is_dir() else [path]:
+                if not file.is_file():
+                    continue
+                name = file.relative_to(folder.root).as_posix()
+                if name == "tickets.zip":
+                    named.append(name)
+                elif name not in written:
+                    named.append(f"{name} (no record of the stage writing it)")
+                elif written[name] == content_hash(file.read_bytes()):
+                    named.append(name)
+                else:
+                    named.append(f"{name} (changed after the stage wrote it)")
+                    moved = (Path(version) / file.relative_to(path.parent)).as_posix()
+                    edited.append(f"your version of {name} is in spec/.invalidated/{moved}")
+        set_edited_before_rerun(folder, stage, edited)
         for path in partial:
             self._move_aside(version, path, path.name)
-        if partial:
-            self.on_notice(
-                f"the {stage} stage did not finish last time and runs again; what it had "
-                f"written is in spec/.invalidated/{version}/"
-            )
+        self.on_notice(
+            f"the {stage} stage did not finish last time and runs again; moved to "
+            f"spec/.invalidated/{version}/: {', '.join(named)}"
+        )
 
     def _survey_policy(self) -> GatePolicy:
         """The survey gate is skipped for a greenfield folder (T-610)."""

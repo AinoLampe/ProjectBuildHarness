@@ -3,6 +3,7 @@ canonical paths, safe typed read/write, and the declared-IO guard enforcing
 that a stage may only read its declared inputs and write its declared outputs.
 """
 
+import hashlib
 import json
 import os
 import uuid
@@ -11,6 +12,9 @@ from pathlib import Path
 from typing import Any
 
 from harness.core.errors import FolderError
+
+# hashes of what the harness wrote to the spec (PBH-78)
+_WRITTEN = "written.json"
 
 
 @dataclass(frozen=True)
@@ -221,7 +225,24 @@ class ProjectFolder:
 
     def write_text(self, path: Path, content: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
+        self._note_written(path, content)
         path.write_text(content, encoding="utf-8")
+
+    def written_hashes(self) -> dict[str, str]:
+        """What the harness last wrote to each file of the spec, as `file_hash`
+        of it, by path in the project: a file that differs was changed by
+        somebody else (PBH-78)."""
+        return self.read_json(self.journal_dir / _WRITTEN, required=False) or {}
+
+    def _note_written(self, path: Path, content: str) -> None:
+        if not path.is_relative_to(self.spec_dir):
+            return
+        parts = path.relative_to(self.spec_dir).parts
+        if any(part.startswith(".") for part in parts):  # frozen and set aside
+            return
+        hashes = self.written_hashes()
+        hashes[path.relative_to(self.root).as_posix()] = content_hash(content.encode("utf-8"))
+        self.write_json_atomic(self.journal_dir / _WRITTEN, hashes)
 
     def append_text(self, path: Path, content: str) -> None:
         """Append `content` without ever reading the file's existing
@@ -254,6 +275,11 @@ class ProjectFolder:
 
     def declared_io(self, *, inputs: list[Path], outputs: list[Path]) -> "DeclaredIOGuard":
         return DeclaredIOGuard(self, inputs=inputs, outputs=outputs)
+
+
+def content_hash(data: bytes) -> str:
+    """A hash of a text file's content; line ends do not count."""
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
 
 
 class DeclaredIOGuard:
