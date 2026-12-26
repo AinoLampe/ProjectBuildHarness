@@ -14,12 +14,18 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections.abc import Generator, Mapping, Sequence
 from pathlib import Path
 from types import FrameType
 
+if sys.platform == "win32":
+    from harness.windows_job import CREATE_SUSPENDED, Job
+
 _KILL_WAIT_S = 10.0
+# Windows cannot interrupt a wait: a signal is handled between two slices
+_WAIT_SLICE_S = 0.5
 # set in the environment of every command: whatever it starts inherits it
 _CALL_MARKER = "HARNESS_CALL_ID"
 
@@ -36,8 +42,17 @@ class _Running:
         self.container = container
         self.call_id = call_id
         self.stopped = False
+        if sys.platform == "win32":
+            try:
+                self.job = Job(process)  # also lets the suspended process run
+            except BaseException:
+                process.kill()  # it would stay suspended
+                raise
 
     def kill(self) -> None:
+        if sys.platform == "win32":
+            with _lock:  # not while the handle is being closed
+                self.job.terminate()
         _kill_tree(self.process, self.call_id)
         if self.container is not None:
             _remove_container(self.container)
@@ -175,6 +190,26 @@ def _finish(running: _Running) -> tuple[str, str]:
         return "", ""
 
 
+def _communicate(
+    process: "subprocess.Popen[str]",
+    input: str | None,
+    timeout: float,  # noqa: A002
+) -> tuple[str, str]:
+    """`process.communicate`, which on Windows would not let a Ctrl-C through
+    until the command ends."""
+    if sys.platform != "win32":
+        return process.communicate(input, timeout=timeout)
+    deadline = time.monotonic() + timeout
+    while True:
+        left = deadline - time.monotonic()
+        try:
+            return process.communicate(input, timeout=max(0.0, min(left, _WAIT_SLICE_S)))
+        except subprocess.TimeoutExpired:
+            if left <= _WAIT_SLICE_S:
+                raise subprocess.TimeoutExpired(process.args, timeout) from None
+        input = None  # already on its way; a repeated call must not send it
+
+
 def run_process(
     argv: Sequence[str],
     *,
@@ -206,11 +241,12 @@ def run_process(
                 errors="replace",
                 # its own process group, so that the whole tree can be ended
                 start_new_session=sys.platform != "win32",
+                creationflags=CREATE_SUSPENDED if sys.platform == "win32" else 0,
             )
             running = _Running(process, container, call_id)
             _running.add(running)
         try:
-            stdout, stderr = running.process.communicate(input, timeout=timeout)
+            stdout, stderr = _communicate(running.process, input, timeout)
         except BaseException as exc:
             running.kill()
             out, err = _finish(running)
@@ -226,6 +262,8 @@ def run_process(
         if running is not None:
             with _lock:
                 _running.discard(running)
+                if sys.platform == "win32":
+                    running.job.close()
 
 
 def stop_all() -> None:

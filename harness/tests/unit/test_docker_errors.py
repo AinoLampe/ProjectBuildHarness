@@ -1,6 +1,5 @@
 """PBH-40: a Docker or container problem is a setup problem, not a failing test."""
 
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -20,6 +19,7 @@ from harness.journal import read_acceptance_baseline, read_rounds
 from harness.orchestrator import Orchestrator, OrchestratorResult
 from harness.sandbox import CommandResult, Sandbox
 from harness.stages.implement import parse_epic_file
+from tests.fakes.docker import linux_docker
 from tests.fakes.fake_coding import FakeCodingAgent
 from tests.unit.test_cli import StubOrchestrator, seed_project
 from tests.unit.test_epic_gate import (
@@ -344,10 +344,8 @@ def test_a_pytest_baseline_without_a_failed_test_is_not_red(tmp_path: Path, code
     assert baseline is not None and baseline.expected_red
 
 
-@pytest.mark.skipif(shutil.which("docker") is None, reason="requires docker")
+@pytest.mark.skipif(not linux_docker(), reason="requires a Docker daemon for Linux containers")
 def test_real_docker_reports_a_missing_command_as_a_setup_error(tmp_path: Path) -> None:
-    if subprocess.run(["docker", "info"], capture_output=True, check=False).returncode != 0:
-        pytest.skip("requires a running Docker daemon")
     sandbox = Sandbox(root=tmp_path, container_image="alpine:latest")
     REAL_PREFLIGHT(sandbox)
     with pytest.raises(SandboxSetupError, match="not found"):

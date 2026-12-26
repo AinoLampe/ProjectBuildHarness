@@ -681,7 +681,8 @@ one described above, unchanged. Turning it on is recorded as a decision.
   on the computer may not fit the container: a `.venv` created there points to the computer's
   Python (and on macOS holds macOS binaries, as `node_modules` may). Then build the
   dependencies into `sandbox.container_image` and remove the entry from
-  `parallel_link_paths`. Nothing is mounted on Windows, and `git` does not work inside a
+  `parallel_link_paths`. Nothing is mounted on Windows, where creating the links also needs
+  Developer Mode or an elevated terminal (the run stops with a message otherwise), and `git` does not work inside a
   session's container, because the folder's `.git` points outside it. Links from inside such a
   directory back into the project (workspaces, editable installs) do not resolve either, and
   nothing is mounted for a project that itself lies under `/workspace`. Anything not listed is absent in the

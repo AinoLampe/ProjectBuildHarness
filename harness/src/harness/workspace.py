@@ -318,7 +318,15 @@ class Workspace:
             if not source.exists() or target.exists() or target.is_symlink():
                 continue
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.symlink_to(source, target_is_directory=source.is_dir())
+            try:
+                target.symlink_to(source, target_is_directory=source.is_dir())
+            except OSError as exc:
+                raise WorkspaceError(
+                    f"cannot link {entry!r} into a session's worktree: {exc}. On Windows, "
+                    "symbolic links need Developer Mode or an elevated terminal. Switch one of "
+                    "them on, or set implementation.parallel_link_paths to [] in "
+                    "harness.config.yaml."
+                ) from exc
 
     def commit_session(self, session: Session, message: str) -> str:
         """Commit the session's work on its branch; returns its HEAD."""

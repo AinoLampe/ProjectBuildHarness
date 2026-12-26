@@ -224,11 +224,13 @@ def test_two_epic_run_follows_the_unit_order_and_activates_tests_at_the_gate(
     ]
     # the acceptance-test IA is told the pending dir and the scenarios
     first_prompt = agent.calls[0][1]
-    assert PENDING_E01 in first_prompt
+    assert PENDING_E01 in first_prompt.replace("\\", "/")  # a Windows path there
     assert "Given a core When used Then ok" in first_prompt
     # ticket prompts point at the pending tests but never ask to touch them
     ticket_prompt = agent.calls[1][1]
-    assert PENDING_E01 in ticket_prompt and "do not modify" in ticket_prompt.lower()
+    assert (
+        PENDING_E01 in ticket_prompt.replace("\\", "/") and "do not modify" in ticket_prompt.lower()
+    )
     # baseline recorded red
     baseline = read_acceptance_baseline(folder, "E01")
     assert baseline is not None and baseline.expected_red

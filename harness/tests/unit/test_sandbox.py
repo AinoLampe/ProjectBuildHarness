@@ -3,7 +3,6 @@ smoke-tested separately behind a Docker-availability skip; this module
 unit-tests file confinement and Docker command construction without
 running Docker."""
 
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -11,20 +10,9 @@ import pytest
 
 from harness.core.errors import SandboxError
 from harness.sandbox import Sandbox
+from tests.fakes.docker import linux_docker
 
-
-def _docker_daemon_available() -> bool:
-    """True only if a docker binary exists and its daemon answers."""
-    if shutil.which("docker") is None:
-        return False
-    try:
-        result = subprocess.run(["docker", "info"], capture_output=True, timeout=10, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return result.returncode == 0
-
-
-DOCKER_AVAILABLE = _docker_daemon_available()
+DOCKER_AVAILABLE = linux_docker()
 
 
 def test_confine_accepts_a_path_inside_the_root(tmp_path: Path) -> None:
@@ -92,7 +80,7 @@ def test_build_docker_command_includes_the_caller_command(tmp_path: Path) -> Non
     assert command[-2:] == ["pytest", "-q"]
 
 
-@pytest.mark.skipif(not DOCKER_AVAILABLE, reason="requires a local Docker daemon")
+@pytest.mark.skipif(not DOCKER_AVAILABLE, reason="requires a Docker daemon for Linux containers")
 def test_run_executes_inside_a_container_and_returns_exit_code(tmp_path: Path) -> None:
     sandbox = Sandbox(root=tmp_path, container_image="alpine:latest")
     result = sandbox.run(["echo", "hello-from-sandbox"])

@@ -1,5 +1,6 @@
 """PBH-58: the dependencies linked into a session are in its container too."""
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,11 @@ from tests.unit.test_default_image import (
     _default_image_built,  # pyright: ignore[reportPrivateUsage]
 )
 from tests.unit.test_parallel import make_project, make_stage
+
+windows_paths_cannot_be_mounted = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="a Windows link target cannot be a path in a Linux container (documented)",
+)
 
 
 def _session_sandbox(tmp_path: Path) -> tuple[Path, Path, Sandbox]:
@@ -26,6 +32,7 @@ def _session_sandbox(tmp_path: Path) -> tuple[Path, Path, Sandbox]:
     return folder.root.resolve(), session.path, stage.session_view(session.path).sandbox
 
 
+@windows_paths_cannot_be_mounted
 def test_a_session_container_mounts_the_linked_dependencies_read_only(tmp_path: Path) -> None:
     root, worktree, sandbox = _session_sandbox(tmp_path)
 
@@ -63,6 +70,7 @@ def test_a_real_container_reads_but_cannot_change_the_linked_dependencies(tmp_pa
     assert (root / "node_modules" / "dependency.txt").read_text(encoding="utf-8") == "installed"
 
 
+@windows_paths_cannot_be_mounted
 def test_an_in_container_reviewer_gets_the_same_mounts(tmp_path: Path) -> None:
     root, worktree, _sandbox = _session_sandbox(tmp_path)
     reviewer = ClaudeCodeAdapter(

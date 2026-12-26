@@ -206,7 +206,8 @@ class ImplementationConfig(_Strict):
     def _check_parallel_link_paths(self) -> "ImplementationConfig":
         for entry in self.parallel_link_paths:
             parts = Path(entry).parts
-            if not entry or Path(entry).is_absolute() or ".." in parts or ".git" in parts:
+            # `anchor`: on Windows `/abs` and `C:x` are not "absolute" but still leave the project
+            if not entry or Path(entry).anchor or ".." in parts or ".git" in parts:
                 raise ValueError(
                     f"implementation.parallel_link_paths entries must be relative paths "
                     f"inside the project (no '..', no '.git'), got {entry!r}"

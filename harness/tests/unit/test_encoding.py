@@ -10,16 +10,17 @@ import pytest
 
 from harness import editor, processes
 from harness.workspace import Workspace
+from tests.fakes.launcher import python_launcher
 
 posix = pytest.mark.skipif(os.name == "nt", reason="uses a script as the stand-in program")
 TEXT = "Grüße → „ok“"
 NAME = "Übersicht.txt"
 
 # answers as `claude` and as `docker`, with one byte that is not UTF-8
-STAND_IN = """#!{python}
-import json, sys
+STAND_IN = """import json, sys
+from pathlib import Path
 sent = sys.stdin.buffer.read().decode("utf-8")
-if sys.argv[0].endswith("docker"):
+if Path(sys.argv[0]).stem == "docker":
     sys.stdout.buffer.write("{text}".encode() + b" \\xff")
 elif "--version" in sys.argv:
     print("2.1.5 — ü")
@@ -73,15 +74,11 @@ def _conflicting_repo(repo: Path) -> None:
         workspace.git("commit", "-q", "-m", content)
 
 
-@posix
 def test_all_calls_work_with_a_system_encoding_of_ascii(tmp_path: Path) -> None:
     bin_dir, root, repo = tmp_path / "bin", tmp_path / "project", tmp_path / "repo"
-    bin_dir.mkdir()
     root.mkdir()
     for name in ("claude", "docker"):
-        stand_in = bin_dir / name
-        stand_in.write_text(STAND_IN.format(python=sys.executable, text=TEXT), encoding="utf-8")
-        stand_in.chmod(0o755)
+        python_launcher(bin_dir, name, STAND_IN.format(text=TEXT))
     _conflicting_repo(repo)
     escaped = {
         key: value.encode("unicode_escape").decode("ascii")
