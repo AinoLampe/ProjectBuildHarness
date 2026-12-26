@@ -11,9 +11,13 @@ REPO_ROOT = HARNESS_DIR.parent
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
 
-def _job() -> dict[str, Any]:
+def _jobs() -> dict[str, Any]:
     workflow = cast(dict[str, Any], yaml.safe_load(WORKFLOW.read_text(encoding="utf-8")))
-    return cast(dict[str, Any], workflow["jobs"]["check"])
+    return cast(dict[str, Any], workflow["jobs"])
+
+
+def _job() -> dict[str, Any]:
+    return cast(dict[str, Any], _jobs()["check"])
 
 
 def test_workflow_is_in_the_repository_root() -> None:
@@ -51,7 +55,19 @@ def test_a_pull_request_branch_runs_the_checks_once() -> None:
 def test_actions_do_not_run_on_a_deprecated_node_version() -> None:
     """PBH-73: the first major version of each action that runs on Node.js 24."""
     first_node24 = {"actions/checkout": 5, "astral-sh/setup-uv": 7}
-    used = dict(step["uses"].split("@") for step in _job()["steps"] if "uses" in step)
-    assert used.keys() <= first_node24.keys(), "add the new action to this test"
-    for action, version in used.items():
+    used = [
+        step["uses"].split("@")
+        for job in _jobs().values()
+        for step in job["steps"]
+        if "uses" in step
+    ]
+    assert {action for action, _ in used} <= first_node24.keys(), "add the new action to this test"
+    for action, version in used:
         assert int(version.removeprefix("v").split(".")[0]) >= first_node24[action], action
+
+
+def test_the_tests_also_run_on_windows() -> None:
+    job = _jobs()["check-windows"]
+    assert job["runs-on"] == "windows-latest"
+    assert job["defaults"]["run"]["working-directory"] == HARNESS_DIR.name
+    assert any(step.get("run", "").startswith("uv run pytest") for step in job["steps"])

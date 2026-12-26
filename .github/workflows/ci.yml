@@ -56,4 +56,5 @@ jobs:
       - name: Install Claude Code (provides claude.cmd)
         run: npm install -g @anthropic-ai/claude-code@2
       - name: pytest
-        run: uv run pytest -rs
+        # coverage: some code only runs here (the job objects)
+        run: uv run pytest -rs --cov=harness --cov-report=term
