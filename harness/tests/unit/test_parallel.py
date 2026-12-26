@@ -108,6 +108,8 @@ def test_independent_tickets_run_concurrently_up_to_the_limit(tmp_path: Path) ->
         | {("implement", "T-010"): [{"src/a.py": "A\n"}]}
         | {("implement", "T-020"): [{"src/b.py": "B\n"}]}
         | {("implement", "T-030"): [{"src/c.py": "C\n"}]},
+        # long enough for a third session to show up, if the limit let one in
+        delay={"T-010": 0.2, "T-020": 0.2, "T-030": 0.2},
     )
     agent.after = dict.fromkeys(("T-010", "T-020", "T-030"), lambda: agent.max_active >= 2)
     stage = make_stage(folder, version, max_sessions=2)

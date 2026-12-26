@@ -8,8 +8,9 @@ more than one session is allowed. Per epic, in order:
    worker pool — each in its own git worktree — as soon as all their
    dependencies are *merged* into the integration branch;
 3. every finished unit is integrated (merged) one at a time, in the main
-   thread, in deterministic order; conflicts go through a resolver agent,
-   then re-implementation, then escalation;
+   thread, in the order the units finish (units that finish together: by
+   ticket id); conflicts go through a resolver agent, then
+   re-implementation, then escalation;
 4. the epic close gate runs as a barrier on the integrated tree.
 
 An escalated or failed unit blocks only its own transitive dependents.

@@ -125,9 +125,9 @@ def test_a_parallel_session_starts_no_call_after_another_exceeded_the_budget(
     folder, version = make_project(tmp_path, {10: [], 20: []})
     guard = _guard()
     guard.record_direct_cost("earlier", 4.0)
-    # T-020 returns only after T-010's call has exceeded the budget
+    # both calls are running when T-010's exceeds the budget; T-020 returns after
     agent = ParallelAgent({}, after={"T-020": lambda: guard.total_spent_usd >= 11.0})
-    costly = _CostlyImplementer({})
+    costly = _CostlyImplementer({}, after={"T-010": lambda: agent.active >= 1})
     reviews: list[str] = []
 
     class Reviewer(UnitReviewer):
