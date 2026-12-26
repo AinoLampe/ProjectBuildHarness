@@ -488,11 +488,9 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     _echo_requirements(folder)
     _echo_checks(folder)
     typer.echo("Pipeline:")
-    for stage in _STAGE_ARTIFACTS[:-1]:  # concept, guidelines, tickets — gated stages
-        outcome = latest_gate_outcome(folder, stage)
-        if outcome is not None and outcome.increment not in (None, active_increment(folder)):
-            outcome = None  # approved for an earlier increment (PBH-46)
-        typer.echo(f"  - {stage}: {outcome.decision if outcome is not None else 'pending'}")
+    # the stages with an approval, in the order a run takes them
+    for stage in _GATE_STAGES:
+        typer.echo(f"  - {stage}: {_approval_state(folder, stage)}")
     typer.echo(f"  - implement: {_implementation_state(folder, progress)}")
     _echo_epics(
         folder,
@@ -547,6 +545,24 @@ def _echo_spend(config: HarnessConfig, run_log: list[RunLogEntry]) -> None:
             cap = config.budget.max_usd_per_run
             typer.echo(f"Spend (latest run): ${spent:.4f} / ${cap:.4f} cap{over}")
     typer.echo(f"{label} (all runs): ${total:.4f}")
+
+
+def _approval_state(folder: ProjectFolder, stage: str) -> str:
+    """The latest decision about `stage`, for `status`."""
+    outcome = latest_gate_outcome(folder, stage)
+    if outcome is not None and outcome.increment not in (None, active_increment(folder)):
+        outcome = None  # approved for an earlier increment (PBH-46)
+    decision = outcome.decision if outcome is not None else "pending"
+    if stage != "survey" or decision == "reject":
+        return decision
+    if read_survey_mode(folder) == "greenfield":
+        return "not needed (greenfield)"  # a run passes it without asking (T-610)
+    # as the next run sees it: an approval holds for the text it was given for
+    survey = folder.spec_project_state_md
+    if outcome is None or stage in unfinished_stages(folder) or not survey.is_file():
+        return "pending"
+    current = hashlib.sha256((folder.read_text(survey) or "").encode("utf-8")).hexdigest()
+    return decision if outcome.artifact_hash == current else "pending"
 
 
 def _implementation_state(folder: ProjectFolder, progress: list[ProgressEntry]) -> str:
