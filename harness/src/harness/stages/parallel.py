@@ -132,6 +132,7 @@ class Integrator:
         `None` if the unit is escalated and must block its dependents."""
         ticket = session.unit_id
         spec = self.specs[ticket]
+        self.latest = None  # never another unit's work, also if the next line fails
         self.latest = (
             (self.ws.head(session.path), session, outcome)
             if session.path.exists()
@@ -608,8 +609,10 @@ class _TicketScheduler:
                             try:
                                 outcome = self.integrator.integrate(session, future.result())
                             except WorkspaceError as exc:
-                                self._escalate_git_failure(ticket, exc)
-                                outcome = None
+                                self._escalate_git_failure(ticket, exc, self._hold_back(ticket))
+                                self._mark(ticket, session, "failed", began)
+                                fail(ticket)
+                                continue
                             except BudgetExceeded:
                                 # this unit needed another call to be integrated; the
                                 # other finished ones are still merged (PBH-51)
@@ -662,10 +665,31 @@ class _TicketScheduler:
         if kept is None:
             return None
         session = self.ws.pending_session(ticket, kept.base_commit)
-        if session is None or kept.basis != stage._decision_key(ticket):  # pyright: ignore[reportPrivateUsage]
-            self._forget_kept_work(ticket)
+        if session is None:
+            clear_pending_merge(stage.folder, ticket)
+            return None
+        if kept.basis != stage._decision_key(ticket):  # pyright: ignore[reportPrivateUsage]
+            name = self.ws.set_aside_pending(ticket)
+            clear_pending_merge(stage.folder, ticket)
+            stage.notify(
+                f"the finished work of {ticket} was made before the ticket changed; it is "
+                f"implemented again and the earlier work is kept on {name}"
+            )
             return None
         return session, DialogueOutcome(kept.report, kept.summary, kept.rounds)
+
+    def _hold_back(self, ticket: str) -> str | None:
+        """After a git error: put the finished work on a branch no run deletes
+        (PBH-69). If git cannot even do that, what is held back stays as it is."""
+        latest = self.integrator.latest
+        if latest is None:
+            return None
+        try:
+            name = self.ws.hold_back(ticket, latest[0])
+            self._forget_kept_work(ticket)
+        except WorkspaceError:
+            return None
+        return name
 
     def _keep_for_next_run(self, ticket: str) -> None:
         assert self.integrator.latest is not None
@@ -685,8 +709,11 @@ class _TicketScheduler:
         )
 
     def _forget_kept_work(self, ticket: str) -> None:
+        """After the unit was integrated: drop what was held back for it."""
+        # a branch without a record is from an earlier build: it stays
+        if read_pending_merge(self.stage.folder, ticket) is not None:
+            self.ws.drop_pending(ticket)
         clear_pending_merge(self.stage.folder, ticket)
-        self.ws.drop_pending(ticket)
 
     def _restore_code(self, view: ImplementStage, session: Session) -> None:
         """To finish a unit on the user's decision, its session needs the code
@@ -701,7 +728,7 @@ class _TicketScheduler:
         current = kept[1] == stage._decision_key(unit)  # pyright: ignore[reportPrivateUsage]
         view.code_restored = settles and current and self.ws.restore(session, kept[0])
 
-    def _escalate_git_failure(self, ticket: str, error: WorkspaceError) -> None:
+    def _escalate_git_failure(self, ticket: str, error: WorkspaceError, branch: str | None) -> None:
         record_escalation(
             self.stage.folder,
             EscalationRecord(
@@ -709,7 +736,8 @@ class _TicketScheduler:
                 basis=self.stage._decision_key(ticket),  # pyright: ignore[reportPrivateUsage]
                 kind="merge_conflict",
                 ticket=ticket,
-                context=f"integrating {ticket} failed with a git error: {error}",
+                context=f"integrating {ticket} failed with a git error: {error}"
+                + (f". The finished work is kept on {branch}." if branch else ""),
             ),
         )
 

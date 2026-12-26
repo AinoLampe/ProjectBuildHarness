@@ -55,10 +55,14 @@ from harness.journal import (
     AcceptanceBaseline,
     DecisionRecord,
     EscalationRecord,
+    PendingMerge,
     ProgressEntry,
+    archive_rounds,
+    clear_pending_merge,
     clear_round_baseline,
     latest_escalation_for,
     latest_round,
+    read_pending_merge,
     read_progress,
     read_round_baseline,
     read_rounds,
@@ -90,7 +94,13 @@ from harness.stages.review import (
     run_review_gate,
 )
 from harness.tree import project_files
-from harness.workspace import unit_slug
+from harness.workspace import (
+    PENDING_BRANCH_PREFIX,
+    ProjectNotReady,
+    Workspace,
+    WorkspaceError,
+    unit_slug,
+)
 
 _CONNECTIONS_LINE_RE = re.compile(r"-\s*(depends on|blocks)\s*:\s*(.*)", re.IGNORECASE)
 _FILENAME_NUMBER_RE = re.compile(r"^(\d{3})")
@@ -1543,6 +1553,64 @@ class ImplementStage:
         resolution = escalation.resolution if escalation is not None else None
         return self._run_dialogue(adapter, self._ticket_unit(spec, resolution))
 
+    def _stop_for_held_back_work(self, tickets: list[str]) -> None:
+        """A parallel run keeps a finished unit it could not merge (PBH-57).
+        Only a parallel run merges it, so a sequential one must not implement
+        it again without saying so (PBH-69)."""
+        workspace = Workspace(self.folder.root)
+        records = [(t, read_pending_merge(self.folder, t)) for t in tickets]
+        try:
+            held = [
+                (ticket, branch)
+                for ticket, kept in records
+                if kept is not None
+                and (branch := self._held_back_branch(workspace, ticket, kept)) is not None
+            ]
+            if not held:
+                return
+            renames = "; ".join(
+                f"`git branch -m {branch} {workspace.held_back_name(ticket)}`"
+                for ticket, branch in held
+            )
+        except (WorkspaceError, OSError) as exc:
+            raise ProjectNotReady(
+                "finished work may be held back for merging, but git cannot tell; nothing "
+                f"was implemented or deleted. Repair the repository and run again: {exc}"
+            ) from exc
+        names = ", ".join(f"{ticket} (branch {branch})" for ticket, branch in held)
+        raise ProjectNotReady(
+            f"finished work is held back for merging: {names}. Only a parallel run merges it; "
+            "nothing was implemented or deleted. Either switch parallel mode on again "
+            "(implementation.parallel_implementation_enabled: true and max_parallel_sessions: 2 "
+            "or more) and run again, or, to implement it anew instead, rename the branch: "
+            f"{renames}"
+        )
+
+    def _held_back_branch(
+        self, workspace: Workspace, ticket: str, kept: PendingMerge
+    ) -> str | None:
+        """The branch a run has to stop for, or `None` if `ticket` is to be
+        implemented again."""
+        branch = f"{PENDING_BRANCH_PREFIX}{unit_slug(ticket)}"
+        if not workspace.has_branch(branch):
+            self.notify(
+                f"the branch {branch} with held-back work of {ticket} was removed or renamed; "
+                "the ticket is implemented again"
+            )
+        elif kept.basis != self._decision_key(ticket):
+            name = workspace.set_aside_pending(ticket)
+            self.notify(
+                f"the finished work of {ticket} was made before the ticket changed; it is "
+                f"implemented again and the earlier work is kept on {name}"
+            )
+        else:
+            return branch
+        # the journalled review rounds are about code that is not in the
+        # project: judged by them, the ticket would count as done without it
+        archive_rounds(self.folder, ticket)
+        clear_pending_merge(self.folder, ticket)
+        return None
+
     def run(
         self, folder: ProjectFolder, adapter: CodingAgentAdapter, rendered_prompt: str
     ) -> StageResult:
@@ -1661,6 +1729,9 @@ class ImplementStage:
                 self, adapter, specs, epics_by_id, grouped_order, completed
             )
         else:
+            self._stop_for_held_back_work(
+                [t for _epic, tickets in grouped_order for t in tickets if t not in completed]
+            )
             for epic_id, ticket_ids in grouped_order:
                 epic = epics_by_id[epic_id]
                 if self.epics_acceptance_tests and acceptance_unit_id(epic_id) not in completed:
