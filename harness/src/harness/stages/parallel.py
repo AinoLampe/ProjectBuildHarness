@@ -485,7 +485,12 @@ def run_epics_parallel(
             blocked_epics.add(epic_id)
             continue
         scheduler = _TicketScheduler(stage, adapter, ws, integrator, specs, completed)
-        failed = scheduler.run(ticket_ids)
+        # only while sessions run: the barrier units write to `spec/` themselves
+        stage.guard_project()
+        try:
+            failed = scheduler.run(ticket_ids)
+        finally:
+            stage.release_project()
         if failed:
             blocked_epics.add(epic_id)
             notes.append(

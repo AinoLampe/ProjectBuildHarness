@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import os
 import re
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -82,7 +83,7 @@ from harness.journal import (
 )
 from harness.phases import DeferredTicket, deferred_tickets, epic_note, final_check_note
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
-from harness.protected import Protected, is_link, real_files
+from harness.protected import Protected, guard_dir, is_link, real_files
 from harness.sandbox import TIMEOUT_EXIT_CODE, Sandbox
 from harness.stages.base import StageResult, declared_io_for
 from harness.stages.requirements import parse_requirement_lines
@@ -305,6 +306,10 @@ def parse_epic_file(path: Path, text: str) -> EpicSpec:
             if (bullet := _BULLET_LINE_RE.match(line.strip()))
         ],
     )
+
+
+# parallel sessions restore the same project files
+_PROJECT_LOCK = threading.Lock()
 
 
 def acceptance_unit_id(epic_id: str) -> str:
@@ -547,6 +552,7 @@ class ImplementStage:
     # the hash of the text each unit is made from
     _rebuilt: set[str] = field(default_factory=set[str], init=False, repr=False)
     _bases: dict[str, str] = field(default_factory=dict[str, str], init=False, repr=False)
+    _project_guard: Protected | None = field(default=None, init=False, repr=False)
 
     @property
     def parallel_active(self) -> bool:
@@ -571,6 +577,7 @@ class ImplementStage:
         view._checks = self._checks  # pyright: ignore[reportPrivateUsage]
         view._rebuilt = self._rebuilt  # pyright: ignore[reportPrivateUsage]
         view._bases = self._bases  # pyright: ignore[reportPrivateUsage]
+        view._project_guard = self._project_guard  # pyright: ignore[reportPrivateUsage]
         return view
 
     def _linked_into(self, worktree: Path) -> list[Path]:
@@ -1291,6 +1298,11 @@ class ImplementStage:
         """The implementer call, and which files of the harness it changed;
         those changes are undone (PBH-54), also when the call fails."""
         protected = Protected.take(workdir, unit.watch_dir)
+        # a session's worktree is thrown away after a kill, the project is not
+        record = None
+        if workdir == self.folder.root:
+            record = guard_dir(workdir) / f"call-{unit_slug(unit.unit_id)}.json"
+            self._persist(protected, record)
         tampered: list[str] = []
         try:
             result = adapter.run(workdir, prompt, self.sandbox)
@@ -1298,7 +1310,42 @@ class ImplementStage:
             # copies are kept at the project: a session's worktree is removed later
             keep = self.folder.journal_dir / "reverted" / unit_slug(unit.unit_id)
             tampered.extend(protected.restore(keep / f"round-{round_number}"))
+            if record is not None:
+                record.unlink(missing_ok=True)
+            # which session wrote there cannot be told, so no unit is blamed
+            self._tell_of_project_changes()
         return result, tampered
+
+    def _persist(self, protected: Protected, record: Path) -> None:
+        try:
+            protected.persist(record)
+        except OSError as exc:
+            self.notify(
+                f"warning: {record} cannot be written ({exc.strerror}); changes to the harness "
+                "files would not be noticed if the run is killed during a call"
+            )
+
+    def guard_project(self) -> None:
+        """While parallel sessions work in worktrees, the project's spec and
+        input files must stay as they are (PBH-70)."""
+        self._project_guard = Protected.take(self.folder.root, dirs=("spec",))
+        self._persist(self._project_guard, guard_dir(self.folder.root) / "parallel.json")
+
+    def _tell_of_project_changes(self) -> None:
+        if self._project_guard is None:
+            return
+        with _PROJECT_LOCK:
+            changed = self._project_guard.restore(self.folder.journal_dir / "reverted" / "project")
+        if changed:
+            self.notify(
+                "changes to the project's harness files while the parallel sessions ran were "
+                f"undone, copies are in journal/reverted/: {', '.join(changed)}"
+            )
+
+    def release_project(self) -> None:
+        self._tell_of_project_changes()
+        self._project_guard = None
+        (guard_dir(self.folder.root) / "parallel.json").unlink(missing_ok=True)
 
     def _round_baseline(self, unit_id: str, watched: Path) -> dict[Path, tuple[int, int]]:
         """The snapshot to diff this round against: the one of the interrupted

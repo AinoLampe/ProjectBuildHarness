@@ -555,10 +555,19 @@ what it keeps in `spec/` (except the pending acceptance tests an acceptance-test
 `harness.config.yaml`, `requirements.md` and `instructions.md`. Changes there during a call
 are undone, what was written is kept under `journal/reverted/<unit>/round-N/`, and the round
 fails with the finding `F-OBJ-H1`. This also catches your own edits to these files made
-while a call is running; they are kept there too. It is a safety net, not a sandbox: it does
-not see writes outside the call's working directory (in parallel mode: the project root),
-files behind links that already existed, or a change made by a call during which the harness
-itself is killed.
+while a call is running; they are kept there too. It is a safety net, not a sandbox.
+
+- **Parallel mode:** besides the session's worktree, the project's own `spec/` and input
+  files are compared with their state before an epic's sessions started, after every call,
+  and restored; the run says so, and no unit is blamed, because the writer cannot be told.
+  The project's `journal/` is **not**, because the harness writes it all the time.
+- **Killed run:** while a call runs, the state before it is kept beside the project in
+  `.<project>-harness-guard/`. The next `harness run` compares, saves the earlier versions
+  in `journal/reverted/interrupted-<time>/`, names what differs and stops once. It changes
+  nothing itself, because you may have edited files since.
+- **Not seen:** writes elsewhere outside the working directory, files behind links that
+  already existed. To prevent writes outside it, run the agent in the sandbox
+  (`agent_in_container`); the host backend cannot.
 
 ### 10.4 Round cap and escalation with proposals
 
