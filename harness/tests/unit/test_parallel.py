@@ -476,6 +476,31 @@ def test_accepting_a_failed_reimplementation_merges_its_code(tmp_path: Path) -> 
     assert "src/second.py" in merged_files(folder)
 
 
+def test_an_unanswered_failed_reimplementation_stays_named_on_the_next_run(tmp_path: Path) -> None:
+    folder, version = make_project(tmp_path, {10: [], 20: []})
+    agent = ParallelAgent(
+        CONFLICT_FILES
+        | {
+            ("resolve", "T-020"): [{}],
+            ("implement", "T-020"): [
+                {"src/shared.py": "VALUE = 'from twenty'\n"},
+                {"src/second.py": "SECOND = 20\n"},
+            ],
+        },
+        after=shared_first(folder),
+    )
+    stage = make_stage(folder, version, reviewer=FailsFromSecondReview())  # type: ignore[arg-type]
+    stage.run(folder, agent, rendered_prompt="")
+    [before] = open_escalations(folder)
+    branches = _escalated_branches(folder)
+
+    result = make_stage(folder, version).run(folder, ParallelAgent({}), rendered_prompt="")
+
+    assert _escalated_branches(folder) == branches
+    assert [e.context for e in open_escalations(folder)] == [before.context]
+    assert any(before.context in question for question in result.blocking_questions)
+
+
 def test_reimplementation_without_changes_names_the_first_attempt_only(tmp_path: Path) -> None:
     folder, version = make_project(tmp_path, {10: [], 20: []})
     agent = ParallelAgent(

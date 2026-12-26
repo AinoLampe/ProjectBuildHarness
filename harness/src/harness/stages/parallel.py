@@ -158,9 +158,7 @@ class Integrator:
             branches = f"The first attempt, which could not be merged, is kept on {kept}"
             if failure.branch is not None:
                 branches += f", the re-implementation on {failure.branch}"
-            self._escalate(
-                ticket, first, "the re-implementation did not pass review either", branches
-            )
+            self._escalate(ticket, first, "the re-implementation escalated too", branches)
             return None
         second = self._attempt(fresh_session, spec, resolver_allowed=False)
         if second.status is not None:
@@ -364,7 +362,7 @@ class Integrator:
                 standing.model_copy(
                     update={
                         "timestamp": stage.clock.now(),
-                        "context": f"{standing.context}. {branches}.",
+                        "context": f"{standing.context} [{branches}.]",
                     }
                 ),
             )
