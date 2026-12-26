@@ -451,7 +451,10 @@ def run_epics_parallel(
         # their worktrees are gone, so journalled rounds would describe code
         # that no longer exists: start those units over from round 1
         if ticket not in completed:
+            stage._stop_before_dropping_findings(ticket)  # pyright: ignore[reportPrivateUsage]
             archive_rounds(folder, ticket)
+        # a resolver's findings are about a merge that is discarded here: say so
+        stage._tell_of_dropped_findings(merge_unit_id(ticket))  # pyright: ignore[reportPrivateUsage]
         archive_rounds(folder, merge_unit_id(ticket))
     clear_sessions(folder)
     integrator = Integrator(stage, adapter, ws, specs)

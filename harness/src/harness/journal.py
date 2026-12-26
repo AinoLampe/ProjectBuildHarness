@@ -369,6 +369,8 @@ class EscalationRecord(BaseModel):
     # the text and build of the unit's work the findings are about; closures
     # apply to that work only
     basis: str | None = None
+    # the open findings of `ledger` go on into the rounds after the answer (PBH-74)
+    carry_findings: bool = False
     # free answers given to differences of the final check so far (PBH-44)
     answers: list[str] = []
 
@@ -503,6 +505,7 @@ def resolve_escalation(
             chosen=chosen,
             closed=_closed_by(open_escalation, chosen),
             basis=open_escalation.basis,
+            carry_findings=open_escalation.carry_findings,
             answers=[
                 *open_escalation.answers,
                 *([answer] if open_escalation.kind == "drift" and chosen is None else []),
@@ -686,6 +689,21 @@ def read_rounds(folder: ProjectFolder, unit_id: str) -> list[RoundRecord]:
 def latest_round(folder: ProjectFolder, unit_id: str) -> RoundRecord | None:
     rounds = read_rounds(folder, unit_id)
     return rounds[-1] if rounds else None
+
+
+def latest_archived_round(folder: ProjectFolder, unit_id: str) -> ReviewFindings | None:
+    """The ledger of the newest archived round of `unit_id`, if any."""
+    directory = folder.journal_unit_dir(unit_id)
+    archives = sorted(
+        directory.glob("archive-*"), key=lambda p: int(p.name.removeprefix("archive-"))
+    )
+    for archive in reversed(archives):
+        reviews = sorted(
+            archive.glob("round-*-review.json"), key=lambda p: int(p.name.split("-")[1])
+        )
+        if reviews:
+            return ReviewFindings.model_validate(folder.read_json(reviews[-1]))
+    return None
 
 
 @_serialised
