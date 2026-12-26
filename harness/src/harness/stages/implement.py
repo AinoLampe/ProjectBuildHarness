@@ -56,9 +56,12 @@ from harness.journal import (
     DecisionRecord,
     EscalationRecord,
     ProgressEntry,
+    archive_rounds,
+    clear_pending_merge,
     clear_round_baseline,
     latest_escalation_for,
     latest_round,
+    read_pending_merge,
     read_progress,
     read_round_baseline,
     read_rounds,
@@ -90,7 +93,7 @@ from harness.stages.review import (
     run_review_gate,
 )
 from harness.tree import project_files
-from harness.workspace import unit_slug
+from harness.workspace import ProjectNotReady, Workspace, unit_slug
 
 _CONNECTIONS_LINE_RE = re.compile(r"-\s*(depends on|blocks)\s*:\s*(.*)", re.IGNORECASE)
 _FILENAME_NUMBER_RE = re.compile(r"^(\d{3})")
@@ -1543,6 +1546,47 @@ class ImplementStage:
         resolution = escalation.resolution if escalation is not None else None
         return self._run_dialogue(adapter, self._ticket_unit(spec, resolution))
 
+    def _stop_for_held_back_work(self, tickets: list[str]) -> None:
+        """A parallel run keeps a finished unit it could not merge (PBH-57).
+        Only a parallel run merges it, so a sequential one must not implement
+        it again without saying so (PBH-69)."""
+        workspace = Workspace(self.folder.root)
+        held: list[tuple[str, str]] = []
+        for ticket in tickets:
+            kept = read_pending_merge(self.folder, ticket)
+            if kept is None:
+                continue
+            session = workspace.pending_session(ticket, kept.base_commit)
+            if session is None:  # the user has removed or renamed the branch
+                # the journalled review rounds are about code that is not in the
+                # project: judged by them, the ticket would count as done without it
+                archive_rounds(self.folder, ticket)
+                clear_pending_merge(self.folder, ticket)
+                continue
+            if kept.basis != self._decision_key(ticket):
+                self.notify(
+                    f"the finished work of {ticket} on the branch {session.branch} was made "
+                    "before the ticket changed; the ticket is implemented again and the "
+                    "branch is kept"
+                )
+                # without the record no later parallel run deletes the branch
+                clear_pending_merge(self.folder, ticket)
+                continue
+            held.append((ticket, session.branch))
+        if not held:
+            return
+        names = ", ".join(f"{ticket} (branch {branch})" for ticket, branch in held)
+        renames = "; ".join(
+            f"`git branch -m {branch} held-back-{ticket}`" for ticket, branch in held
+        )
+        raise ProjectNotReady(
+            f"finished work is held back for merging: {names}. Only a parallel run merges it; "
+            "nothing was implemented or deleted. Either switch parallel mode on again "
+            "(implementation.parallel_implementation_enabled: true and max_parallel_sessions: 2 "
+            "or more) and run again, or, to implement it anew instead, rename the branch: "
+            f"{renames}"
+        )
+
     def run(
         self, folder: ProjectFolder, adapter: CodingAgentAdapter, rendered_prompt: str
     ) -> StageResult:
@@ -1661,6 +1705,9 @@ class ImplementStage:
                 self, adapter, specs, epics_by_id, grouped_order, completed
             )
         else:
+            self._stop_for_held_back_work(
+                [t for _epic, tickets in grouped_order for t in tickets if t not in completed]
+            )
             for epic_id, ticket_ids in grouped_order:
                 epic = epics_by_id[epic_id]
                 if self.epics_acceptance_tests and acceptance_unit_id(epic_id) not in completed:
