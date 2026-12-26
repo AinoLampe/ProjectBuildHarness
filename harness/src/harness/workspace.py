@@ -377,6 +377,54 @@ class Workspace:
         self.git("branch", "-m", session.branch, kept)
         return kept
 
+    def contains(self, commit: str) -> bool:
+        """Whether the project's history has the work of `commit`: merged, or
+        brought in another way (e.g. squashed), so that merging it would change
+        nothing (PBH-80). `False` if git cannot tell."""
+        if self._git_ok("merge-base", "--is-ancestor", commit, "HEAD"):
+            return True
+        try:
+            merged = self.git("merge-tree", "--write-tree", "HEAD", commit)
+            return merged == self.git("rev-parse", "HEAD^{tree}")
+        except WorkspaceError:  # conflicts, or the commit is gone
+            return False
+
+    def branches_of(self, commit: str) -> list[str]:
+        """The branches of escalated or unfinished units that hold `commit`.
+        None if it is gone."""
+        if not self._git_ok("rev-parse", "--verify", "-q", f"{commit}^{{commit}}"):
+            return []
+        listing = self.git(
+            "for-each-ref", "--contains", commit, "--format=%(refname:short)", "refs/heads/"
+        )
+        prefixes = (ESCALATED_BRANCH_PREFIX, UNIT_BRANCH_PREFIX)
+        return [b for b in listing.splitlines() if b.startswith(prefixes)]
+
+    def leftover_session(self, unit_id: str) -> Session | None:
+        """The session a parallel run left behind for the unit, if any."""
+        slug = unit_slug(unit_id)
+        branch = f"{UNIT_BRANCH_PREFIX}{slug}"
+        if not self.has_branch(branch):
+            return None
+        # where the branch started: the oldest entry of its reflog
+        started = self.git("reflog", "show", "--format=%H", branch, check=False).split()
+        base = started[-1] if started else self.git("merge-base", "HEAD", branch)
+        return Session(
+            unit_id=unit_id, path=self.worktrees_dir / slug, branch=branch, base_commit=base
+        )
+
+    def set_aside_session(self, session: Session) -> str:
+        """Remove the session's worktree and keep its work on a held-back
+        branch, which no run deletes. Returns the name."""
+        if session.path.exists():
+            self.git("worktree", "remove", "--force", str(session.path), check=False)
+            if session.path.exists():
+                _rmtree(session.path)
+        self.git("worktree", "prune", check=False)
+        name = self.held_back_name(session.unit_id)
+        self.git("branch", "-m", session.branch, name)
+        return name
+
     def restore(self, session: Session, commit: str) -> bool:
         """Bring an escalated unit's kept work into its fresh session. `False`
         if the commit is gone or no longer merges."""

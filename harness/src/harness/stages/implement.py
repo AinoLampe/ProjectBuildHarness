@@ -68,6 +68,7 @@ from harness.journal import (
     latest_archived_round,
     latest_escalation_for,
     latest_round,
+    read_kept_code,
     read_pending_merge,
     read_progress,
     read_round_baseline,
@@ -79,6 +80,7 @@ from harness.journal import (
     resume_state,
     set_aside_count,
     write_acceptance_baseline,
+    write_kept_code,
     write_round_baseline,
 )
 from harness.phases import DeferredTicket, deferred_tickets, epic_note, final_check_note
@@ -551,6 +553,8 @@ class ImplementStage:
     # set in `run()` (PBH-38): units finished before, whose code may exist, and
     # the hash of the text each unit is made from
     _rebuilt: set[str] = field(default_factory=set[str], init=False, repr=False)
+    # units whose escalated code is not in the project and is not coming back
+    _code_elsewhere: set[str] = field(default_factory=set[str], init=False, repr=False)
     _bases: dict[str, str] = field(default_factory=dict[str, str], init=False, repr=False)
     _project_guard: Protected | None = field(default=None, init=False, repr=False)
 
@@ -1174,6 +1178,9 @@ class ImplementStage:
             if unit.unit_id in self._bases:
                 write_rounds_basis(self.folder, unit.unit_id, self._bases[unit.unit_id])
             record_round(self.folder, unit.unit_id, round_number, report, ledger)
+            if self.work_root is None:
+                # this work is in the project: a parallel run's code is outdated
+                clear_kept_code(self.folder, unit.unit_id)
             clear_round_baseline(self.folder, unit.unit_id)
 
             if passed and ledger.verdict == "pass":
@@ -1265,6 +1272,7 @@ class ImplementStage:
         chosen = escalation.chosen
         return (
             (self.work_root is None or self.code_restored)
+            and escalation.ticket not in self._code_elsewhere
             and bool(self._closed_findings(escalation))
             and chosen is not None
             and chosen.action in CLOSING_ACTIONS
@@ -1780,6 +1788,85 @@ class ImplementStage:
             f"{renames}"
         )
 
+    def _take_over_from_parallel_run(self, tickets: list[str]) -> None:
+        """A parallel run keeps the code of an escalated or interrupted unit on
+        a branch or in a worktree, but its records in the project's journal. A
+        sequential run must not take those for work in the project (PBH-80)."""
+        self._code_elsewhere = set()
+        workspace = Workspace(self.folder.root, notify=self.notify)
+        try:
+            self._check_escalated_code(workspace, tickets)
+            if workspace.is_repo():
+                for ticket in tickets:
+                    self._set_aside_interrupted(workspace, ticket)
+        except (WorkspaceError, OSError) as exc:
+            raise ProjectNotReady(
+                "a parallel run left work behind, but git cannot tell about it; nothing was "
+                f"deleted. Repair the repository and run again: {exc}"
+            ) from exc
+
+    def _check_escalated_code(self, workspace: Workspace, tickets: list[str]) -> None:
+        stops: list[str] = []
+        for ticket in tickets:
+            kept = read_kept_code(self.folder, ticket)
+            escalation = latest_escalation_for(self.folder, ticket)
+            if kept is None or escalation is None or escalation.resolution is None:
+                continue  # an open escalation stops the run at the unit itself
+            commit, basis = kept
+            if basis != self._decision_key(ticket) or workspace.contains(commit):
+                continue
+            branches = workspace.branches_of(commit)
+            if not branches:
+                self._code_elsewhere.add(ticket)
+                self.notify(
+                    f"the code of {ticket} from a parallel run is not in the project and its "
+                    "branch was removed or renamed; the ticket is implemented again"
+                )
+                continue
+            branch = branches[0]
+            stops.append(
+                f"{ticket} (branch {branch}): merge it with `git merge {branch}` and commit, "
+                "or, to implement it anew instead, rename the branch with "
+                f"`git branch -m {branch} {workspace.held_back_name(ticket)}`"
+            )
+        if stops:
+            raise ProjectNotReady(
+                "the code of an escalated unit is only on a branch of the parallel run, not in "
+                f"the project; nothing was implemented or deleted. {'; '.join(stops)}. You can "
+                "also switch parallel mode on again "
+                "(implementation.parallel_implementation_enabled: true and "
+                "max_parallel_sessions: 2 or more) and run again."
+            )
+
+    def _set_aside_interrupted(self, workspace: Workspace, ticket: str) -> None:
+        """A parallel run would start an interrupted unit over; so does this
+        one, but its work is kept."""
+        session = workspace.leftover_session(ticket)
+        escalation = latest_escalation_for(self.folder, ticket)
+        if session is None or (escalation is not None and escalation.resolution is None):
+            return
+        head = (
+            workspace.commit_session(session, f"{ticket}: interrupted")
+            if session.path.exists()
+            else workspace.git("rev-parse", session.branch)
+        )
+        worked = head != session.base_commit
+        if worked and workspace.contains(head):
+            workspace.remove_session(session)  # merged: its rounds hold
+            return
+        # first: a kill from here on must not leave rounds without their marker
+        archive_rounds(self.folder, ticket)
+        if not worked:
+            workspace.remove_session(session)
+            return
+        write_kept_code(self.folder, ticket, head, self._decision_key(ticket))
+        name = workspace.set_aside_session(session)
+        self._code_elsewhere.add(ticket)
+        self.notify(
+            f"{ticket} was interrupted in a parallel run and is implemented again; its "
+            f"unmerged work is kept on {name}"
+        )
+
     def _held_back_branch(
         self, workspace: Workspace, ticket: str, kept: PendingMerge
     ) -> str | None:
@@ -1924,9 +2011,11 @@ class ImplementStage:
                 self, adapter, specs, epics_by_id, grouped_order, completed
             )
         else:
-            self._stop_for_held_back_work(
-                [t for _epic, tickets in grouped_order for t in tickets if t not in completed]
-            )
+            open_tickets = [
+                t for _epic, tickets in grouped_order for t in tickets if t not in completed
+            ]
+            self._stop_for_held_back_work(open_tickets)
+            self._take_over_from_parallel_run(open_tickets)
             for epic_id, ticket_ids in grouped_order:
                 epic = epics_by_id[epic_id]
                 if self.epics_acceptance_tests and acceptance_unit_id(epic_id) not in completed:
