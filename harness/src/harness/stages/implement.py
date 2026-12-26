@@ -59,6 +59,7 @@ from harness.journal import (
     PendingMerge,
     ProgressEntry,
     archive_rounds,
+    ask_old_answers_again,
     clear_kept_code,
     clear_pending_merge,
     clear_round_baseline,
@@ -1766,6 +1767,7 @@ class ImplementStage:
                 f"frozen spec version {self.frozen_version} has been superseded by a later "
                 "freeze; re-run against the current frozen version (T-330)"
             )
+        ask_old_answers_again(folder, self.clock.now())
         if not self.require_tests_green and not self.require_llm_review:
             record_decision(
                 folder,

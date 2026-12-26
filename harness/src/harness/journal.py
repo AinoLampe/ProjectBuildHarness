@@ -415,7 +415,8 @@ def record_escalation(folder: ProjectFolder, record: EscalationRecord) -> None:
         record = record.model_copy(update={"build": build_number(folder)})
     if record.resolution is None and not record.closed and not record.answers:
         previous = latest_escalation_for(folder, record.ticket)
-        if previous is not None and previous.basis == record.basis:
+        # nothing is taken over from a record that may be about other tickets
+        if previous is not None and previous.build is not None and previous.basis == record.basis:
             # what the user closed stays closed through later escalations
             record = record.model_copy(
                 update={"closed": previous.closed, "answers": previous.answers}
@@ -473,6 +474,41 @@ def current_escalations(folder: ProjectFolder) -> list[EscalationRecord]:
         for r in read_escalations(folder)
         if r.increment in (None, increment) and (r.build or 0) == build
     ]
+
+
+@_serialised
+def ask_old_answers_again(folder: ProjectFolder, now: datetime) -> None:
+    """A record without a build number is from before PBH-46: its answer may
+    be about other tickets with the same ids. Where it would still be applied,
+    the question is asked again instead (PBH-75)."""
+    done = {entry.ticket for entry in read_progress(folder)}
+    latest = {r.ticket: r for r in current_escalations(folder)}
+    for ticket, record in latest.items():
+        if record.build is not None or not (record.resolution or record.closed or record.answers):
+            continue
+        if ticket is None:
+            if record.kind != "drift":  # other run-level answers are not about tickets
+                continue
+        elif ticket.removesuffix("::merge") in done:
+            continue
+        closed = "; ".join(f.render() for f in record.closed) or "nothing"
+        record_escalation(
+            folder,
+            EscalationRecord(
+                timestamp=now,
+                kind=record.kind,
+                ticket=ticket,
+                context=(
+                    f"{record.context}\n\nThis was answered before the harness recorded which "
+                    f"tickets an escalation is about (answer: {record.resolution!r}; closed: "
+                    f"{closed}), so the answer is not applied. If it is about the present "
+                    f"{ticket or 'final check'}, answer it again with `harness resolve`; if not, "
+                    "answer that it no longer applies"
+                ),
+                ledger=record.ledger,
+                proposals=record.proposals,
+            ),
+        )
 
 
 @_serialised

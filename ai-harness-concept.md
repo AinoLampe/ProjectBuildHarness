@@ -869,7 +869,9 @@ asked again after an invalid answer, is attached ahead of the prompt under its f
   build added to `tests/e2e/` are moved aside with the results. A hand-edited ticket
   or epic is noticed by the hash kept with its result and is built again. An
   escalation and its answer apply only to the increment and the set of tickets they
-  were raised for; older ones stay in the journal.
+  were raised for; older ones stay in the journal. An answer
+  recorded without a build number (by an older harness) is not applied: where it
+  would still count, the next run asks the question again.
 - **Interrupted stage** → a stage counts as created only when all its steps have
   finished. It is marked in `journal/unfinished-stages.json` while it runs; an
   interrupted stage runs again and its partial output is moved to
