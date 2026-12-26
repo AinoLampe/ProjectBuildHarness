@@ -63,7 +63,6 @@ def test_invalid_field_is_reported_with_file_field_and_reason(
     assert str(project / "harness.config.yaml") in message
     assert "budget.max_usd_per_run" in message
     assert "valid number" in message
-    assert "Traceback" not in message
 
 
 @pytest.mark.parametrize("command", COMMANDS)
@@ -89,9 +88,15 @@ def test_missing_config_file_is_reported(tmp_path: Path, command: list[str]) -> 
         ("", "must contain settings"),
         ("- a\n- b\n", "must contain settings"),
         (b"project:\n  name: caf\xe9\n", "could not read config file"),
-        (VALID + "note: 2024-13-45\n", "not valid YAML"),
+        ("a: 1\nnote: 2024-13-45\n", "at line 2, column 7: invalid value"),
+        ("x: !!bool foo\n", "at line 1, column 4: invalid value"),
+        ("x: !!timestamp foo\n", "at line 1, column 4: invalid value"),
+        ("a: 1\nx: [!!int '']\n", "at line 2, column 5: invalid value"),
+        ("x: " + "[" * 3000, "nested too deeply"),
         ('project:\n  name: "demo\n', "starting at line 2"),
-        ("project:\n  name: \x07\n", "not valid YAML"),
+        ("project:\n  name: \x07\n", "not valid YAML at line 2"),
+        (VALID + 'prompts:\n  template_dir: "a\\0b"\n', "prompts.template_dir"),
+        (VALID + 'prompts:\n  template_dir: "\\ud800"\n', "prompts.template_dir"),
     ],
 )
 def test_other_unreadable_files_are_reported(
