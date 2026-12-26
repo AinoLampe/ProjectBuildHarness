@@ -398,25 +398,44 @@ def _field_path(error: ErrorDetails) -> str:
     return ".".join(str(part) for part in error["loc"])
 
 
+def _yaml_problem(error: Exception) -> str:
+    """Where and why the YAML parser stopped, with lines counted from 1. Not
+    every error has a place: an impossible date is a plain `ValueError`."""
+    if not isinstance(error, yaml.MarkedYAMLError) or error.problem_mark is None:
+        return f": {error}"
+    mark = error.problem_mark
+    text = f" at line {mark.line + 1}, column {mark.column + 1}: {error.problem}"
+    # an unclosed quote or bracket is noticed far from where it opened
+    start = error.context_mark
+    if error.context and start is not None and start.line != mark.line:
+        text += f" ({error.context} starting at line {start.line + 1})"
+    return text
+
+
 def load_config(path: Path, on_warning: Callable[[str], None] | None = None) -> HarnessConfig:
     """Load and validate `harness.config.yaml`, raising `ConfigError` naming
-    the offending field on any failure."""
+    the file, the offending field and the reason on any failure."""
     try:
         raw_text = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"could not read config file {path}: {exc}") from exc
 
     try:
         data = yaml.safe_load(raw_text)
-    except yaml.YAMLError as exc:
-        raise ConfigError(f"{path} is not valid YAML: {exc}") from exc
+    except (yaml.YAMLError, ValueError) as exc:
+        raise ConfigError(f"{path} is not valid YAML{_yaml_problem(exc)}") from exc
+
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path} must contain settings such as `project:` and `models:`")
 
     try:
         config = HarnessConfig.model_validate(data)
     except ValidationError as exc:
         first = exc.errors()[0]
+        # a rule across several fields has no field of its own; its text names them
         field = _field_path(first)
-        raise ConfigError(f"{field}: {first['msg']}") from exc
+        where = f"{path}: {field}" if field else str(path)
+        raise ConfigError(f"{where}: {first['msg']}") from exc
 
     if config.implementation.retry_budget is not None and on_warning is not None:
         on_warning(

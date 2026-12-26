@@ -199,6 +199,18 @@ def _echo_escalation_detail(escalation: EscalationRecord) -> None:
         typer.echo(f"      proposal {proposal.id}: {proposal.title} — {proposal.description}")
 
 
+def _load_config(
+    folder: ProjectFolder, on_warning: Callable[[str], None] | None = None
+) -> HarnessConfig:
+    """The project's config; a mistake in it ends the command with its
+    message, without a traceback (PBH-79)."""
+    try:
+        return load_config(folder.harness_config_yaml, on_warning=on_warning)
+    except ConfigError as exc:
+        typer.echo(f"Config error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
 def _merged_rate_table(config: HarnessConfig) -> dict[str, ModelRate]:
     """`budget.model_rates` overrides/extends `RATE_TABLE`'s defaults
     (T-370)."""
@@ -356,7 +368,7 @@ def run(
         raise typer.Exit(code=1)
 
     folder = ProjectFolder(project)
-    config = load_config(folder.harness_config_yaml, on_warning=lambda m: typer.echo(m, err=True))
+    config = _load_config(folder, on_warning=lambda m: typer.echo(m, err=True))
     preflight_backend(config)
     preflight_sandbox(folder, config)
     orchestrator = build_orchestrator(folder, config, SystemClock())
@@ -437,7 +449,7 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     costing, and where it's stuck. Open escalations are shown first —
     they're what's blocking the next `harness run` (T-530)."""
     folder = ProjectFolder(project)
-    config = load_config(folder.harness_config_yaml)
+    config = _load_config(folder)
     pending_escalations = open_escalations(folder)
     progress = read_progress(folder)
     decisions = read_decisions(folder)
@@ -746,7 +758,7 @@ def survey_command(
     `project-state.*` is moved aside into `spec/.invalidated/`, never
     deleted."""
     folder = ProjectFolder(project)
-    config = load_config(folder.harness_config_yaml)
+    config = _load_config(folder)
     preflight_backend(config)
     if config.sandbox.agent_in_container:
         preflight_sandbox(folder, config)
@@ -896,7 +908,7 @@ def gate(
 
     policy = ""
     if stage == "concept":
-        policy = load_config(folder.harness_config_yaml).implementation.phasing
+        policy = _load_config(folder).implementation.phasing
         try:
             check_phasing(folder, approved, policy)
         except StageError as exc:
@@ -935,7 +947,7 @@ def phase_command(
         raise typer.Exit(code=1)
 
     folder = ProjectFolder(project)
-    if load_config(folder.harness_config_yaml).implementation.phasing == "single":
+    if _load_config(folder).implementation.phasing == "single":
         typer.echo("phasing is disabled (implementation.phasing: single)", err=True)
         raise typer.Exit(code=1)
     phasing_text = folder.read_text(folder.spec_phasing_yaml, required=False)

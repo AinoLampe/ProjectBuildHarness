@@ -141,6 +141,9 @@ off-limits to that stage.
 
 ## 4. Configuration (`harness.config.yaml`)
 
+A mistake in the file ends every command that reads it with one message naming the file,
+the field and the reason (for broken YAML, the line), and a non-zero exit code.
+
 ```yaml
 project:
   name: my-project
