@@ -7,6 +7,7 @@ import pytest
 
 from harness.adapters.claude_cli import UsageLimitReached
 from harness.folder import ProjectFolder
+from harness.journal import open_escalations
 from harness.stages.parallel import Integrator
 from harness.workspace import ProjectNotReady, Session, Workspace, WorkspaceError
 from tests.unit.test_parallel import (
@@ -174,3 +175,30 @@ def test_other_work_under_the_pending_name_is_not_overwritten(tmp_path: Path) ->
     assert workspace.git("rev-parse", "harness/held-back-T-010") == earlier
     assert workspace.git("rev-parse", BRANCH) == base
     assert "harness/held-back-T-010-2" not in _branches(folder)
+
+
+@pytest.mark.parametrize("held_back_before", [False, True], ids=["fresh", "held-back"])
+def test_a_git_error_while_merging_keeps_the_finished_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, held_back_before: bool
+) -> None:
+    if held_back_before:
+        folder, version = _hold_back(tmp_path, monkeypatch)
+    else:
+        folder, version = make_project(tmp_path, {10: [], 20: []})
+    original = Integrator._attempt  # pyright: ignore[reportPrivateUsage]
+
+    def attempt(self: Integrator, session: Session, *args: object, **kwargs: bool) -> object:
+        if session.unit_id == "T-010":
+            raise WorkspaceError("a hook refused the merge")
+        return original(self, session, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Integrator, "_attempt", attempt)
+    agent = ParallelAgent({("implement", "T-010"): [{"src/a.py": "A\n"}]})
+
+    make_stage(folder, version).run(folder, agent, rendered_prompt="")
+
+    [escalation] = open_escalations(folder)
+    assert "kept on harness/held-back-T-010" in escalation.context
+    shown = make_workspace(folder).git("show", "harness/held-back-T-010:src/a.py")
+    assert shown == "A"
+    assert not (folder.journal_unit_dir("T-010") / "pending-merge.json").exists()

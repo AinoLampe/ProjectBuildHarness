@@ -413,6 +413,12 @@ class Workspace:
             name = f"{base}-{number}"
         return name
 
+    def hold_back(self, unit_id: str, commit: str) -> str:
+        """Keep `commit` on a held-back branch of its own; returns its name."""
+        name = self.held_back_name(unit_id)
+        self.git("branch", name, commit)
+        return name
+
     def set_aside_pending(self, unit_id: str) -> str:
         """Move the unit's held-back work to a branch of its own that no later
         run touches; returns its name."""
