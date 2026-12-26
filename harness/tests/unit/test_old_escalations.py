@@ -1,6 +1,7 @@
 """PBH-75: an answer recorded before escalations carried a build number is
 not applied; the question is asked again."""
 
+import contextlib
 from dataclasses import replace
 from pathlib import Path
 
@@ -9,10 +10,12 @@ import pytest
 from harness.core.errors import EscalationRequired
 from harness.folder import ProjectFolder
 from harness.journal import (
+    EscalationRecord,
     choose_proposal,
     latest_escalation_for,
     open_escalations,
     read_escalations,
+    record_escalation,
 )
 from harness.stages.implement import ImplementStage
 from tests.fakes.fake_reviewer import finding
@@ -75,11 +78,48 @@ def test_the_new_answer_applies(tmp_path: Path) -> None:
     assert answered is not None and [f.id for f in answered.closed] == ["F-001"]
 
 
-def test_an_old_open_escalation_stays_as_it_is(tmp_path: Path) -> None:
+def test_an_old_open_escalation_gets_the_warning_once(tmp_path: Path) -> None:
     stage, folder = _escalated(tmp_path, choose=None)
+
+    for _ in range(2):
+        with pytest.raises(EscalationRequired):
+            stage.run(folder, coding(), "")
+
+    assert len(read_escalations(folder)) == 2
+    [escalation] = open_escalations(folder)
+    assert "no longer applies" in escalation.context
+
+
+def test_the_new_answer_is_tied_to_the_present_ticket_text(tmp_path: Path) -> None:
+    stage, folder = _escalated(tmp_path, choose=2)
 
     with pytest.raises(EscalationRequired):
         stage.run(folder, coding(), "")
+
+    assert open_escalations(folder)[0].basis is not None
+
+
+@pytest.mark.parametrize(
+    ("ticket", "kind", "resolution"),
+    [
+        ("T-010::merge", "review_exhausted", "superseded: merged"),
+        (None, "drift", "leave it"),
+    ],
+    ids=["superseded-merge", "unapplied-drift"],
+)
+def test_old_records_that_never_counted_are_left_alone(
+    tmp_path: Path, ticket: str | None, kind: str, resolution: str
+) -> None:
+    stage, folder = make_stage(tmp_path, ScriptedReviewer([]))
+    record_escalation(
+        folder,
+        EscalationRecord(
+            timestamp=FIXED, kind=kind, ticket=ticket, context="c", resolution=resolution
+        ),
+    )
+    _old_journal(folder)
+
+    stage.run(folder, coding(), "")
 
     assert len(read_escalations(folder)) == 1
 
@@ -98,3 +138,25 @@ def test_an_old_answer_for_a_finished_ticket_is_left_alone(tmp_path: Path) -> No
 
     assert len(read_escalations(folder)) == count
     assert open_escalations(folder) == []
+
+
+def test_accepted_differences_from_before_are_asked_again(tmp_path: Path) -> None:
+    stage, folder = make_stage(tmp_path, ScriptedReviewer([]))
+    record_escalation(
+        folder,
+        EscalationRecord(
+            timestamp=FIXED,
+            kind="drift",
+            ticket=None,
+            context="c",
+            resolution="leave it",
+            closed=[finding("F-001", "major", "no export", status="declined_accepted")],
+        ),
+    )
+    _old_journal(folder)
+
+    with contextlib.suppress(EscalationRequired):
+        stage.run(folder, coding(), "")
+
+    asked = read_escalations(folder)[1]
+    assert asked.kind == "drift" and asked.resolution is None and asked.closed == []

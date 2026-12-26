@@ -375,6 +375,8 @@ class EscalationRecord(BaseModel):
     answers: list[str] = []
 
 
+# the unit name under which the final check records its outcome
+FINAL_ACCEPTANCE_MARKER = "__final_acceptance__"
 # proposal actions that close the findings the proposal names
 CLOSING_ACTIONS = ("accept_argument", "waive")
 # findings about failed checks and missing reports cannot be closed by anyone
@@ -477,21 +479,35 @@ def current_escalations(folder: ProjectFolder) -> list[EscalationRecord]:
 
 
 @_serialised
-def ask_old_answers_again(folder: ProjectFolder, now: datetime) -> None:
-    """A record without a build number is from before PBH-46: its answer may
-    be about other tickets with the same ids. Where it would still be applied,
-    the question is asked again instead (PBH-75)."""
-    done = {entry.ticket for entry in read_progress(folder)}
+def ask_old_answers_again(
+    folder: ProjectFolder, now: datetime, *, done: set[str], basis: Callable[[str], str]
+) -> None:
+    """A record without a build number is from before PBH-46: it may be about
+    other tickets with the same ids. Where it would still count, the question
+    is asked again, so that no old answer is applied unseen (PBH-75). `done`
+    are the units that need no further work, `basis` gives a unit's present
+    one, so that the new answer applies to the present text only."""
     latest = {r.ticket: r for r in current_escalations(folder)}
     for ticket, record in latest.items():
-        if record.build is not None or not (record.resolution or record.closed or record.answers):
+        resolution = record.resolution or ""
+        # a superseded merge record was never an answer and is never applied
+        if record.build is not None or resolution.startswith("superseded"):
             continue
         if ticket is None:
-            if record.kind != "drift":  # other run-level answers are not about tickets
+            # run-level: only accepted differences of the final check count later
+            if record.kind != "drift" or not (record.closed or record.answers):
+                continue
+            if FINAL_ACCEPTANCE_MARKER in done:
                 continue
         elif ticket.removesuffix("::merge") in done:
             continue
         closed = "; ".join(f.render() for f in record.closed) or "nothing"
+        earlier = (
+            f"It was answered (answer: {record.resolution!r}; closed: {closed}); "
+            "that answer is not applied. "
+            if record.resolution is not None
+            else ""
+        )
         record_escalation(
             folder,
             EscalationRecord(
@@ -499,14 +515,14 @@ def ask_old_answers_again(folder: ProjectFolder, now: datetime) -> None:
                 kind=record.kind,
                 ticket=ticket,
                 context=(
-                    f"{record.context}\n\nThis was answered before the harness recorded which "
-                    f"tickets an escalation is about (answer: {record.resolution!r}; closed: "
-                    f"{closed}), so the answer is not applied. If it is about the present "
-                    f"{ticket or 'final check'}, answer it again with `harness resolve`; if not, "
+                    f"{record.context}\n\nThis was recorded before the harness noted which "
+                    f"tickets an escalation is about. {earlier}If it is about the present "
+                    f"{ticket or 'final check'}, answer it with `harness resolve`; if not, "
                     "answer that it no longer applies"
                 ),
                 ledger=record.ledger,
                 proposals=record.proposals,
+                basis=None if ticket is None else basis(ticket),
             ),
         )
 

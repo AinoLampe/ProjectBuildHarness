@@ -53,6 +53,7 @@ from harness.folder import ProjectFolder
 from harness.freeze import FrozenSpecContent, is_stale, read_frozen
 from harness.journal import (
     CLOSING_ACTIONS,
+    FINAL_ACCEPTANCE_MARKER,
     AcceptanceBaseline,
     DecisionRecord,
     EscalationRecord,
@@ -115,7 +116,6 @@ _EPIC_DEPS_RE = re.compile(r"-\s*depends on epics\s*:\s*(.*)", re.IGNORECASE)
 _EPIC_ID_IN_TEXT_RE = re.compile(r"\bE\d{2}\b")
 _EPIC_FILENAME_RE = re.compile(r"^(E\d{2})-")
 _SECTION_RE = r"###\s*{name}\s*\n(.*?)(?=\n###\s|\Z)"
-FINAL_ACCEPTANCE_MARKER = "__final_acceptance__"
 # how a merge-resolver escalation the harness answers itself is marked
 _SUPERSEDED = "superseded:"
 _REBUILD_NOTE = (
@@ -1767,7 +1767,6 @@ class ImplementStage:
                 f"frozen spec version {self.frozen_version} has been superseded by a later "
                 "freeze; re-run against the current frozen version (T-330)"
             )
-        ask_old_answers_again(folder, self.clock.now())
         if not self.require_tests_green and not self.require_llm_review:
             record_decision(
                 folder,
@@ -1868,6 +1867,7 @@ class ImplementStage:
                 stamp = self.clock.now().strftime("%Y%m%dT%H%M%SZ")
                 set_aside_tests(folder, epic.id, folder.spec_invalidated_dir / f"edited-{stamp}")
         completed = set(state.completed) - outdated
+        ask_old_answers_again(folder, self.clock.now(), done=completed, basis=self._decision_key)
 
         blocking_questions: list[str] = []
         if self.parallel_active:
