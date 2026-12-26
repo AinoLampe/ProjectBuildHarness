@@ -97,8 +97,11 @@ def test_forced_merge_conflict_is_resolved_and_visible_in_status_and_log(tmp_pat
         ("implement", "T-020"): [{"src/shared.py": "VALUE = 'beta'\n"}],
         ("resolve", "T-020"): [{"src/shared.py": "VALUE = 'alpha+beta'\n"}],
     }
-    agent = ParallelAgent(files, delay={"T-010": 0.05, "T-020": 0.4})
+    agent = ParallelAgent(files)
     orchestrator, folder = build(tmp_path, PARALLEL_CONFIG, agent)
+    # T-010 is merged first, so that T-020 is the one that conflicts
+    shared = folder.root / "src" / "shared.py"
+    agent.after = {"T-020": lambda: shared.exists()}
 
     result = orchestrator.run()
 

@@ -5,7 +5,7 @@ a reviewer that fails chosen units."""
 import re
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 from harness.adapters.claude_code import ReviewResult
@@ -34,9 +34,21 @@ class RootSandbox(Sandbox):
         return CommandResult(exit_code=code, stdout="ok", stderr="")
 
 
+def wait_until(condition: Callable[[], bool], what: str, timeout_s: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"timed out waiting for {what}")
+        time.sleep(0.01)
+
+
 class ParallelAgent:
     """Thread-safe fake coding agent. `files[(kind, ticket)]` is a list of
-    file maps, one per call (the last one repeats)."""
+    file maps, one per call (the last one repeats).
+
+    `after[ticket]` holds back that ticket's implement calls until it returns
+    true: the way to order parallel units (PBH-71). `delay` only makes a unit
+    slow and guarantees no order."""
 
     def __init__(
         self,
@@ -45,12 +57,14 @@ class ParallelAgent:
         fail: dict[str, Exception] | None = None,
         cost: float = 0.0,
         guard: BudgetGuard | None = None,
+        after: Mapping[str, Callable[[], bool]] | None = None,
     ) -> None:
         self.files = files
         self.delay = delay or {}
         self.fail = fail or {}
         self.cost = cost
         self.guard = guard
+        self.after: Mapping[str, Callable[[], bool]] = after or {}
         self.lock = threading.Lock()
         self.active = 0
         self.max_active = 0
@@ -69,7 +83,10 @@ class ParallelAgent:
             self.active += 1
             self.max_active = max(self.max_active, self.active)
         try:
-            time.sleep(self.delay.get(unit, 0.05) if kind == "implement" else 0)
+            if kind == "implement":
+                time.sleep(self.delay.get(unit, 0.05))
+                if unit in self.after:
+                    wait_until(self.after[unit], f"the condition {unit} waits for")
             if unit in self.fail and kind == "implement":
                 raise self.fail[unit]
             attempts = self.files.get((kind, unit), [{}])

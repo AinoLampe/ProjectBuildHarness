@@ -108,8 +108,10 @@ def test_independent_tickets_run_concurrently_up_to_the_limit(tmp_path: Path) ->
         | {("implement", "T-010"): [{"src/a.py": "A\n"}]}
         | {("implement", "T-020"): [{"src/b.py": "B\n"}]}
         | {("implement", "T-030"): [{"src/c.py": "C\n"}]},
+        # long enough for a third session to show up, if the limit let one in
         delay={"T-010": 0.2, "T-020": 0.2, "T-030": 0.2},
     )
+    agent.after = dict.fromkeys(("T-010", "T-020", "T-030"), lambda: agent.max_active >= 2)
     stage = make_stage(folder, version, max_sessions=2)
     result = stage.run(folder, agent, rendered_prompt="")
     assert result.blocking_questions == []
@@ -252,14 +254,23 @@ CONFLICT_FILES = {
     ("implement", "T-010"): [{"src/shared.py": "VALUE = 'from ten'\n"}],
     ("implement", "T-020"): [{"src/shared.py": "VALUE = 'from twenty'\n"}],
 }
-SLOW = {"T-010": 0.05, "T-020": 0.4}  # T-010 merges first, T-020 then conflicts
+
+
+def once_merged(folder: ProjectFolder, path: str) -> Callable[[], bool]:
+    """True when `path` has reached the integration branch (the project root)."""
+    return lambda: (folder.root / path).exists()
+
+
+def shared_first(folder: ProjectFolder) -> dict[str, Callable[[], bool]]:
+    """T-010 merges first, T-020 then conflicts."""
+    return {"T-020": once_merged(folder, "src/shared.py")}
 
 
 def test_conflict_is_resolved_by_the_resolver_agent(tmp_path: Path) -> None:
     folder, version = make_project(tmp_path, {10: [], 20: []})
     agent = ParallelAgent(
         CONFLICT_FILES | {("resolve", "T-020"): [{"src/shared.py": "VALUE = 'both'\n"}]},
-        delay=SLOW,
+        after=shared_first(folder),
     )
     result = make_stage(folder, version).run(folder, agent, rendered_prompt="")
     assert result.blocking_questions == []
@@ -278,7 +289,10 @@ def test_conflict_is_resolved_by_the_resolver_agent(tmp_path: Path) -> None:
     )
 
 
-def test_resolver_leaving_markers_falls_back_to_reimplementation(tmp_path: Path) -> None:
+@pytest.mark.parametrize("delay", [{}, {"T-010": 0.6}], ids=["even", "slow-first"])
+def test_resolver_leaving_markers_falls_back_to_reimplementation(
+    tmp_path: Path, delay: dict[str, float]
+) -> None:
     folder, version = make_project(tmp_path, {10: [], 20: []})
     agent = ParallelAgent(
         CONFLICT_FILES
@@ -289,7 +303,8 @@ def test_resolver_leaving_markers_falls_back_to_reimplementation(tmp_path: Path)
                 {"src/other.py": "OTHER = 20\n"},  # second attempt avoids the conflict
             ],
         },
-        delay=SLOW,
+        delay=delay,
+        after=shared_first(folder),
     )
     result = make_stage(folder, version).run(folder, agent, rendered_prompt="")
     assert result.blocking_questions == []
@@ -313,7 +328,7 @@ def test_failed_resolver_review_is_superseded_by_reimplementation(tmp_path: Path
                 {"src/other.py": "OTHER = 20\n"},
             ],
         },
-        delay=SLOW,
+        after=shared_first(folder),
     )
     stage = make_stage(folder, version, reviewer=UnitReviewer({"T-020::merge"}))
     result = stage.run(folder, agent, rendered_prompt="")
@@ -333,7 +348,7 @@ def test_unmergeable_reimplementation_escalates_the_merge_conflict(tmp_path: Pat
     agent = ParallelAgent(
         CONFLICT_FILES
         | {("resolve", "T-020"): [{}], ("implement", "T-030"): [{"src/z.py": "Z\n"}]},
-        delay=SLOW,
+        after=shared_first(folder),
     )
     result = make_stage(folder, version, red=red).run(folder, agent, rendered_prompt="")
     escalation = latest_escalation_for(folder, "T-020")
@@ -369,7 +384,7 @@ def test_unmergeable_reimplementation_escalates_the_merge_conflict(tmp_path: Pat
 
 def test_reimplementation_failing_review_escalates_once(tmp_path: Path) -> None:
     folder, version = make_project(tmp_path, {10: [], 20: []})
-    agent = ParallelAgent(CONFLICT_FILES | {("resolve", "T-020"): [{}]}, delay=SLOW)
+    agent = ParallelAgent(CONFLICT_FILES | {("resolve", "T-020"): [{}]}, after=shared_first(folder))
 
     class FailsSecondTime(UnitReviewer):
         def __init__(self) -> None:
@@ -401,7 +416,7 @@ def test_regression_on_the_merged_tree_is_attributed_and_reimplemented(tmp_path:
             ("implement", "T-010"): [{"src/a.py": "A\n"}],
             ("implement", "T-020"): [{"src/b.py": "B\n"}, {"src/c.py": "C\n"}],
         },
-        delay=SLOW,
+        after={"T-020": once_merged(folder, "src/a.py")},
     )
     stage = make_stage(folder, version, red=red)
     result = stage.run(folder, agent, rendered_prompt="")
