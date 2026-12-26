@@ -9,10 +9,12 @@ from harness.adapters.coding import AgentResult
 from harness.contracts import Severity
 from harness.core.errors import EscalationRequired
 from harness.journal import (
+    EscalationRecord,
     archive_rounds,
     choose_proposal,
     open_escalations,
     read_rounds,
+    record_escalation,
     resolve_escalation,
 )
 from harness.sandbox import Sandbox
@@ -180,3 +182,41 @@ def test_an_old_escalation_is_not_revived_after_a_later_round_passed(tmp_path: P
     replace(stage, require_llm_review=False).run(folder, coding(), "")
 
     assert open_escalations(folder) == []
+
+
+def test_a_question_after_an_answered_escalation_keeps_its_findings(tmp_path: Path) -> None:
+    reviewer = ScriptedReviewer([result_of(finding("F-001", "major", "leaks-marker"))])
+    stage, folder = make_stage(tmp_path, reviewer, max_rounds=1)
+    with pytest.raises(EscalationRequired):
+        stage.run(folder, coding(), "")
+    resolve_escalation(folder, "T-010", "change the approach", FIXED)
+    asking = FakeCodingAgent([ScriptedRun(agent_ok("blocked", open_questions=["which?"]))])
+    with pytest.raises(EscalationRequired, match="open question"):
+        stage.run(folder, asking, "")
+    resolve_escalation(folder, "T-010", "SQLite", FIXED)
+
+    with pytest.raises(EscalationRequired, match="require_llm_review"):
+        replace(stage, require_llm_review=False).run(folder, coding(), "")
+
+
+def test_the_epic_gate_shows_carried_findings_to_the_reviewer(tmp_path: Path) -> None:
+    folder, version = make_project(tmp_path, {10: []})
+    record_escalation(
+        folder,
+        EscalationRecord(
+            timestamp=FIXED,
+            kind="epic_gate",
+            ticket="E01::close",
+            context="open findings",
+            ledger=[finding("F-001", "major", "leaks-marker")],
+            carry_findings=True,
+        ),
+    )
+    resolve_escalation(folder, "E01::close", "review is on again", FIXED)
+    fixed = finding("F-001", "major", "leaks-marker", status="resolved")
+    reviewer = ScriptedReviewer([result_of(), result_of(fixed)])
+    stage = replace(make_stage_parallel(folder, version), reviewer=reviewer)
+
+    stage.run(folder, ParallelAgent({}), "")
+
+    assert "leaks-marker" in reviewer.prompts[reviewer.tickets.index("E01::close")]

@@ -840,9 +840,18 @@ class ImplementStage:
         )
 
     def _escalate_ambiguity(
-        self, unit: DialogueUnit, questions: list[str], prior: ReviewFindings | None
+        self,
+        unit: DialogueUnit,
+        questions: list[str],
+        prior: ReviewFindings | None,
+        answered: EscalationRecord | None,
     ) -> None:
         context = "the implementer raised open question(s) before review: " + "; ".join(questions)
+        if prior is None and answered is not None and self._still_holds(unit.unit_id, answered):
+            # asked in the first round after an answer: what was open still is
+            prior = ReviewFindings(
+                verdict="changes_requested", findings=self._decided_ledger(answered)
+            )
         unresolved = prior.unresolved() if prior else []
         record_escalation(
             self.folder,
@@ -1008,7 +1017,8 @@ class ImplementStage:
             )
         carried_note = ""
         if (
-            escalation is not None
+            unit.initial_ledger is None  # else a first check has judged them already
+            and escalation is not None
             and escalation.carry_findings
             and self._still_holds(unit.unit_id, escalation)
         ):
@@ -1093,7 +1103,7 @@ class ImplementStage:
                         ),
                     )
                 if report.open_questions:
-                    self._escalate_ambiguity(unit, report.open_questions, prior)
+                    self._escalate_ambiguity(unit, report.open_questions, prior, escalation)
 
             for_review = _without_objective(prior)
             rpt_findings: list[Finding] = []
@@ -1638,13 +1648,18 @@ class ImplementStage:
             # the first check below passes a unit without a review round
             self._stop_for_unverifiable_findings(unit_id, "epic_gate", None, escalation)
             closed = self._closed_findings(escalation)
+            carried = (
+                escalation is not None
+                and escalation.carry_findings
+                and self._still_holds(unit_id, escalation)
+            )
             prior = (
                 ReviewFindings(
                     round=0,
                     verdict="changes_requested",
                     findings=self._decided_ledger(escalation),
                 )
-                if closed and escalation is not None
+                if escalation is not None and (closed or carried)
                 else None
             )
             initial = self._close_check(epic, 1, prior, "", resolution)
