@@ -5,12 +5,18 @@ Tests and checks of the generated project run in a container, offline by default
 root of the harness repository:
 
 ```
-docker build -t harness/devcontainer:latest harness/docker/devcontainer
+docker build -t harness.invalid/devcontainer:latest harness/docker/devcontainer
 ```
 
 This needs BuildKit (the `docker buildx` plugin, part of current Docker installations).
-The name `harness/devcontainer` is not ours on Docker Hub: the harness never pulls it, and
-you should not either. Build it before any image that starts `FROM` it.
+`.invalid` is a reserved top-level domain, so no registry can ever serve this name: without
+your local build, nothing is fetched. Build it before any image that starts `FROM` it.
+
+**Upgrading:** the image used to be called `harness/devcontainer`, a Docker Hub name this
+project does not own. A config that still names it is refused. Set
+`sandbox.container_image` to the new name, then build as above, or keep your local build with
+`docker tag harness/devcontainer:latest harness.invalid/devcontainer:latest`. Change `FROM`
+lines in your own Dockerfiles too.
 
 It contains Python 3.12 with pytest, ruff and pyright (the default checks), git, and Node
 with Claude Code (for `sandbox.agent_in_container: true`). `PYTHONPATH` is
@@ -25,7 +31,7 @@ The container has no network while tests run, so dependencies must be in the ima
 `Dockerfile` next to the project:
 
 ```dockerfile
-FROM harness/devcontainer:latest
+FROM harness.invalid/devcontainer:latest
 COPY requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt
 ```

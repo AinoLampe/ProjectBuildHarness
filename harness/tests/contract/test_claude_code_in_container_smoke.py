@@ -12,7 +12,7 @@ import pytest
 from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.sandbox import Sandbox
 
-IMAGE = "harness/devcontainer:latest"
+IMAGE = "harness.invalid/devcontainer:latest"
 
 
 def _claude_in_image() -> bool:
@@ -32,7 +32,7 @@ def _claude_in_image() -> bool:
 
 pytestmark = pytest.mark.skipif(
     not _claude_in_image(),
-    reason="requires Docker, the harness/devcontainer image with `claude`, and ANTHROPIC_API_KEY",
+    reason="requires Docker, the default image with `claude`, and ANTHROPIC_API_KEY",
 )
 
 

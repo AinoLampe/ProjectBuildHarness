@@ -1,6 +1,6 @@
 # The default image of `sandbox.container_image` (PBH-41). Build it with
 #
-#   docker build -t harness/devcontainer:latest harness/docker/devcontainer
+#   docker build -t harness.invalid/devcontainer:latest harness/docker/devcontainer
 #
 # It holds the tools of the default checks (pytest, ruff, pyright), git, and
 # Node with Claude Code for `sandbox.agent_in_container`. See

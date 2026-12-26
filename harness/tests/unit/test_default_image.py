@@ -46,7 +46,7 @@ def test_the_default_image_is_never_pulled(tmp_path: Path, monkeypatch: pytest.M
         return subprocess.CompletedProcess(argv, int(argv[1] == "image"), "", "")
 
     monkeypatch.setattr("harness.sandbox.run_process", _run)
-    with pytest.raises(SandboxSetupError, match="docker build -t harness/devcontainer"):
+    with pytest.raises(SandboxSetupError, match="docker build -t harness.invalid/devcontainer"):
         REAL_PREFLIGHT(Sandbox(root=tmp_path))
     assert [c[1] for c in calls] == ["info", "image"]
     command = Sandbox(root=tmp_path).build_docker_command(["pytest"])
@@ -54,9 +54,51 @@ def test_the_default_image_is_never_pulled(tmp_path: Path, monkeypatch: pytest.M
     assert "--pull" not in Sandbox(root=tmp_path, container_image="x").build_docker_command(["y"])
 
 
+def test_the_default_image_name_cannot_be_on_a_public_registry() -> None:
+    """`.invalid` is reserved: no registry can ever answer there (PBH-72)."""
+    registry = DEFAULT_IMAGE.split("/")[0]
+    assert registry.endswith(".invalid")
+
+
 @pytest.mark.parametrize(
-    "spelling", ["harness/devcontainer", "docker.io/harness/devcontainer:latest"]
+    "old",
+    [
+        "harness/devcontainer",
+        "harness/devcontainer:latest",
+        "harness/devcontainer:2",
+        "harness/devcontainer@sha256:" + "0" * 64,
+        "docker.io/harness/devcontainer:latest",
+        "index.docker.io/harness/devcontainer",
+        "registry-1.docker.io/harness/devcontainer:2",
+        "registry.hub.docker.com/harness/devcontainer",
+        "docker.io:443/harness/devcontainer:latest",
+        "Docker.IO/harness/devcontainer",
+    ],
 )
+def test_the_old_name_is_refused_with_what_to_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str
+) -> None:
+    calls: list[list[str]] = []
+
+    def _run(argv: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr("harness.sandbox.run_process", _run)
+    sandbox = Sandbox(root=tmp_path, container_image=old)
+
+    with pytest.raises(SandboxSetupError) as refused:
+        REAL_PREFLIGHT(sandbox)
+
+    assert f"sandbox.container_image: {DEFAULT_IMAGE}" in str(refused.value)
+    assert f"docker tag harness/devcontainer:latest {DEFAULT_IMAGE}" in str(refused.value)
+    assert [c[1] for c in calls] == ["info"]
+    # and no container starts from it either
+    with pytest.raises(SandboxSetupError):
+        sandbox.build_docker_command(["y"])
+
+
+@pytest.mark.parametrize("spelling", ["harness.invalid/devcontainer"])
 def test_other_spellings_of_the_default_image_are_not_pulled_either(
     tmp_path: Path, spelling: str
 ) -> None:

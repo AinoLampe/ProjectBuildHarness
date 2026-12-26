@@ -145,7 +145,7 @@ def adapter_for(
     in_container: bool,
     passthrough: list[str] | None = None,
 ) -> tuple[ClaudeCodeAdapter, Sandbox]:
-    sandbox = Sandbox(root=tmp_path, container_image="harness/devcontainer:latest")
+    sandbox = Sandbox(root=tmp_path, container_image="harness.invalid/devcontainer:latest")
     adapter = ClaudeCodeAdapter(
         project_root=tmp_path,
         implement_model="claude-sonnet-4-6",
@@ -172,7 +172,7 @@ def test_in_container_run_builds_docker_run_claude_with_the_mount_path_and_the_d
     assert str(tmp_path) not in command[command.index("-w") :]  # host path only in the -v mount
     assert "--network" not in command  # the agent may reach its API
     assert option_value(command, "-e") == "ANTHROPIC_API_KEY"
-    image_at = command.index("harness/devcontainer:latest")
+    image_at = command.index("harness.invalid/devcontainer:latest")
     assert command[image_at + 1 : image_at + 3] == ["claude", "-p"]
     assert "--disallowedTools" in command  # defence in depth
     assert "--allowedTools" in command

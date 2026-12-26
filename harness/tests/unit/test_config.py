@@ -43,7 +43,7 @@ sandbox:
   file_confinement: project_root
   code_execution: container
   network: offline
-  container_image: harness/devcontainer:latest
+  container_image: harness.invalid/devcontainer:latest
 
 budget:
   max_usd_per_run: 25

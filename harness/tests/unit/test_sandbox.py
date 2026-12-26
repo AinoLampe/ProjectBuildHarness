@@ -57,9 +57,9 @@ def test_build_docker_command_mounts_project_root(tmp_path: Path) -> None:
 
 
 def test_build_docker_command_uses_configured_image(tmp_path: Path) -> None:
-    sandbox = Sandbox(root=tmp_path, container_image="harness/devcontainer:latest")
+    sandbox = Sandbox(root=tmp_path, container_image="harness.invalid/devcontainer:latest")
     command = sandbox.build_docker_command(["pytest"])
-    assert "harness/devcontainer:latest" in command
+    assert "harness.invalid/devcontainer:latest" in command
 
 
 def test_build_docker_command_ephemeral_includes_rm_flag(tmp_path: Path) -> None:

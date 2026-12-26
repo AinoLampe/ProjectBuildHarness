@@ -205,7 +205,7 @@ sandbox:
   agent_network: full              # the agent process itself (T-740): offline or full
   agent_in_container: false        # opt-in: run `claude -p` inside the container (T-740)
   agent_env_passthrough: [ANTHROPIC_API_KEY]   # env names passed to the in-container agent
-  container_image: harness/devcontainer:latest   # built from harness/docker/devcontainer
+  container_image: harness.invalid/devcontainer:latest   # built from harness/docker/devcontainer
   user: host                       # host uid/gid, or `image` (rootless Docker)
 
 budget:

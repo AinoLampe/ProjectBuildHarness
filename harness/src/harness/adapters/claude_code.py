@@ -15,7 +15,7 @@ By default `claude -p` runs on the host behind a best-effort deny-list. With
 container — `docker run ... claude -p ...` with the agent network policy and
 the credential passed by name — so confinement is enforced by the container
 rather than by pattern matching. The container image must contain a `claude`
-binary (the `harness/devcontainer` image, concept §20 image item).
+binary (the `harness.invalid/devcontainer` image, concept §20 image item).
 """
 
 import json

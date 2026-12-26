@@ -31,7 +31,7 @@ jobs:
       - name: pyright (strict)
         run: uv run pyright
       - name: Build the default container image
-        run: docker build -t harness/devcontainer:latest docker/devcontainer
+        run: docker build -t harness.invalid/devcontainer:latest docker/devcontainer
       - name: pytest
         run: uv run pytest
 
