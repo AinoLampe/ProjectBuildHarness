@@ -7,6 +7,7 @@ import pytest
 from harness.journal import (
     EscalationRecord,
     choose_proposal,
+    latest_escalation_for,
     read_progress,
     record_escalation,
     resolve_escalation,
@@ -112,3 +113,7 @@ def test_accepted_code_that_no_longer_merges_is_not_counted_as_done(tmp_path: Pa
 
     assert "T-010" not in {e.ticket for e in read_progress(folder)}
     assert any("no longer merges" in message for message in [*told, *result.warnings])
+    # nor does the waive come back with the next question
+    escalation = latest_escalation_for(folder, "T-010")
+    assert escalation is not None and escalation.resolution is None
+    assert escalation.closed == []

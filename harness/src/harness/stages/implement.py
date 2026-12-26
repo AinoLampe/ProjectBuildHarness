@@ -950,6 +950,7 @@ class ImplementStage:
             "escalation and run again"
         )
         ids = [f.id for f in carried]
+        self._forget_replaced_code(unit_id)
         record_escalation(
             self.folder,
             EscalationRecord(
@@ -966,6 +967,7 @@ class ImplementStage:
                 basis=self._decision_key(unit_id),
                 carry_findings=True,
             ),
+            keep_closed=not self.restore_failed,
         )
         raise EscalationRequired(context)
 
@@ -1198,6 +1200,9 @@ class ImplementStage:
         proposals = self._proposals(
             unit, prior, previous_report.render() if previous_report else ""
         )
+        # before the record: a kill in between must not leave a new question
+        # with the replaced code behind it
+        self._forget_replaced_code(unit.unit_id)
         record_escalation(
             self.folder,
             EscalationRecord(
@@ -1213,8 +1218,8 @@ class ImplementStage:
                 closed=list(closed.values()),
                 basis=self._decision_key(unit.unit_id),
             ),
+            keep_closed=not self.restore_failed,
         )
-        self._forget_replaced_code(unit.unit_id)
         raise EscalationRequired(
             f"{unit.unit_id} failed review after {self.max_review_rounds} round(s); escalating "
             f"to the user. Unresolved: {[f.render() for f in prior.unresolved()]}. "
