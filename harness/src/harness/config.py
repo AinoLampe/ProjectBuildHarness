@@ -398,25 +398,64 @@ def _field_path(error: ErrorDetails) -> str:
     return ".".join(str(part) for part in error["loc"])
 
 
+class _PlacedLoader(yaml.SafeLoader):
+    """`SafeLoader` that says where a value it cannot build stands: for
+    `2024-13-45` or `!!bool maybe` PyYAML raises a bare `ValueError` or
+    `KeyError` without a line."""
+
+    def construct_object(self, node: yaml.Node, deep: bool = False) -> object:
+        try:
+            return super().construct_object(node, deep)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        except yaml.YAMLError:
+            raise
+        except Exception as exc:
+            raise yaml.constructor.ConstructorError(
+                None, None, f"invalid value ({exc})", node.start_mark
+            ) from exc
+
+
+def _yaml_problem(error: Exception, text: str) -> str:
+    """Where and why the YAML parser stopped, with lines counted from 1."""
+    if isinstance(error, yaml.reader.ReaderError):
+        line = text.count("\n", 0, error.position) + 1
+        return f" at line {line}: {error.reason}"
+    if isinstance(error, RecursionError):
+        return ": it is nested too deeply"
+    if not isinstance(error, yaml.MarkedYAMLError) or error.problem_mark is None:
+        return f": {error}"
+    mark = error.problem_mark
+    where = f" at line {mark.line + 1}, column {mark.column + 1}: {error.problem}"
+    # an unclosed quote or bracket is noticed far from where it opened
+    start = error.context_mark
+    if error.context and start is not None and start.line != mark.line:
+        where += f" ({error.context} starting at line {start.line + 1})"
+    return where
+
+
 def load_config(path: Path, on_warning: Callable[[str], None] | None = None) -> HarnessConfig:
     """Load and validate `harness.config.yaml`, raising `ConfigError` naming
-    the offending field on any failure."""
+    the file, the offending field and the reason on any failure."""
     try:
         raw_text = path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise ConfigError(f"could not read config file {path}: {exc}") from exc
 
     try:
-        data = yaml.safe_load(raw_text)
-    except yaml.YAMLError as exc:
-        raise ConfigError(f"{path} is not valid YAML: {exc}") from exc
+        data = yaml.load(raw_text, Loader=_PlacedLoader)  # a `SafeLoader`
+    except (yaml.YAMLError, RecursionError) as exc:
+        raise ConfigError(f"{path} is not valid YAML{_yaml_problem(exc, raw_text)}") from exc
+
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path} must contain settings such as `project:` and `models:`")
 
     try:
         config = HarnessConfig.model_validate(data)
     except ValidationError as exc:
         first = exc.errors()[0]
+        # a rule across several fields has no field of its own; its text names them
         field = _field_path(first)
-        raise ConfigError(f"{field}: {first['msg']}") from exc
+        where = f"{path}: {field}" if field else str(path)
+        raise ConfigError(f"{where}: {first['msg']}") from exc
 
     if config.implementation.retry_budget is not None and on_warning is not None:
         on_warning(
@@ -424,10 +463,15 @@ def load_config(path: Path, on_warning: Callable[[str], None] | None = None) -> 
             f"(treated as {config.implementation.retry_budget + 1} = retry_budget + 1)"
         )
 
-    if not config.prompts.template_dir.is_absolute():
-        # Resolved against the config file's own directory (T-400), not the
-        # process CWD — so a relative `prompts.template_dir` behaves
-        # identically regardless of where `harness run` is invoked from.
-        config.prompts.template_dir = (path.parent / config.prompts.template_dir).resolve()
+    # Resolved against the config file's own directory (T-400), not the
+    # process CWD — so a relative `prompts.template_dir` behaves identically
+    # regardless of where `harness run` is invoked from.
+    template_dir = config.prompts.template_dir
+    try:
+        resolved = (path.parent / template_dir).resolve()
+    except (OSError, ValueError, RuntimeError) as exc:  # e.g. a null byte, a link loop
+        raise ConfigError(f"{path}: prompts.template_dir: {exc}") from exc
+    if not template_dir.is_absolute():
+        config.prompts.template_dir = resolved
 
     return config
