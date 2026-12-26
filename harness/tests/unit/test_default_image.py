@@ -69,6 +69,10 @@ def test_the_default_image_name_cannot_be_on_a_public_registry() -> None:
         "harness/devcontainer@sha256:" + "0" * 64,
         "docker.io/harness/devcontainer:latest",
         "index.docker.io/harness/devcontainer",
+        "registry-1.docker.io/harness/devcontainer:2",
+        "registry.hub.docker.com/harness/devcontainer",
+        "docker.io:443/harness/devcontainer:latest",
+        "Docker.IO/harness/devcontainer",
     ],
 )
 def test_the_old_name_is_refused_with_what_to_change(

@@ -51,6 +51,7 @@ NetworkAccess = Literal["offline", "full"]
 DEFAULT_IMAGE = "harness.invalid/devcontainer:latest"
 # the earlier default: a Docker Hub name somebody else owns
 _OLD_IMAGE = "harness/devcontainer"
+_DOCKER_HUB = ("docker.io", "index.docker.io", "registry-1.docker.io", "registry.hub.docker.com")
 DEFAULT_IMAGE_BUILD = f"docker build -t {DEFAULT_IMAGE} harness/docker/devcontainer"
 
 
@@ -62,8 +63,12 @@ def _is_default_image(image: str) -> bool:
 def _refuse_old_image(image: str) -> None:
     """Under the old name somebody else's image could be fetched and run with
     the project mounted: it is not used in any spelling."""
-    name = image.removeprefix("index.docker.io/").removeprefix("docker.io/")
-    if name.split("@")[0].split(":")[0] != _OLD_IMAGE:
+    name = image.split("@")[0]
+    registry, _, rest = name.partition("/")
+    # Docker Hub answers to several names, also with a port and in any case
+    if registry.lower().split(":")[0] in _DOCKER_HUB:
+        name = rest
+    if name.split(":")[0] != _OLD_IMAGE:
         return
     raise SandboxSetupError(
         f"the container image {image} is no longer used: the name {_OLD_IMAGE} belongs to "
