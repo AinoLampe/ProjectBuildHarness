@@ -1,5 +1,6 @@
 """PBH-51: the call that exceeds the budget is counted, and no call follows."""
 
+import threading
 from dataclasses import replace
 from pathlib import Path
 
@@ -124,8 +125,9 @@ def test_a_parallel_session_starts_no_call_after_another_exceeded_the_budget(
     folder, version = make_project(tmp_path, {10: [], 20: []})
     guard = _guard()
     guard.record_direct_cost("earlier", 4.0)
-    agent = ParallelAgent({}, delay={"T-010": 0.05, "T-020": 0.6})
-    costly = _CostlyImplementer({}, delay={"T-010": 0.05})
+    # T-020 returns only after T-010's call has exceeded the budget
+    agent = ParallelAgent({}, after={"T-020": lambda: guard.total_spent_usd >= 11.0})
+    costly = _CostlyImplementer({})
     reviews: list[str] = []
 
     class Reviewer(UnitReviewer):
@@ -154,9 +156,12 @@ def test_a_parallel_session_starts_no_call_after_another_exceeded_the_budget(
 
 
 def test_a_budget_stop_while_merging_keeps_the_other_finished_units(tmp_path: Path) -> None:
+    stopped = threading.Event()
+
     class NoResolver(ParallelAgent):
         def run(self, workdir: Path, prompt: str, sandbox: Sandbox) -> AgentResult:
             if "resolving a git merge conflict" in prompt:
+                stopped.set()
                 raise BudgetExceeded("spent")
             return super().run(workdir, prompt, sandbox)
 
@@ -167,7 +172,11 @@ def test_a_budget_stop_while_merging_keeps_the_other_finished_units(tmp_path: Pa
             ("implement", "T-020"): [{"src/shared.py": "twenty\n"}],
             ("implement", "T-030"): [{"src/other.py": "thirty\n"}],
         },
-        delay={"T-010": 0.05, "T-020": 0.4, "T-030": 0.9},
+        # merge order: T-010, then T-020 (stops the budget), then T-030
+        after={
+            "T-020": lambda: (folder.root / "src" / "shared.py").exists(),
+            "T-030": stopped.is_set,
+        },
     )
 
     with pytest.raises(BudgetExceeded, match="T-020"):
