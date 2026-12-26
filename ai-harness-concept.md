@@ -651,8 +651,10 @@ one described above, unchanged. Turning it on is recorded as a decision.
   normal checks plus reviewer rounds judge the resolution (unit `T-010::merge`); (2) if that
   fails — or the merged tree is red — the unit is re-implemented on the updated integration
   branch with a note; (3) if that fails too, an escalation of kind `merge_conflict` with
-  proposals is raised. Outcomes (clean / resolved / reimplemented / escalated) are in
-  `journal/merges.json` and `harness status`.
+  proposals is raised. A re-implementation that does not pass review keeps its own
+  escalation (with its findings and proposals). Either way the work of each attempt that changed
+  something is kept on a `harness/escalated-*` branch, and the open escalation names it. Outcomes (clean /
+  resolved / reimplemented / escalated) are in `journal/merges.json` and `harness status`.
 - **Failure isolation and resume.** An escalated unit blocks only its transitive dependents
   (and later epics depending on its epic); independent work continues and all open
   escalations are returned as blocking questions at the end. On resume, merged units are
