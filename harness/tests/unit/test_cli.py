@@ -1,6 +1,7 @@
 """CLI integration tests (T-230), using typer's CliRunner against the
 orchestrator with fakes (`build_orchestrator` monkeypatched)."""
 
+import hashlib
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -284,9 +285,11 @@ def test_status_shows_total_and_per_stage_spend(tmp_path: Path) -> None:
 
 def test_status_shows_pipeline_gate_positions(tmp_path: Path) -> None:
     folder = seed_project(tmp_path)
+    folder.write_text(folder.spec_concept_md, "# Concept\n")
+    approved = hashlib.sha256(b"# Concept\n").hexdigest()
     record_gate_outcome(
         folder,
-        GateOutcome(timestamp=FIXED, stage="concept", decision="approve", artifact_hash="h1"),
+        GateOutcome(timestamp=FIXED, stage="concept", decision="approve", artifact_hash=approved),
     )
 
     result = runner.invoke(app, ["status", "--project", str(tmp_path)])

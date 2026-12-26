@@ -1,5 +1,6 @@
 """PBH-46: an answer applies only to the increment and tickets it was given for."""
 
+import hashlib
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
@@ -80,9 +81,11 @@ def test_status_shows_only_approvals_of_the_current_increment(tmp_path: Path) ->
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.harness_config_yaml, CONFIG_YAML)
     _increment(folder, 1)
+    folder.write_text(folder.spec_concept_md, "# Concept\n")
+    approved = hashlib.sha256(b"# Concept\n").hexdigest()
     record_gate_outcome(
         folder,
-        GateOutcome(timestamp=NOW, stage="concept", decision="approve", artifact_hash="h"),
+        GateOutcome(timestamp=NOW, stage="concept", decision="approve", artifact_hash=approved),
     )
 
     def _status() -> str:

@@ -10,7 +10,12 @@ from typer.testing import CliRunner
 from harness.cli import app
 from harness.completion import mark_unfinished
 from harness.folder import ProjectFolder
-from harness.journal import GateOutcome, record_gate_outcome
+from harness.journal import (
+    GateOutcome,
+    IncrementRecord,
+    record_gate_outcome,
+    write_increment,
+)
 from tests.unit.test_cli import FIXED, seed_project
 
 runner = CliRunner()
@@ -19,6 +24,10 @@ runner = CliRunner()
 def _survey(folder: ProjectFolder, mode: str, text: str = "# Project state\n") -> None:
     folder.write_json_atomic(folder.spec_project_state_json, {"mode": mode})
     folder.write_text(folder.spec_project_state_md, text)
+
+
+def _increment(increment_id: str) -> IncrementRecord:
+    return IncrementRecord(id=increment_id, requirements_sha256="0" * 64, started_at=FIXED)
 
 
 def _gate(folder: ProjectFolder, decision: str) -> None:
@@ -45,8 +54,67 @@ def _survey_line(folder: ProjectFolder) -> str:
     return pipeline[1]
 
 
-def test_a_survey_not_run_yet_is_pending(tmp_path: Path) -> None:
-    assert _survey_line(seed_project(tmp_path)) == "  - survey: pending"
+def test_a_survey_of_existing_code_not_run_yet_is_pending(tmp_path: Path) -> None:
+    folder = seed_project(tmp_path)
+    (tmp_path / "app.py").write_text("print()\n", encoding="utf-8")
+
+    assert _survey_line(folder) == "  - survey: pending"
+
+
+def test_a_greenfield_project_not_surveyed_yet_needs_no_approval(tmp_path: Path) -> None:
+    assert _survey_line(seed_project(tmp_path)) == "  - survey: not needed (greenfield)"
+
+
+def test_an_approval_from_an_earlier_increment_does_not_count(tmp_path: Path) -> None:
+    folder = seed_project(tmp_path)
+    _survey(folder, "existing")
+    write_increment(folder, _increment("inc-0001"))
+    _gate(folder, "approve")
+    write_increment(folder, _increment("inc-0002"))
+
+    assert _survey_line(folder) == "  - survey: pending"
+
+
+def test_an_approval_of_a_survey_that_is_gone_does_not_count(tmp_path: Path) -> None:
+    folder = seed_project(tmp_path)
+    _survey(folder, "existing")
+    _gate(folder, "approve")
+    folder.spec_project_state_md.unlink()
+
+    assert _survey_line(folder) == "  - survey: pending"
+
+
+def test_a_rejected_survey_edited_since_is_pending(tmp_path: Path) -> None:
+    folder = seed_project(tmp_path)
+    _survey(folder, "existing")
+    _gate(folder, "reject")
+    _survey(folder, "existing", "# Project state\n\nmy version\n")
+
+    assert _survey_line(folder) == "  - survey: pending"
+
+
+def test_the_approval_given_with_harness_gate_is_shown(tmp_path: Path) -> None:
+    folder = seed_project(tmp_path)
+    _survey(folder, "existing")
+
+    approved = runner.invoke(
+        app, ["gate", "--project", str(tmp_path), "--stage", "survey", "--approve"]
+    )
+
+    assert approved.exit_code == 0, approved.output
+    assert _survey_line(folder) == "  - survey: approve"
+
+
+def test_the_other_stages_follow_the_same_rule(tmp_path: Path) -> None:
+    folder = seed_project(tmp_path)
+    folder.write_text(folder.spec_concept_md, "# Concept\n")
+    runner.invoke(app, ["gate", "--project", str(tmp_path), "--stage", "concept", "--approve"])
+    status = ["status", "--project", str(tmp_path)]
+    assert "  - concept: approve" in runner.invoke(app, status).stdout
+
+    folder.write_text(folder.spec_concept_md, "# Concept\n\nedited\n")
+
+    assert "  - concept: pending" in runner.invoke(app, status).stdout
 
 
 def test_a_survey_waiting_for_approval_is_pending(tmp_path: Path) -> None:

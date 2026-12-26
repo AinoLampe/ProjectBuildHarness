@@ -21,7 +21,7 @@ from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.adapters.claude_code_text import ClaudeCodeTextAdapter
 from harness.adapters.text import DEFAULT_MAX_TOKENS, TextStageAdapter
 from harness.budget import RATE_TABLE, BudgetGuard, ModelRate
-from harness.completion import unfinished_stages
+from harness.completion import approval_state, unfinished_stages
 from harness.config import HarnessConfig, ModelRoute, load_config
 from harness.contracts import CheckCommands, InterviewAnswers, InterviewRound, ItemDecision
 from harness.core.clock import Clock, SystemClock
@@ -46,10 +46,8 @@ from harness.journal import (
     ProgressEntry,
     RoundRecord,
     RunLogEntry,
-    active_increment,
     choose_proposal,
     latest_escalation_for,
-    latest_gate_outcome,
     latest_run,
     open_escalations,
     read_decisions,
@@ -78,7 +76,7 @@ from harness.stages.implement import (
     plan_parallel_batches,
 )
 from harness.stages.requirements import parse_ambiguity_lines, parse_requirement_lines
-from harness.stages.survey import read_survey_mode
+from harness.stages.survey import is_greenfield, read_survey_mode
 
 app = typer.Typer(help="AI harness for project initialisation.")
 
@@ -490,7 +488,7 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     typer.echo("Pipeline:")
     # the stages with an approval, in the order a run takes them
     for stage in _GATE_STAGES:
-        typer.echo(f"  - {stage}: {_approval_state(folder, stage)}")
+        typer.echo(f"  - {stage}: {_approval_line(folder, config, stage)}")
     typer.echo(f"  - implement: {_implementation_state(folder, progress)}")
     _echo_epics(
         folder,
@@ -547,22 +545,29 @@ def _echo_spend(config: HarnessConfig, run_log: list[RunLogEntry]) -> None:
     typer.echo(f"{label} (all runs): ${total:.4f}")
 
 
-def _approval_state(folder: ProjectFolder, stage: str) -> str:
-    """The latest decision about `stage`, for `status`."""
-    outcome = latest_gate_outcome(folder, stage)
-    if outcome is not None and outcome.increment not in (None, active_increment(folder)):
-        outcome = None  # approved for an earlier increment (PBH-46)
-    decision = outcome.decision if outcome is not None else "pending"
-    if stage != "survey" or decision == "reject":
-        return decision
-    if read_survey_mode(folder) == "greenfield":
-        return "not needed (greenfield)"  # a run passes it without asking (T-610)
-    # as the next run sees it: an approval holds for the text it was given for
-    survey = folder.spec_project_state_md
-    if outcome is None or stage in unfinished_stages(folder) or not survey.is_file():
-        return "pending"
-    current = hashlib.sha256((folder.read_text(survey) or "").encode("utf-8")).hexdigest()
-    return decision if outcome.artifact_hash == current else "pending"
+def _approval_line(folder: ProjectFolder, config: HarnessConfig, stage: str) -> str:
+    """What `status` says about the approval of `stage`."""
+    state = approval_state(folder, stage, _gate_artifacts(folder)[stage])
+    if stage != "survey" or state == "reject":
+        return state
+    mode = read_survey_mode(folder)
+    if mode is None:  # not surveyed yet: what the survey will find
+        mode = config.project.mode
+        if mode == "auto":
+            mode = "greenfield" if is_greenfield(folder.root) else "existing"
+    # a run passes the survey of a greenfield folder without asking (T-610)
+    return "not needed (greenfield)" if mode == "greenfield" else state
+
+
+def _gate_artifacts(folder: ProjectFolder) -> dict[str, Path]:
+    """The file that is approved, per stage of `_GATE_STAGES`."""
+    return {
+        "requirements": folder.spec_requirements_normalised_md,
+        "survey": folder.spec_project_state_md,
+        "concept": folder.spec_concept_md,
+        "guidelines": folder.spec_guidelines_md,
+        "tickets": folder.spec_tickets_dir / "000-overview.md",
+    }
 
 
 def _implementation_state(folder: ProjectFolder, progress: list[ProgressEntry]) -> str:
@@ -869,13 +874,7 @@ def gate(
 ) -> None:
     """Apply approve / edit / reject to the named stage's primary artifact."""
     folder = ProjectFolder(project)
-    artifact_paths = {
-        "requirements": folder.spec_requirements_normalised_md,
-        "survey": folder.spec_project_state_md,
-        "concept": folder.spec_concept_md,
-        "guidelines": folder.spec_guidelines_md,
-        "tickets": folder.spec_tickets_dir / "000-overview.md",
-    }
+    artifact_paths = _gate_artifacts(folder)
     if stage not in artifact_paths:
         typer.echo(f"--stage must be one of: {', '.join(_GATE_STAGES)}", err=True)
         raise typer.Exit(code=1)
