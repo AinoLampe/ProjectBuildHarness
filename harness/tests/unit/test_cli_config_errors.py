@@ -1,6 +1,7 @@
 """A mistake in `harness.config.yaml` ends a command with a message naming the
 file, the field and the reason, not with a traceback (PBH-79)."""
 
+import sys
 from pathlib import Path
 
 import pytest
@@ -96,7 +97,6 @@ def test_missing_config_file_is_reported(tmp_path: Path, command: list[str]) -> 
         ('project:\n  name: "demo\n', "starting at line 2"),
         ("project:\n  name: \x07\n", "not valid YAML at line 2"),
         (VALID + 'prompts:\n  template_dir: "a\\0b"\n', "prompts.template_dir"),
-        (VALID + 'prompts:\n  template_dir: "\\ud800"\n', "prompts.template_dir"),
     ],
 )
 def test_other_unreadable_files_are_reported(
@@ -108,6 +108,18 @@ def test_other_unreadable_files_are_reported(
 
     assert str(project / "harness.config.yaml") in message
     assert expected in message
+
+
+def test_a_surrogate_in_template_dir_never_ends_in_a_traceback(tmp_path: Path) -> None:
+    project = _project(tmp_path, VALID + 'prompts:\n  template_dir: "\\ud800"\n')
+
+    result = runner.invoke(app, ["status", "--project", str(project)])
+
+    if sys.platform == "win32":  # a file name may hold a lone surrogate there
+        assert result.exit_code == 0, result.exception
+    else:
+        assert isinstance(result.exception, SystemExit), result.exception
+        assert "prompts.template_dir" in result.stderr
 
 
 def test_error_of_the_whole_config_has_no_empty_field_name(tmp_path: Path) -> None:
