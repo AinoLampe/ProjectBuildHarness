@@ -456,52 +456,53 @@ def run_epics_parallel(
         # a resolver's findings are about a merge that is discarded here: say so
         stage._tell_of_dropped_findings(merge_unit_id(ticket))  # pyright: ignore[reportPrivateUsage]
         archive_rounds(folder, merge_unit_id(ticket))
-    stage.guard_project()
-    try:
-        clear_sessions(folder)
-        integrator = Integrator(stage, adapter, ws, specs)
-        blocked_epics: set[str] = set()
-        notes: list[str] = []
+    clear_sessions(folder)
+    integrator = Integrator(stage, adapter, ws, specs)
+    blocked_epics: set[str] = set()
+    notes: list[str] = []
 
-        def barrier(unit_id: str, run: Callable[[], DialogueOutcome]) -> bool:
-            if unit_id in completed:
-                return True
-            try:
-                stage._record_unit(unit_id, run())  # pyright: ignore[reportPrivateUsage]
-            except EscalationRequired:
-                return False
-            ws.commit_root(f"{unit_id}: barrier unit finished")
+    def barrier(unit_id: str, run: Callable[[], DialogueOutcome]) -> bool:
+        if unit_id in completed:
             return True
+        try:
+            stage._record_unit(unit_id, run())  # pyright: ignore[reportPrivateUsage]
+        except EscalationRequired:
+            return False
+        ws.commit_root(f"{unit_id}: barrier unit finished")
+        return True
 
-        for epic_id, ticket_ids in grouped_order:
-            epic = epics_by_id[epic_id]
-            waiting_on = sorted(set(epic.depends_on_epics) & blocked_epics)
-            if waiting_on:
-                blocked_epics.add(epic_id)
-                notes.append(f"{epic_id} was not started: blocked by {', '.join(waiting_on)}")
-                continue
-            if stage.epics_acceptance_tests and not barrier(
-                acceptance_unit_id(epic_id),
-                lambda epic=epic: stage._run_acceptance_unit(adapter, epic),  # pyright: ignore[reportPrivateUsage]
-            ):
-                blocked_epics.add(epic_id)
-                continue
-            scheduler = _TicketScheduler(stage, adapter, ws, integrator, specs, completed)
+    for epic_id, ticket_ids in grouped_order:
+        epic = epics_by_id[epic_id]
+        waiting_on = sorted(set(epic.depends_on_epics) & blocked_epics)
+        if waiting_on:
+            blocked_epics.add(epic_id)
+            notes.append(f"{epic_id} was not started: blocked by {', '.join(waiting_on)}")
+            continue
+        if stage.epics_acceptance_tests and not barrier(
+            acceptance_unit_id(epic_id),
+            lambda epic=epic: stage._run_acceptance_unit(adapter, epic),  # pyright: ignore[reportPrivateUsage]
+        ):
+            blocked_epics.add(epic_id)
+            continue
+        scheduler = _TicketScheduler(stage, adapter, ws, integrator, specs, completed)
+        # only while sessions run: the barrier units write to `spec/` themselves
+        stage.guard_project()
+        try:
             failed = scheduler.run(ticket_ids)
-            if failed:
-                blocked_epics.add(epic_id)
-                notes.append(
-                    f"{epic_id} cannot close: {', '.join(sorted(failed))} blocked "
-                    "(escalated or dependent on an escalated unit)"
-                )
-                continue
-            if not barrier(
-                close_unit_id(epic_id),
-                lambda epic=epic: stage._run_epic_gate(adapter, epic),  # pyright: ignore[reportPrivateUsage]
-            ):
-                blocked_epics.add(epic_id)
-    finally:
-        stage.release_project()
+        finally:
+            stage.release_project()
+        if failed:
+            blocked_epics.add(epic_id)
+            notes.append(
+                f"{epic_id} cannot close: {', '.join(sorted(failed))} blocked "
+                "(escalated or dependent on an escalated unit)"
+            )
+            continue
+        if not barrier(
+            close_unit_id(epic_id),
+            lambda epic=epic: stage._run_epic_gate(adapter, epic),  # pyright: ignore[reportPrivateUsage]
+        ):
+            blocked_epics.add(epic_id)
 
     questions = [f"[{e.kind}] {e.ticket or 'run'}: {e.context}" for e in open_escalations(folder)]
     return [*questions, *notes] if blocked_epics else []

@@ -558,8 +558,9 @@ fails with the finding `F-OBJ-H1`. This also catches your own edits to these fil
 while a call is running; they are kept there too. It is a safety net, not a sandbox.
 
 - **Parallel mode:** besides the session's worktree, the project's own `spec/` and input
-  files are compared with their state before the sessions started, after every call. The
-  project's `journal/` is **not**, because the harness writes it all the time.
+  files are compared with their state before an epic's sessions started, after every call,
+  and restored; the run says so, and no unit is blamed, because the writer cannot be told.
+  The project's `journal/` is **not**, because the harness writes it all the time.
 - **Killed run:** while a call runs, the state before it is kept beside the project in
   `.<project>-harness-guard/`. The next `harness run` compares, saves the earlier versions
   in `journal/reverted/interrupted-<time>/`, names what differs and stops once. It changes

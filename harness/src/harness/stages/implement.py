@@ -1312,10 +1312,8 @@ class ImplementStage:
             tampered.extend(protected.restore(keep / f"round-{round_number}"))
             if record is not None:
                 record.unlink(missing_ok=True)
-            tampered.extend(
-                f"{name} (in the project folder)"
-                for name in self.restore_project(keep / f"round-{round_number}-project")
-            )
+            # which session wrote there cannot be told, so no unit is blamed
+            self._tell_of_project_changes()
         return result, tampered
 
     def _persist(self, protected: Protected, record: Path) -> None:
@@ -1328,24 +1326,24 @@ class ImplementStage:
             )
 
     def guard_project(self) -> None:
-        """Parallel sessions work in worktrees: the project's spec and input
-        files must stay as they are (PBH-70)."""
+        """While parallel sessions work in worktrees, the project's spec and
+        input files must stay as they are (PBH-70)."""
         self._project_guard = Protected.take(self.folder.root, dirs=("spec",))
         self._persist(self._project_guard, guard_dir(self.folder.root) / "parallel.json")
 
-    def restore_project(self, keep: Path) -> list[str]:
+    def _tell_of_project_changes(self) -> None:
         if self._project_guard is None:
-            return []
+            return
         with _PROJECT_LOCK:
-            return self._project_guard.restore(keep)
-
-    def release_project(self) -> None:
-        changed = self.restore_project(self.folder.journal_dir / "reverted" / "project")
+            changed = self._project_guard.restore(self.folder.journal_dir / "reverted" / "project")
         if changed:
             self.notify(
-                "changes to the project's harness files during the parallel sessions were "
+                "changes to the project's harness files while the parallel sessions ran were "
                 f"undone, copies are in journal/reverted/: {', '.join(changed)}"
             )
+
+    def release_project(self) -> None:
+        self._tell_of_project_changes()
         self._project_guard = None
         (guard_dir(self.folder.root) / "parallel.json").unlink(missing_ok=True)
 

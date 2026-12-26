@@ -68,8 +68,14 @@ class Protected:
 
     @staticmethod
     def load(root: Path, record: Path) -> "Protected":
+        """Raises `ValueError` for a record that is broken or names anything
+        but the harness files of `root`."""
         data = json.loads(record.read_text(encoding="utf-8"))
         allowed = data["allowed"]
+        dirs = tuple(data["dirs"])
+        names = [*data["files"], *data["links"], *data["unreadable"]]
+        if set(dirs) - set(_DIRS) or not all(_is_protected_name(n, dirs) for n in names):
+            raise ValueError("it names files that are not the harness's")
         return Protected(
             root,
             None if allowed is None else root / allowed,
@@ -78,7 +84,7 @@ class Protected:
             frozenset(),
             frozenset(data["unreadable"]),
             _identity(root),
-            tuple(data["dirs"]),
+            dirs,
         )
 
     def differences(self) -> list[str]:
@@ -217,6 +223,7 @@ class Protected:
 def guard_dir(root: Path) -> Path:
     """Where the state from before a call is kept while it runs: beside the
     project, not in the directory the call works in."""
+    root = root.resolve()  # `.` has no name, and would put it inside
     return root.parent / f".{root.name}-harness-guard"
 
 
@@ -226,26 +233,46 @@ def check_interrupted(root: Path, stamp: str) -> str | None:
     the user may have edited files since. The earlier versions are saved in
     `journal/reverted/`."""
     records = sorted(guard_dir(root).glob("*.json"))
-    changed: set[str] = set()
+    if not records:
+        return None
     keep = root / _KEPT / f"interrupted-{stamp}"
+    # a link left there could lead anywhere
+    if any(is_link(p) for p in (root / "journal", root / _KEPT, keep)):
+        keep = guard_dir(root) / f"interrupted-{stamp}"
+    changed: set[str] = set()
+    broken: list[str] = []
     for record in records:
-        before = Protected.load(root, record)
+        try:
+            before = Protected.load(root, record)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            record.rename(record.with_suffix(".broken"))
+            broken.append(f"{record.with_suffix('.broken')} cannot be read ({exc})")
+            continue
         for name in before.differences():
             changed.add(name)
             if name in before.files:
                 target = keep / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(before.files[name])
-    for record in records:
         record.unlink()
-    if not changed:
-        return None
-    return (
-        "the last run was stopped during a call, and these harness files are not as they "
-        f"were before it: {', '.join(sorted(changed))}. The call may have changed them, or "
-        f"you have since. The earlier versions are in {keep.relative_to(root).as_posix()}/: "
-        "restore what you did not change yourself, then run again"
-    )
+    said = "the last run was stopped during a call"
+    if broken:
+        said += f"; {'; '.join(broken)}, so check the harness files yourself"
+    if changed:
+        said += (
+            ", and these harness files are not as they were before it: "
+            f"{', '.join(sorted(changed))}. The call may have changed them, or you have "
+            f"since. The earlier versions are in {keep}: restore what you did not change "
+            "yourself, then run again"
+        )
+    return said if changed or broken else None
+
+
+def _is_protected_name(name: str, dirs: tuple[str, ...]) -> bool:
+    parts = name.split("/")
+    if "\\" in name or ":" in parts[0] or any(p in ("", ".", "..") for p in parts):
+        return False
+    return parts[0] in dirs or name in _FILES
 
 
 def is_link(path: Path) -> bool:

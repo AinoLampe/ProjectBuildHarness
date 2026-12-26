@@ -66,6 +66,7 @@ from harness.journal import (
 )
 from harness.orchestrator import Orchestrator
 from harness.processes import stop_on_signals
+from harness.protected import check_interrupted
 from harness.sandbox import Sandbox
 from harness.stages.concept import check_phasing, sync_phasing
 from harness.stages.implement import (
@@ -368,6 +369,11 @@ def run(
         raise typer.Exit(code=1)
 
     folder = ProjectFolder(project)
+    # before the config is loaded or `--from` moves anything (PBH-70)
+    stamp = SystemClock().now().strftime("%Y%m%dT%H%M%SZ")
+    if project.is_dir() and (changed := check_interrupted(project, stamp)):
+        typer.echo(changed, err=True)
+        raise typer.Exit(code=7)
     config = _load_config(folder, on_warning=lambda m: typer.echo(m, err=True))
     preflight_backend(config)
     preflight_sandbox(folder, config)
