@@ -40,3 +40,18 @@ def test_workflow_runs_for_pull_requests() -> None:
     workflow = cast(dict[object, Any], yaml.safe_load(WORKFLOW.read_text(encoding="utf-8")))
     # PyYAML (YAML 1.1) reads the bare `on` key as the boolean True.
     assert "pull_request" in workflow[True]
+
+
+def test_a_pull_request_branch_runs_the_checks_once() -> None:
+    """PBH-73: a push to a branch with a pull request must not start a second run."""
+    workflow = cast(dict[object, Any], yaml.safe_load(WORKFLOW.read_text(encoding="utf-8")))
+    assert workflow[True]["push"] == {"branches": ["main"]}
+
+
+def test_actions_do_not_run_on_a_deprecated_node_version() -> None:
+    """PBH-73: the first major version of each action that runs on Node.js 24."""
+    first_node24 = {"actions/checkout": 5, "astral-sh/setup-uv": 7}
+    used = dict(step["uses"].split("@") for step in _job()["steps"] if "uses" in step)
+    assert used.keys() <= first_node24.keys(), "add the new action to this test"
+    for action, version in used.items():
+        assert int(version.removeprefix("v").split(".")[0]) >= first_node24[action], action
