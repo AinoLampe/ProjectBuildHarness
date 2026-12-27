@@ -671,7 +671,8 @@ one described above, unchanged. Turning it on is recorded as a decision.
   resolved / reimplemented / escalated) are in `journal/merges.json` and `harness status`.
 - **Failure isolation and resume.** An escalated unit blocks only its transitive dependents
   (and later epics depending on its epic); independent work continues and all open
-  escalations are returned as blocking questions at the end. On resume, merged units are
+  escalations are returned as blocking questions at the end; `harness run` then says that it
+  needs input and exits with 5, like a sequential run. On resume, merged units are
   skipped and leftover worktrees and unit branches are removed, so unfinished units start over.
   An error while merging (usage limit, budget, failed call) starts no new ticket, lets
   running sessions finish and ends the run; a finished unit that could not be merged is kept
