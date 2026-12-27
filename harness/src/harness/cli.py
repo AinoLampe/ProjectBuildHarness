@@ -421,6 +421,8 @@ def run(
         for warning in result.warnings:
             typer.echo(f"  - {warning}")
         for escalation in open_escalations(folder):
+            # several can be open: whose findings and proposals follow
+            typer.echo(f"  [{escalation.kind}] {escalation.ticket or 'run'}:")
             _echo_escalation_detail(escalation)
         typer.echo(
             "Run `harness status --project <dir>` to see open escalations, then "

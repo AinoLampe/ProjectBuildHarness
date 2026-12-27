@@ -607,8 +607,11 @@ class Orchestrator:
             )
         # parallel mode goes on past an escalated unit and returns: that run
         # needs the user just as much (the drift question has no ticket)
-        if self.config.implementation.parallel_active and any(
-            e.ticket for e in open_escalations(self.folder)
+        # without a warning, an open record is a leftover that blocked nothing
+        if (
+            warnings
+            and self.config.implementation.parallel_active
+            and any(e.ticket for e in open_escalations(self.folder))
         ):
             return OrchestratorResult(
                 completed_stages=completed,
