@@ -605,6 +605,17 @@ class Orchestrator:
                 halt_reason="escalation",
                 warnings=[str(exc)],
             )
+        # parallel mode goes on past an escalated unit and returns: that run
+        # needs the user just as much (the drift question has no ticket)
+        if self.config.implementation.parallel_active and any(
+            e.ticket for e in open_escalations(self.folder)
+        ):
+            return OrchestratorResult(
+                completed_stages=completed,
+                halted=True,
+                halt_reason="escalation",
+                warnings=warnings,
+            )
         completed.append("implement")
 
         if self.config.implementation.phasing != "single" and not later_phase_waits(self.folder):

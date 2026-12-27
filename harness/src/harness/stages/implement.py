@@ -114,7 +114,10 @@ from harness.workspace import (
 
 _CONNECTIONS_LINE_RE = re.compile(r"-\s*(depends on|blocks)\s*:\s*(.*)", re.IGNORECASE)
 _FILENAME_NUMBER_RE = re.compile(r"^(\d{3})")
-_TESTS_SECTION_RE = re.compile(r"###\s*Tests\s*\n(.*?)(?=\n##|\Z)", re.IGNORECASE | re.DOTALL)
+# exactly `### Tests`: a `#### Tests` heading of the ticket's text is not it
+_TESTS_SECTION_RE = re.compile(
+    r"^###[ \t]*Tests[ \t]*$(.*?)(?=^##|\Z)", re.IGNORECASE | re.DOTALL | re.MULTILINE
+)
 _BULLET_LINE_RE = re.compile(r"^-\s*(.+)$")
 _EPIC_SECTION_RE = re.compile(r"###\s*Epic\s*\n\s*(E\d{2})\b", re.IGNORECASE)
 _EPIC_DEPS_RE = re.compile(r"-\s*depends on epics\s*:\s*(.*)", re.IGNORECASE)
@@ -182,11 +185,12 @@ def _parse_test_paths(text: str) -> list[str]:
     falls back to the full suite for its own gate (unchanged v0 behaviour),
     but the final full-suite pass at the end of the stage always runs
     regardless."""
-    match = _TESTS_SECTION_RE.search(text)
-    if match is None:
+    # the last one: the harness writes its own after the ticket's text
+    sections = _TESTS_SECTION_RE.findall(text)
+    if not sections:
         return []
     paths: list[str] = []
-    for line in match.group(1).splitlines():
+    for line in sections[-1].splitlines():
         bullet_match = _BULLET_LINE_RE.match(line.strip())
         if bullet_match:
             paths.append(bullet_match.group(1).strip())
