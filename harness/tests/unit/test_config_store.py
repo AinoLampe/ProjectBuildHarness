@@ -424,3 +424,40 @@ def test_a_secret_cannot_be_written_as_an_agent_variable(tmp_path: Path) -> None
 
     assert [i.field for i in issues] == ["sandbox.agent_env_passthrough"]
     assert "secret-value" not in issues[0].message
+
+
+@pytest.mark.parametrize("shared", ["b: *r", "b: {<<: *r}"])
+def test_a_price_shared_through_an_anchor_can_still_be_changed(tmp_path: Path, shared: str) -> None:
+    text = CONFIG.replace(
+        "  warn_at_usd: 15\n",
+        "  warn_at_usd: 15\n"
+        "  model_rates:\n"
+        "    a: &r\n"
+        "      input_per_mtok_usd: 1\n"
+        "      output_per_mtok_usd: 2\n"
+        f"    {shared}\n"
+        "    c: {input_per_mtok_usd: 7, output_per_mtok_usd: 7}\n",
+    )
+    one = {"input_per_mtok_usd": 1, "output_per_mtok_usd": 2}
+    rates = {
+        "a": one,
+        "b": {"input_per_mtok_usd": 5, "output_per_mtok_usd": 2},
+        "c": {"input_per_mtok_usd": 7, "output_per_mtok_usd": 7},
+    }
+    path = write(tmp_path, text)
+
+    save(path, [put("budget.model_rates", rates)], load(path).fingerprint)
+
+    assert load_config(path).budget.model_rates["b"].input_per_mtok_usd == 5
+    assert load_config(path).budget.model_rates["a"].input_per_mtok_usd == 1
+
+
+def test_a_list_over_several_lines_with_comments_is_left_alone(tmp_path: Path) -> None:
+    text = CONFIG.replace(
+        "blocking_severities:   # which block\n    - blocker\n    - major\n",
+        "blocking_severities: [blocker,  # keep me\n    major]\n",
+    )
+    path = write(tmp_path, text)
+
+    with pytest.raises(ConfigError, match="edit it by hand"):
+        preview(path, [put("implementation.blocking_severities", ["major"])])

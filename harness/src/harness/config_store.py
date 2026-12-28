@@ -8,6 +8,7 @@ the old data plus the changes, and it must be a config the harness accepts.
 """
 
 import math
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -215,16 +216,26 @@ def _apply(text: str, changes: Sequence[Change], path: Path) -> str:
     for given in _with_replaced_alias(data, changes):
         if not given.path:
             raise ConfigError("a change needs the path of a field")
-        for change in _by_key(expected, given):
-            _apply_to_data(expected, change)
-            result = _edit(result, change)
-    try:
-        written = _jsonable(parse_config_yaml(result, path))
-    except ConfigError as exc:  # e.g. an anchor that was replaced is still used
-        raise ConfigError(by_hand) from exc
-    if written != (expected or None) and not (expected == {} and written == {}):
+        by_key = _by_key(expected, given)
+        _apply_to_data(expected, given)
+        edited = result
+        for change in by_key:
+            edited = _edit(edited, change)
+        if by_key != [given] and not _reads_as(edited, expected, path):
+            # e.g. a part shared through an anchor: replace the value as a whole
+            edited = _edit(result, given)
+        result = edited
+    if not _reads_as(result, expected, path):
         raise ConfigError(by_hand)
     return result
+
+
+def _reads_as(text: str, expected: dict[str, object], path: Path) -> bool:
+    try:
+        written = _jsonable(parse_config_yaml(text, path))
+    except ConfigError:  # e.g. an anchor that was replaced is still used
+        return False
+    return written == (expected or None) or (expected == {} and written == {})
 
 
 def _by_key(data: dict[str, object], change: Change) -> list[Change]:
@@ -364,6 +375,15 @@ def _replace(text: str, parent: yaml.MappingNode, pair: _Pair, value: object) ->
             return head + lines + text[at:]
         return f"{text[:colon]} {_render(cast('object', value))}{text[colon:]}"
     start, end = old.start_mark.index, _node_end(text, old)
+    if (
+        isinstance(old, yaml.CollectionNode)
+        and old.flow_style
+        and re.search(r"(^|\s)#", text[start:end])
+    ):
+        raise ConfigError(
+            "a setting written over several lines with comments cannot be changed here "
+            "without losing them — edit it by hand"
+        )
     if (items := _by_item(text, old, value, colon, newline)) is not None:
         return items
     if old.start_mark.line != key.start_mark.line:

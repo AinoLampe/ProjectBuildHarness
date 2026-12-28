@@ -170,3 +170,23 @@ def test_a_second_file_with_the_same_name_is_reported(store: PresetStore) -> Non
 def test_the_user_folder_is_in_the_app_folder() -> None:
     assert user_presets_dir().name == "presets"
     assert "harness" in str(user_presets_dir().parent).lower()
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        "{ brainstorm: { max_round: 2 } }",
+        "{ budget: { model_rates: { 1: { input_per_mtok_usd: 1, output_per_mtok_usd: 1 } } } }",
+    ],
+)
+def test_a_mistyped_or_unusable_name_is_reported(store: PresetStore, config: str) -> None:
+    store.user_dir.mkdir()
+    (store.user_dir / "t.yaml").write_text(f"name: t\nconfig: {config}\n", encoding="utf-8")
+
+    assert [b.file for b in store.list()[1]] == ["t.yaml"]
+
+
+def test_a_subscription_preset_without_models_is_usable(store: PresetStore) -> None:
+    store.save("s", "", {"runtime": {"backend": "claude_subscription"}})
+
+    assert store.get("s").config and not store.list()[1]

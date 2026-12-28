@@ -197,15 +197,18 @@ function showIssues() {
   const general = [];
   const groups = new Set();
   for (const issue of state.issues) {
-    let best = null;
+    const best = new Map(); // group -> the closest place in it
     for (const slot of slots) {
       const fits = issue.field === slot.path || issue.field.startsWith(`${slot.path}.`);
-      if (fits && (!best || slot.path.length > best.path.length)) best = slot;
+      if (fits && !(best.get(slot.group)?.path.length >= slot.path.length)) {
+        best.set(slot.group, slot);
+      }
     }
-    if (best) {
-      best.element.textContent += `${best.element.textContent ? " " : ""}${issue.message}`;
-      groups.add(best.group);
-    } else {
+    for (const { element, group } of best.values()) {
+      element.textContent += `${element.textContent ? " " : ""}${issue.message}`;
+      groups.add(group);
+    }
+    if (!best.size) {
       // a new project: don't list what is simply not filled in yet
       general.push(issue.field ? `${issue.field}: ${issue.message}` : issue.message);
     }
@@ -625,6 +628,7 @@ async function applyPreset(name) {
       !confirm("Apply the preset? It replaces your unsaved changes in the settings it contains.")) {
     return;
   }
+  lock(true);
   try {
     const result = await api("/api/presets/apply",
       { name, changes: [...state.pending.values()] });
@@ -632,6 +636,8 @@ async function applyPreset(name) {
   } catch (error) {
     fail(error);
     return;
+  } finally {
+    lock(false);
   }
   changed();
 }

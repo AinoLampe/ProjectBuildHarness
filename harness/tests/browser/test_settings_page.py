@@ -401,6 +401,7 @@ def test_preset_values_can_be_reset_in_a_new_project(
     page.goto(serve(folder))
     field(page, "project.name").fill("n")
     apply_preset(page, "Subscription – best quality", "#setup-preset")
+    expect(field(page, "models.concept.effort")).to_have_value("xhigh")
 
     field(page, "models.concept.effort").select_option("")
     field(page, "models.concept.max_tokens").fill("")
@@ -449,3 +450,16 @@ def test_an_increment_started_after_loading_is_announced(settings: Page, project
     save(settings)
 
     assert asked and "new increment" in asked[0]
+
+
+def test_a_price_error_is_shown_where_it_is_typed_too(settings: Page) -> None:
+    field(settings, "models.concept.model").fill("claude-new-9")
+    group(settings, "Budget")
+    settings.get_by_text("Advanced").filter(visible=True).click()
+    settings.get_by_role("button", name="Add a model price").click()
+    rates = settings.locator("#f-budget\\.model_rates")
+    rates.get_by_label("Model ID").fill("claude-new-9")
+    rates.get_by_label("Input price").fill("1")
+    rates.get_by_label("Output price").fill("abc")
+
+    expect(settings.locator('[data-error="budget.model_rates"]')).not_to_be_empty()

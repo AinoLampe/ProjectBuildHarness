@@ -74,7 +74,10 @@ def _read(path: Path, *, builtin: bool) -> Preset:
         raise ValueError(f"`config` has unknown or unusable sections: {', '.join(unknown)}")
     try:
         json.dumps(cast("object", config), allow_nan=False)
-    except (TypeError, ValueError) as exc:
+        if json.loads(json.dumps(cast("object", config))) != config:
+            raise ValueError("names must be text")
+        check_preset(cast("dict[str, object]", config))  # also finds mistyped names
+    except (TypeError, ValueError, InvalidChanges) as exc:
         raise ValueError(f"`config` holds a value that is no setting: {exc}") from exc
     return Preset(name, description, cast("dict[str, object]", config), builtin)
 
@@ -179,8 +182,15 @@ def check_preset(config: dict[str, object]) -> None:
     """Raise unless `config`, together with a minimal project, is valid.
 
     A preset without a `models` section is checked against a minimal one."""
+    runtime = config.get("runtime")
+    models = _ANY_MODELS
+    if runtime == {"backend": "claude_subscription"}:
+        models = {
+            stage: {key: value for key, value in route.items() if key != "provider"}
+            for stage, route in _ANY_MODELS.items()
+        }
     project = {"name": "preset", "root": ".", "requirements": "requirements.md"}
-    _, issues = validate_config({"models": _ANY_MODELS, **config, "project": project}, Path("."))
+    _, issues = validate_config({"models": models, **config, "project": project}, Path("."))
     if issues:
         raise InvalidChanges(issues)
 
