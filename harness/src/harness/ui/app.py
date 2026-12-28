@@ -26,14 +26,23 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 
 from harness import config_store, worker_client
+from harness.config import load_config
 from harness.config_store import Change, InvalidChanges
 from harness.contracts import InterviewAnswers, InterviewRound
+from harness.core.clock import SystemClock
 from harness.core.errors import HarnessError
 from harness.file_store import EditConflict, write_unchanged_since
 from harness.folder import ProjectFolder
-from harness.journal import read_increment
+from harness.journal import (
+    choose_proposal,
+    open_escalations,
+    read_increment,
+    resolve_escalation,
+)
 from harness.lock import ProjectBusy, project_lock
 from harness.models_catalog import CLAUDE_CODE_ALIASES, MODELS
+from harness.phase_activation import activate_phase
+from harness.phases import next_phase
 from harness.presets import PresetError, PresetExists, PresetStore, preset_changes
 from harness.stages.concept import answers_problem
 from harness.ui import documents, render
@@ -120,6 +129,18 @@ class DecisionBody(RequestBody):
     decision: Literal["approve", "edit", "reject"]
     edited_artifact: str | None = None
     feedback: str | None = None
+
+
+class ResolveBody(_Body):
+    ticket: str | None
+    # which question this answers: a newer one is not answered by an old page
+    timestamp: str
+    answer: str | None = None
+    choose: int | None = None
+
+
+class PhaseBody(_Body):
+    phase: str
 
 
 class Locked(HarnessError):  # noqa: N818 -- reads as what happened
@@ -265,6 +286,34 @@ class _Api:
             else:
                 fields["edited_artifact"] = edited
         self.runs.reply(body.id, "decision", fields)
+        return {}
+
+    def resolve(self, body: ResolveBody) -> object:
+        if body.choose is None and not (body.answer or "").strip():
+            raise Incomplete("write an answer or choose a proposal")
+        folder = ProjectFolder(self.project)
+        with self.unlocked():
+            record = next((e for e in open_escalations(folder) if e.ticket == body.ticket), None)
+            if record is None or record.model_dump(mode="json")["timestamp"] != body.timestamp:
+                raise RunRefused("this question has been answered already, or is out of date")
+            now = SystemClock().now()
+            if body.choose is None:
+                resolve_escalation(folder, body.ticket, (body.answer or "").strip(), now)
+            else:
+                try:
+                    choose_proposal(folder, body.ticket, body.choose, now)
+                except ValueError as exc:
+                    raise RunRefused(str(exc)) from exc
+        return {}
+
+    def activate(self, body: PhaseBody) -> object:
+        folder = ProjectFolder(self.project)
+        with self.unlocked():
+            config = load_config(folder.harness_config_yaml)
+            waiting = next_phase(folder)
+            if waiting is None or waiting["id"] != body.phase:
+                raise RunRefused("this phase is not the next one to activate")
+            activate_phase(folder, config, phase=body.phase)
         return {}
 
     def approved(self) -> object:
@@ -502,6 +551,8 @@ def create_app(
         Route("/api/run/approval/diff", _post(api.approval_diff, DiffBody), methods=["POST"]),
         Route("/api/run/decision", _post(api.decide, DecisionBody), methods=["POST"]),
         Route("/api/run/approved", _get(api.approved)),
+        Route("/api/run/resolve", _post(api.resolve, ResolveBody), methods=["POST"]),
+        Route("/api/run/phase", _post(api.activate, PhaseBody), methods=["POST"]),
         Route("/api/run/stop", _post(api.stop_run, _Body), methods=["POST"]),
         Route("/", _index),
         Route("/api/form", _get(api.form)),

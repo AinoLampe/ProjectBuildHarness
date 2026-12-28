@@ -15,10 +15,12 @@ import pytest
 from starlette.testclient import TestClient
 
 from harness.folder import ProjectFolder
+from harness.journal import EscalationRecord, current_escalations
 from harness.lock import active_run, project_lock
 from harness.presets import PresetStore
 from harness.ui import render
 from harness.ui.app import create_app
+from harness.ui.progress import describe_escalation as describe
 from tests.fakes.fake_ui import command
 from tests.test_e2e_pipeline import CONFIG_YAML
 from tests.unit.test_worker import INTERACTIVE, ROOT, WAIT_S, project
@@ -335,3 +337,103 @@ def test_an_open_approval_is_shown_again_without_a_model_call(
 
     assert again["text"] == first["text"]
     assert ProjectFolder(root).journal_run_log.read_text(encoding="utf-8") == calls
+
+
+def test_an_escalation_is_answered_once_and_the_run_resumed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_WORKER", "escalate")
+    root = project(tmp_path)
+    ui = Ui(root, tmp_path / "presets")
+    ui.post("/api/run/start")
+    state = ui.wait(lambda s: s["result"])
+    assert state["result"]["kind"] == "escalation"
+    [record] = state["progress"]["state"]["escalations"]
+    assert record["ticket"] == "T-010" and not record["drift"]
+    effects = {p["action"]: p["effect"] for p in record["proposals"]}
+    assert effects and all(effects.values())
+    question = {"ticket": "T-010", "timestamp": record["timestamp"]}
+
+    empty = ui.post("/api/run/resolve", **question, answer=" ")
+    assert empty.status_code == 422
+    unknown = ui.post("/api/run/resolve", **question, choose=99)
+    assert unknown.status_code == 409 and "no proposal 99" in unknown.json()["error"]
+    with project_lock(root, "harness run"):
+        assert ui.post("/api/run/resolve", **question, answer="x").status_code == 423
+    assert ui.post("/api/run/resolve", **question, answer="Use a queue").status_code == 200
+
+    again = ui.post("/api/run/resolve", **question, answer="Use a list")
+    assert again.status_code == 409 and "answered already" in again.json()["error"]
+    assert ui.state()["progress"]["state"]["escalations"] == []
+    [resolved] = [e for e in current_escalations(ProjectFolder(root)) if e.resolution is not None]
+    assert resolved.resolution == "Use a queue"
+    assert ui.post("/api/run/start").status_code == 200
+    assert ui.wait(lambda s: s["result"])
+    ui.runs.shutdown()
+
+
+@pytest.mark.parametrize(
+    ("ticket", "action", "text"),
+    [
+        ("T-010", "waive", "Closes: F-001."),
+        ("T-010", "accept_argument", "without another review round"),
+        (None, "waive", "does not report these again"),
+        (None, "add_tickets", "writes tickets for the missing requirements"),
+        ("T-010", "split_ticket", "does not split the ticket itself"),
+        ("T-010", "change_approach", "change the approach"),
+        ("T-010", "amend_criteria", "edit the ticket file"),
+        ("T-010", "other", "binding instruction"),
+    ],
+)
+def test_each_proposal_says_what_choosing_it_does(
+    ticket: str | None, action: str, text: str
+) -> None:
+    record = EscalationRecord.model_validate(
+        {
+            "timestamp": "2026-01-01T00:00:00Z",
+            "kind": "drift" if ticket is None else "retry_budget",
+            "ticket": ticket,
+            "context": "kept on harness/escalated-T-010.",
+            "ledger": [
+                {"id": "F-001", "severity": "major", "description": "a"},
+                {"id": "F-OBJ-1", "severity": "major", "description": "b"},
+            ],
+            "proposals": [
+                {
+                    "id": 1,
+                    "title": "t",
+                    "description": "d",
+                    "action": action,
+                    "finding_ids": ["F-001", "F-OBJ-1"],
+                }
+            ],
+        }
+    )
+
+    shown = describe(record)
+
+    assert text in shown["proposals"][0]["effect"]
+    assert "F-OBJ-1" not in shown["proposals"][0]["effect"]
+    assert shown["branches"] == ["harness/escalated-T-010"]
+    assert shown["drift"] is (ticket is None)
+
+
+def test_the_next_phase_is_activated_only_when_it_is_next(tmp_path: Path) -> None:
+    root = project(tmp_path, CONFIG_YAML + "  phasing: concept_decides\n")
+    folder = ProjectFolder(root)
+    folder.write_text(
+        folder.spec_phasing_yaml,
+        "phases:\n- {id: p1, name: One, active: true}\n- {id: p2, name: Two, active: false}\n",
+    )
+    deferred = folder.spec_tickets_deferred_phase_dir("p2")
+    deferred.mkdir(parents=True)
+    (deferred / "T-020-later.md").write_text("# T-020\n", encoding="utf-8")
+    ui = Ui(root, tmp_path / "presets")
+
+    assert ui.post("/api/run/phase", phase="p3").status_code == 409
+    response = ui.post("/api/run/phase", phase="p2")
+
+    assert response.status_code == 200, response.text
+    assert (folder.spec_tickets_dir / "T-020-later.md").is_file()
+    again = ui.post("/api/run/phase", phase="p2")
+    assert again.status_code == 409

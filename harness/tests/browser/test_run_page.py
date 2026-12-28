@@ -8,8 +8,9 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import Dialog, Page, expect
+from playwright.sync_api import Dialog, Page, Route, expect
 
+from harness.outcome import EXIT_CODES
 from tests.unit.test_worker import INTERACTIVE, ROOT, project
 
 expect.set_options(timeout=30_000)
@@ -175,3 +176,71 @@ def test_a_result_is_rejected_with_feedback_then_edited_and_approved(
     page.locator('[data-result="concept"] summary').first.click()
     expect(page.locator('[data-result="concept"]')).to_contain_text("<script>window.ran = 1")
     assert page.evaluate("window.ran") is None
+
+
+ENDINGS = {
+    "finished": "Finished.",
+    "finished_with_warnings": "Finished, with open points.",
+    "escalation": "a decision of yours is needed",
+    "phase_boundary": "The active phase is implemented.",
+    "usage_limit": "usage limit",
+    "budget_reached": "budget of this run is reached",
+    "rejected_twice": "rejected a second time",
+    "preflight_failed": "a check before the run failed",
+    "container_unavailable": "Docker or the container image",
+    "call_failed": "a call to Claude failed",
+    "project_not_ready": "the project is not ready",
+    "files_changed": "files of the harness were changed",
+    "invalid_config": "the settings are not valid",
+    "harness_error": "the run failed",
+    "unexpected_error": "an unexpected error",
+    "project_busy": "another run is working",
+    "stopped": "Stopped. Finished stages",
+}
+
+
+def test_every_way_a_run_ends_has_its_own_words_and_next_step(
+    page: Page, tmp_path: Path, serve_fake: Callable[..., str]
+) -> None:
+    assert set(ENDINGS) == set(EXIT_CODES)
+    root = project(tmp_path, INTERACTIVE)
+    ending = {"kind": "finished"}
+
+    def answer(route: Route) -> None:
+        response = route.fetch()
+        data = response.json()
+        data["result"] = {"kind": ending["kind"], "messages": ["why <b>it</b> ended"]}
+        route.fulfill(response=response, json=data)
+
+    page.route("**/api/run", answer)
+    page.goto(serve_fake(root))
+    seen: set[str] = set()
+    for kind, headline in ENDINGS.items():
+        ending["kind"] = kind
+        card = page.locator(f'#ending[data-kind="{kind}"]')
+        expect(card.get_by_role("heading")).to_contain_text(headline)
+        expect(card).to_contain_text("why <b>it</b> ended")
+        seen.add(card.locator(":scope > p").last.inner_text())
+    assert len(seen) > 10  # the next steps differ
+    page.unroute("**/api/run")
+
+
+def test_a_question_of_a_stopped_run_is_answered_in_the_page(
+    page: Page, tmp_path: Path, serve_fake: Callable[..., str]
+) -> None:
+    root = project(tmp_path)
+    page.goto(serve_fake(root, "escalate"))
+    page.get_by_role("button", name="Start", exact=True).click()
+    card = page.locator('[data-escalation="T-010"]')
+    expect(card).to_be_visible()
+
+    card.get_by_role("button", name="Choose this proposal").click()
+    expect(card.get_by_role("alert")).to_contain_text("Choose a proposal first")
+    card.get_by_role("textbox", name="Answer for T-010").fill("Use a queue")
+    page.reload()
+    expect(card.get_by_role("textbox", name="Answer for T-010")).to_have_value("Use a queue")
+    card.get_by_role("button", name="Send answer").click()
+
+    expect(card).to_have_count(0)
+    page.get_by_role("button", name="Resume").click()
+    expect(page.locator("#ending")).to_be_visible()

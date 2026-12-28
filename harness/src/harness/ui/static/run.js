@@ -389,6 +389,66 @@ function request(data) {
   });
 }
 
+// ---- questions of a stopped run ---------------------------------------------
+
+function escalation(record, running) {
+  const key = `draft:${run.data.project}:escalation:${record.ticket}:${record.timestamp}`;
+  const name = `choice-${record.ticket || "run"}`;
+  const answer = (fields) => act("/api/run/resolve",
+    { ticket: record.ticket, timestamp: record.timestamp, ...fields });
+  const text = el("textarea", { rows: "4", "aria-label": `Answer for ${record.ticket || "the run"}`,
+    oninput: () => localStorage.setItem(key, JSON.stringify({ text: text.value })) });
+  text.value = draft(key).text || "";
+  const problem = el("p", { class: "error", role: "alert" }, "");
+  const title = record.drift ? "Final check: differences from the requirements (no ticket)"
+    : record.ticket ? `${record.ticket}: ${record.kind.replaceAll("_", " ")}`
+      : `The run: ${record.kind.replaceAll("_", " ")}`;
+  return el("div", { class: "card", "data-escalation": record.ticket || "run" },
+    el("h2", {}, title),
+    el("pre", { class: "text" }, record.context),
+    record.branches.length > 0 && el("p", { class: "notice" },
+      `Work is kept on: ${record.branches.join(", ")}`),
+    table("Open findings", ["Id", "Severity", "Where", "What"],
+      record.ledger.filter((f) => f.status === "open")
+        .map((f) => [f.id, f.severity, f.location, f.description])),
+    record.drift && el("p", { class: "hint" },
+      "This stays here until it is answered. The next run repeats the final check and takes "
+      + "your answer into account."),
+    running && el("p", { class: "hint" }, "It can be answered when the run has ended."),
+    !running && record.proposals.length > 0 && el("fieldset", {}, el("legend", {}, "Proposals"),
+      ...record.proposals.map((p) => el("div", { class: "item" },
+        el("label", {}, el("input", { type: "radio", name, value: p.id }),
+          ` ${p.id}. ${p.title}`),
+        el("p", {}, p.description), el("p", { class: "hint" }, p.effect))),
+      el("button", { type: "button", onclick: (event) => {
+        const chosen = event.target.parentElement.querySelector("input:checked");
+        if (chosen) answer({ choose: Number(chosen.value) });
+        else problem.textContent = "Choose a proposal first.";
+      } }, "Choose this proposal")),
+    !running && el("div", {}, el("p", {}, "Or answer in your own words:"), text,
+      el("button", { type: "button", onclick: () => {
+        if (text.value.trim()) answer({ answer: text.value });
+        else problem.textContent = "Write an answer first.";
+      } }, "Send answer")),
+    problem);
+}
+
+function questions(data) {
+  const open = data.progress.state?.escalations || [];
+  const next = data.progress.next_phase;
+  part("run-questions", [open, next, data.running], () => [
+    ...open.map((record) => escalation(record, data.running)),
+    !data.running && open.length > 0 && el("p", { class: "notice" },
+      "A run can be resumed with open questions; what depends on them stays blocked."),
+    !data.running && next && open.length === 0 && el("div", { class: "card", id: "phase" },
+      el("h2", {}, `Next phase: ${next.name}`),
+      el("p", {}, "The active phase is implemented. Activating the next one adds its tickets; "
+        + "then resume."),
+      el("button", { type: "button", class: "primary",
+        onclick: () => act("/api/run/phase", { phase: next.id }) }, `Activate ${next.name}`)),
+  ]);
+}
+
 // ---- progress --------------------------------------------------------------
 
 function stageList(data) {
@@ -455,33 +515,66 @@ function notes(data) {
 
 // ---- how a run ended -------------------------------------------------------
 
+// headline and next step per way a run can end
 const ENDINGS = {
-  finished: "Finished.",
-  finished_with_warnings: "Finished, with open points.",
-  escalation: "Stopped: a decision of yours is needed.",
-  phase_boundary: "The active phase is implemented.",
-  usage_limit: "Paused: the usage limit of the Claude subscription was reached.",
-  budget_reached: "Stopped: the budget of this run is reached.",
-  rejected_twice: "Stopped: the result was rejected a second time.",
-  preflight_failed: "Stopped: a check before the run failed.",
-  container_unavailable: "Stopped: Docker or the container image is not available.",
-  call_failed: "Stopped: a call to Claude failed.",
-  project_not_ready: "Stopped: the project is not ready.",
-  files_changed: "Stopped: files of the harness were changed during a run that was killed.",
-  invalid_config: "Stopped: the settings are not valid.",
-  harness_error: "Stopped: the run failed.",
-  unexpected_error: "Stopped: an unexpected error.",
-  project_busy: "Not started: another run is working on this project.",
-  stopped: "Stopped. Finished stages and tickets are kept.",
+  finished: ["Finished.",
+    "The project is built. To change it, edit the requirements and start again."],
+  finished_with_warnings: ["Finished, with open points.", "Read the points below."],
+  escalation: ["Stopped: a decision of yours is needed.",
+    "Answer the questions below, then resume."],
+  phase_boundary: ["The active phase is implemented.", "Activate the next phase, then resume."],
+  usage_limit: ["Paused: the usage limit of the Claude subscription was reached.",
+    "Resume when the limit has reset. Finished work is kept."],
+  budget_reached: ["Stopped: the budget of this run is reached.",
+    "Raise the budget in the settings if you want, then resume."],
+  rejected_twice: ["Stopped: the result was rejected a second time.",
+    "Change the requirements or the instructions, then resume."],
+  preflight_failed: ["Stopped: a check before the run failed.",
+    "Fix what is named below, then resume. No paid call was made."],
+  container_unavailable: ["Stopped: Docker or the container image is not available.",
+    "Start Docker or build the image as named below, then resume."],
+  call_failed: ["Stopped: a call to Claude failed.",
+    "Check the API key or your Claude login and the reason below, then resume."],
+  project_not_ready: ["Stopped: the project is not ready.",
+    "Do what is named below, for example commit your changes, then resume."],
+  files_changed: ["Stopped: files of the harness were changed during a run that was killed.",
+    "Look at the files named below, then resume."],
+  invalid_config: ["Stopped: the settings are not valid.", "Correct the settings, then resume."],
+  harness_error: ["Stopped: the run failed.",
+    "Read the technical details, correct the cause, then resume."],
+  unexpected_error: ["Stopped: an unexpected error.",
+    "Finished work is kept. Resume to try again; if it happens again, report the details."],
+  project_busy: ["Not started: another run is working on this project.",
+    "Wait until it has ended, or stop it, then start again."],
+  stopped: ["Stopped. Finished stages and tickets are kept.", "Resume when you like."],
 };
+const DETAILS = ["harness_error", "unexpected_error"];
+
+function summary(data) {
+  const state = data.progress.state;
+  if (!state) return null;
+  const open = state.escalations.length;
+  const whole = !data.progress.next_phase && !open && state.implementation === "finished";
+  return el("p", {}, `${state.tickets.length} tickets finished, ${dollars(state.spend_total)} `
+    + `${data.progress.subscription ? "usage (information only)" : "spent"}. `
+    + (whole ? "The project is finished." : open ? `${open} question(s) are still open.` : ""));
+}
 
 function result(data) {
-  part("run-result", [data.running, data.result], () => {
-    const ending = !data.running && data.result;
+  const ending = !data.running && data.result;
+  part("run-result", [ending, data.progress.state?.escalations.length,
+    data.progress.next_phase], () => {
     if (!ending) return [];
-    return [el("div", { class: "card", id: "ending" },
-      el("h2", {}, ENDINGS[ending.kind] || ending.kind),
-      ...ending.messages.map((m) => el("p", {}, m)))];
+    const [headline, next] = ENDINGS[ending.kind] || [ending.kind, ""];
+    const messages = ending.messages.map((m) => el("p", {}, m));
+    return [el("div", { class: "card", id: "ending", "data-kind": ending.kind },
+      el("h2", {}, headline),
+      ...(DETAILS.includes(ending.kind)
+        ? [el("details", {}, el("summary", {}, "Technical details"), ...messages)] : messages),
+      el("p", {}, next),
+      ["budget_reached", "invalid_config"].includes(ending.kind) && el("button",
+        { type: "button", onclick: goToSettings("budget") }, "Open the budget settings"),
+      ending.kind.startsWith("finished") && summary(data))];
   });
 }
 
@@ -508,6 +601,7 @@ async function poll() {
   setLocked(data.holder);
   controls(data);
   request(data);
+  questions(data);
   result(data);
   history(data);
   progress(data);

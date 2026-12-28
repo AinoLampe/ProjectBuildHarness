@@ -1,13 +1,18 @@
 """The project's state for the run page (PBH-32), from `harness.state`."""
 
+import re
 from pathlib import Path
 from typing import Any
 
 from harness import config_store
 from harness.config import load_config
+from harness.contracts import Proposal
 from harness.core.errors import HarnessError
+from harness.drift import DRIFT
 from harness.folder import ProjectFolder
 from harness.interview_progress import load_progress
+from harness.journal import CLOSING_ACTIONS, EscalationRecord
+from harness.phases import next_phase
 from harness.stages.concept import load_round
 from harness.state import ProjectState, gate_artifacts, read_state
 from harness.tree import has_own_spec_folder
@@ -102,10 +107,59 @@ def project_progress(project: Path) -> dict[str, Any]:
         config = load_config(folder.harness_config_yaml)
         info["subscription"] = config.subscription_mode
         info["budget_usd"] = config.budget.max_usd_per_run
-        info["state"] = _as_json(read_state(folder, config))
+        state = read_state(folder, config)
+        info["state"] = _as_json(state)
+        info["next_phase"] = None
+        info["phased"] = config.implementation.phasing != "single"
+        if info["phased"] and state.implementation == "finished":
+            info["next_phase"] = next_phase(folder)
     except (HarnessError, OSError, ValueError) as exc:
         info["problem"] = str(exc)
     return info
+
+
+_BRANCH = re.compile(r"\bharness/[\w./-]*[\w-]")
+_WITH_A_NEW_CAP = "Resume gives the ticket a new cap of review rounds, with this choice as a "
+_EFFECTS = {
+    "split_ticket": _WITH_A_NEW_CAP + "binding instruction. The harness does not split the "
+    "ticket itself.",
+    "change_approach": _WITH_A_NEW_CAP + "binding instruction to change the approach.",
+    "amend_criteria": _WITH_A_NEW_CAP + "binding instruction. The harness does not change the "
+    "ticket itself; edit the ticket file to change it.",
+    "other": _WITH_A_NEW_CAP + "binding instruction.",
+    "add_tickets": "The next run writes tickets for the missing requirements, implements and "
+    "reviews them, and repeats the final check. Finished tickets stay finished.",
+}
+
+
+def _effect(record: EscalationRecord, proposal: Proposal) -> str:
+    """What choosing `proposal` does, as PBH-45 defines it."""
+    if proposal.action not in CLOSING_ACTIONS:
+        return _EFFECTS[proposal.action]
+    closable = [
+        f.id
+        for f in record.ledger
+        if f.id in proposal.finding_ids and not f.id.startswith(("F-OBJ-", "F-RPT-"))
+    ]
+    closed = f"Closes: {', '.join(closable)}." if closable else "Closes no finding."
+    kept = " Findings about failed checks and missing reports cannot be closed."
+    if record.ticket is None:
+        return (
+            f"{closed}{kept} The next run repeats the final check and does not report these again."
+        )
+    return (
+        f"{closed}{kept} If no blocking finding is left and the checks pass, the ticket is "
+        "finished without another review round; otherwise it is worked on again."
+    )
+
+
+def describe_escalation(record: EscalationRecord) -> dict[str, Any]:
+    data = record.model_dump(mode="json")
+    data["drift"] = record.ticket is None and record.kind == DRIFT
+    data["branches"] = sorted(set(_BRANCH.findall(record.context)))
+    for shown, proposal in zip(data["proposals"], record.proposals, strict=True):
+        shown["effect"] = _effect(record, proposal)
+    return data
 
 
 def _as_json(state: ProjectState) -> dict[str, Any]:
@@ -146,5 +200,5 @@ def _as_json(state: ProjectState) -> dict[str, Any]:
         "decisions": [
             {"ticket": d.ticket, "resolution": d.resolution} for d in state.decisions[-50:]
         ],
-        "escalations": [e.model_dump(mode="json") for e in state.escalations],
+        "escalations": [describe_escalation(e) for e in state.escalations],
     }
