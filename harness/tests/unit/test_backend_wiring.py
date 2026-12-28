@@ -57,11 +57,15 @@ def make(tmp_path: Path, text: str) -> tuple[ProjectFolder, HarnessConfig]:
 
 @pytest.fixture(autouse=True)
 def _fake_api_client(monkeypatch: pytest.MonkeyPatch) -> None:  # pyright: ignore[reportUnusedFunction]
-    monkeypatch.setattr(
-        AnthropicTextAdapter,
-        "from_api_key",
-        classmethod(lambda cls, model, max_tokens=4096: cls(None, model, max_tokens)),  # type: ignore[arg-type]
-    )
+    def build(
+        cls: type[AnthropicTextAdapter],
+        model: str,
+        max_tokens: int = 4096,
+        effort: str | None = None,
+    ) -> AnthropicTextAdapter:
+        return cls(None, model, max_tokens, effort=effort)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(AnthropicTextAdapter, "from_api_key", classmethod(build))
 
 
 def test_api_backend_builds_anthropic_text_adapters_with_route_models(tmp_path: Path) -> None:

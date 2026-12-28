@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Harness settings</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>Harness settings</h1>
+    <span id="project-path"></span>
+    <span id="header-actions"></span>
+  </header>
+  <div id="banner" role="alert"></div>
+  <div class="layout">
+    <nav id="nav" aria-label="Setting groups"></nav>
+    <main id="main"><p>Loading …</p></main>
+  </div>
+  <footer>
+    <div class="bar">
+      <span id="status" role="status"></span>
+      <button type="button" id="discard">Discard</button>
+      <button type="button" id="review">Review changes</button>
+      <button type="button" id="save" class="primary">Save</button>
+    </div>
+    <div class="bar">
+      <span>Then run:</span> <code id="run-command"></code>
+      <button type="button" id="copy">Copy</button>
+      <span class="hint">Changes apply at the next <code>harness run</code>. Stages you have
+        approved are not generated again; <code>--from &lt;stage&gt;</code> does that.</span>
+    </div>
+  </footer>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <h2 id="dialog-title"></h2>
+    <div id="dialog-body"></div>
+    <div class="bar" id="dialog-actions"></div>
+  </dialog>
+  <script src="/static/app.js"></script>
+</body>
+</html>

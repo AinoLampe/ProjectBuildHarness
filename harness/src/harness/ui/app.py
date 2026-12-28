@@ -1,0 +1,343 @@
+"""The JSON API behind the settings page (PBH-23). It has no config rules of
+its own: reading, checking and writing are done by `config_store` and
+`presets`.
+
+Only local requests from the page itself are served: the `Host` and `Origin`
+headers must name this server, and every API call must carry the token that
+was printed at start. No key or token value is returned or logged.
+"""
+
+import secrets
+from collections.abc import Awaitable, Callable
+from dataclasses import asdict
+from pathlib import Path
+from typing import cast
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
+from starlette.middleware import Middleware
+from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
+from starlette.types import ASGIApp
+
+from harness import config_store
+from harness.config_store import Change, InvalidChanges
+from harness.core.errors import HarnessError
+from harness.file_store import EditConflict, write_unchanged_since
+from harness.folder import ProjectFolder
+from harness.journal import read_increment
+from harness.models_catalog import CLAUDE_CODE_ALIASES, MODELS
+from harness.presets import PresetError, PresetExists, PresetStore, preset_changes
+from harness.ui import documents
+from harness.ui.form import form_definition
+
+TOKEN_HEADER = "x-harness-token"
+STATIC_DIR = Path(__file__).parent / "static"
+CONFIG_FILE = "harness.config.yaml"
+_HEADERS = {
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": "default-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ChangeBody(_Body):
+    path: list[str]
+    value: object = None
+    unset: bool = False
+
+
+class ChangesBody(_Body):
+    changes: list[ChangeBody] = []
+
+
+class DocumentBody(_Body):
+    name: documents.DocumentName
+    text: str
+    fingerprint: str | None
+
+
+class PreviewBody(ChangesBody):
+    documents: list[DocumentBody] = []
+
+
+class SaveBody(PreviewBody):
+    fingerprint: str | None
+
+
+class ApplyBody(ChangesBody):
+    name: str
+
+
+class SavePresetBody(ApplyBody):
+    description: str = ""
+    overwrite: bool = False
+
+
+class DeleteBody(_Body):
+    name: str
+
+
+class PartialSave(HarnessError):  # noqa: N818 -- reads as what happened
+    pass
+
+
+class _Guard(BaseHTTPMiddleware):
+    def __init__(self, app: ASGIApp, *, token: str, port: int) -> None:
+        super().__init__(app)
+        self._token = token.encode()
+        names = ("127.0.0.1", "localhost")
+        self._hosts = {f"{name}:{port}" for name in names}
+        if port == 80:  # browsers leave the default port out
+            self._hosts |= set(names)
+        self._origins = {f"http://{host}" for host in self._hosts}
+
+    async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
+        origin = request.headers.get("origin")
+        if request.headers.get("host") not in self._hosts or (
+            origin is not None and origin not in self._origins
+        ):
+            return JSONResponse({"error": "not allowed from here"}, 403, headers=_HEADERS)
+        if request.url.path.startswith("/api"):
+            sent = request.headers.get(TOKEN_HEADER, "").encode()
+            if not secrets.compare_digest(sent, self._token):
+                return JSONResponse(
+                    {"error": "open the address that `harness ui` printed"}, 401, headers=_HEADERS
+                )
+        response = await call_next(request)
+        response.headers.update(_HEADERS)
+        return response
+
+
+def _error(status: int, kind: str, message: str, **extra: object) -> JSONResponse:
+    return JSONResponse({"kind": kind, "error": message, **extra}, status)
+
+
+def _issues(issues: object) -> list[dict[str, str]]:
+    return [
+        {"field": i.field, "message": i.message}
+        for i in cast("list[config_store.ConfigIssue]", issues)
+    ]
+
+
+class _Api:
+    def __init__(self, project: Path, presets: PresetStore) -> None:
+        self.project = project.resolve()
+        self.path = self.project / CONFIG_FILE
+        self.presets = presets
+
+    def sent(self, body: ChangesBody) -> list[Change]:
+        changes = [Change(tuple(c.path), c.value, c.unset) for c in body.changes]
+        if any(not change.path for change in changes):
+            raise HarnessError("a change needs the path of a field")
+        return changes
+
+    def changes(self, body: ChangesBody) -> list[Change]:
+        """The changes to write: for a new file with the fields it must have."""
+        changes = self.sent(body)
+        if changes:
+            # required by the config, unused by the harness, so never asked for
+            project = config_store.load(self.path).values.get("project")
+            there = cast("dict[str, object]", project if isinstance(project, dict) else {})
+            given = {change.path for change in changes} | {("project", key) for key in there}
+            fixed = (("root", "."), ("requirements", "requirements.md"))
+            changes = [
+                Change(("project", key), value)
+                for key, value in fixed
+                if ("project", key) not in given
+            ] + changes
+        return changes
+
+    def values(self, changes: list[Change]) -> dict[str, object]:
+        """What the file would set after `changes`."""
+        return config_store.values_after(self.path, changes)
+
+    def form(self) -> object:
+        return form_definition()
+
+    def models(self) -> object:
+        return {
+            "models": [
+                {
+                    "id": m.id,
+                    "name": m.name,
+                    "input_per_mtok_usd": m.input_per_mtok_usd,
+                    "output_per_mtok_usd": m.output_per_mtok_usd,
+                    "effort_levels": list(m.effort_levels),
+                }
+                for m in MODELS
+            ],
+            "aliases": list(CLAUDE_CODE_ALIASES),
+        }
+
+    def config(self) -> object:
+        document = config_store.load(self.path)
+        return {
+            "project": str(self.project),
+            "exists": document.exists,
+            "fingerprint": document.fingerprint,
+            "values": document.values,
+            "effective": document.effective,
+            "issues": _issues(document.issues),
+            "yaml_error": document.yaml_error,
+        }
+
+    def validate(self, body: ChangesBody) -> object:
+        return {"issues": _issues(config_store.preview(self.path, self.changes(body)).issues)}
+
+    def edits(self, body: PreviewBody) -> list[documents.Edit]:
+        return [documents.Edit(d.name, d.text, d.fingerprint) for d in body.documents]
+
+    def documents(self) -> object:
+        increment = read_increment(ProjectFolder(self.project))
+        return {
+            "documents": [asdict(documents.load(self.project, n)) for n in documents.NAMES],
+            "increment": increment.id if increment else None,
+        }
+
+    def preview(self, body: PreviewBody) -> object:
+        """What saving would change. Writes nothing."""
+        diff, issues = "", []
+        if body.changes:
+            result = config_store.preview(self.path, self.changes(body))
+            diff, issues = result.diff, _issues(result.issues)
+        edits = self.edits(body)
+        texts = [(e.name, documents.diff(self.project, e)) for e in edits]
+        return {
+            "diff": diff,
+            "issues": issues,
+            "documents": [{"name": name, "diff": text} for name, text in texts if text],
+            "new_increment": any(documents.starts_new_increment(self.project, e) for e in edits),
+        }
+
+    def save(self, body: SaveBody) -> object:
+        # every file is checked before the first one is written
+        edits = self.edits(body)
+        contents = [(e, documents.new_content(self.project, e)) for e in edits]
+        result: dict[str, object] = {}
+        if body.changes:
+            changes = self.changes(body)
+            result["fingerprint"] = config_store.save(self.path, changes, body.fingerprint)
+        for edit, content in contents:
+            if content is not None:
+                path = documents.path_of(self.project, edit.name)
+                try:
+                    write_unchanged_since(path, content, edit.expected)
+                except (HarnessError, OSError) as exc:
+                    if not result:
+                        raise
+                    raise PartialSave(
+                        f"the settings were saved, but not {path.name}: {exc}"
+                    ) from exc
+        return result
+
+    def list_presets(self) -> object:
+        presets, broken = self.presets.list()
+        return {
+            "presets": [
+                {"name": p.name, "description": p.description, "builtin": p.builtin}
+                for p in presets
+            ],
+            "broken": [{"file": b.file, "message": b.message} for b in broken],
+        }
+
+    def apply_preset(self, body: ApplyBody) -> object:
+        """The page's changes after applying a preset: the preset replaces the
+        sections it contains, pending changes elsewhere stay. Writes nothing."""
+        preset = self.presets.get(body.name)
+        kept = [c for c in self.sent(body) if c.path[0] not in preset.config]
+        result = kept + preset_changes(preset, self.values([]))
+        return {
+            "changes": [
+                {"path": list(c.path), "unset": True}
+                if c.unset
+                else {"path": list(c.path), "value": c.value}
+                for c in result
+            ]
+        }
+
+    def save_preset(self, body: SavePresetBody) -> object:
+        config = self.values(self.changes(body))
+        preset = self.presets.save(body.name, body.description, config, overwrite=body.overwrite)
+        return {"name": preset.name}
+
+    def delete_preset(self, body: DeleteBody) -> object:
+        self.presets.delete(body.name)
+        return {}
+
+
+_Endpoint = Callable[[Request], Awaitable[Response]]
+
+
+def _get(handler: Callable[[], object]) -> _Endpoint:
+    async def call(_: Request) -> object:
+        return await run_in_threadpool(handler)
+
+    return _answer(call)
+
+
+def _post[B: _Body](handler: Callable[[B], object], body_type: type[B]) -> _Endpoint:
+    async def call(request: Request) -> object:
+        body = body_type.model_validate_json(await request.body())
+        return await run_in_threadpool(handler, body)
+
+    return _answer(call)
+
+
+def _answer(call: Callable[[Request], Awaitable[object]]) -> _Endpoint:
+    """The JSON answer of `call`, or what went wrong as a status and message."""
+
+    async def endpoint(request: Request) -> Response:
+        try:
+            return JSONResponse(await call(request))
+        except ValidationError:
+            return _error(400, "request", "the request is not understood")
+        except InvalidChanges as exc:
+            return _error(422, "invalid", str(exc), issues=_issues(exc.issues))
+        except EditConflict as exc:
+            return _error(409, "conflict", str(exc))
+        except PartialSave as exc:
+            return _error(409, "partial", str(exc))
+        except PresetExists as exc:
+            return _error(409, "exists", str(exc))
+        except PresetError as exc:
+            return _error(400, "preset", str(exc))
+        except (HarnessError, OSError) as exc:
+            return _error(422, "config", str(exc))
+
+    return endpoint
+
+
+async def _index(_: Request) -> Response:
+    return FileResponse(STATIC_DIR / "index.html")
+
+
+def create_app(
+    project: Path, *, token: str, port: int, presets: PresetStore | None = None
+) -> Starlette:
+    api = _Api(project, presets if presets is not None else PresetStore())
+    routes = [
+        Route("/", _index),
+        Route("/api/form", _get(api.form)),
+        Route("/api/models", _get(api.models)),
+        Route("/api/config", _get(api.config)),
+        Route("/api/config/validate", _post(api.validate, ChangesBody), methods=["POST"]),
+        Route("/api/documents", _get(api.documents)),
+        Route("/api/preview", _post(api.preview, PreviewBody), methods=["POST"]),
+        Route("/api/save", _post(api.save, SaveBody), methods=["POST"]),
+        Route("/api/presets", _get(api.list_presets)),
+        Route("/api/presets/apply", _post(api.apply_preset, ApplyBody), methods=["POST"]),
+        Route("/api/presets/save", _post(api.save_preset, SavePresetBody), methods=["POST"]),
+        Route("/api/presets/delete", _post(api.delete_preset, DeleteBody), methods=["POST"]),
+        Mount("/static", StaticFiles(directory=STATIC_DIR)),
+    ]
+    return Starlette(routes=routes, middleware=[Middleware(_Guard, token=token, port=port)])

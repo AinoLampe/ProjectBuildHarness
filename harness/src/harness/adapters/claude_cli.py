@@ -46,6 +46,10 @@ API_CREDENTIAL_ENV_VARS = (
 # `auth status` command the harness relies on.
 MIN_CLAUDE_MAJOR_VERSION = 2
 
+# `claude` lets this variable override `--effort`, so it is removed from a
+# call that has an effort configured (PBH-20).
+EFFORT_ENV_VAR = "CLAUDE_CODE_EFFORT_LEVEL"
+
 _RATE_LIMIT_RETRIES = 3
 _RATE_LIMIT_BACKOFF_BASE_S = 5.0
 
@@ -218,3 +222,18 @@ def preflight_subscription(
             f"subscription — {login_hint}"
         )
     return LoginStatus(version=version, auth_method=auth_method)
+
+
+def require_effort_support(
+    runner: Callable[[list[str]], "subprocess.CompletedProcess[str]"] | None = None,
+    command: list[str] | None = None,
+) -> None:
+    """Raise unless `claude` knows `--effort` (PBH-20). `command` is how its
+    help is asked for, e.g. inside the agent's container."""
+    run = runner if runner is not None else _default_preflight_runner
+    help_proc = _run(run, command or ["claude", "--help"])
+    if help_proc.returncode != 0 or "--effort" not in help_proc.stdout:
+        raise AdapterError(
+            "models.<stage>.effort is set, but this `claude` does not support `--effort` — "
+            "update Claude Code, or remove the effort setting"
+        )

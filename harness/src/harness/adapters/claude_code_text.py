@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import cast
 
 from harness.adapters.claude_cli import (
+    EFFORT_ENV_VAR,
     RATE_LIMIT_RETRIES,
     UsageLimitReached,
     api_error_status,
@@ -68,6 +69,7 @@ class ClaudeCodeTextAdapter:
         process_runner: TextProcessRunner | None = None,
         sleep: Callable[[float], None] = time.sleep,
         environ: Mapping[str, str] | None = None,
+        effort: str | None = None,
     ) -> None:
         self._model = model
         self._max_tokens = max_tokens
@@ -75,6 +77,7 @@ class ClaudeCodeTextAdapter:
         self._runner = process_runner if process_runner is not None else _default_runner(timeout_s)
         self._sleep = sleep
         self._environ = environ
+        self._effort = effort
 
     @property
     def model(self) -> str:
@@ -127,6 +130,7 @@ class ClaudeCodeTextAdapter:
             "--strict-mcp-config",
             "--setting-sources",
             "",
+            *(["--effort", self._effort] if self._effort else []),
         ]
 
     def _env(self) -> dict[str, str]:
@@ -134,6 +138,8 @@ class ClaudeCodeTextAdapter:
         env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(self._max_tokens)
         # no user/project CLAUDE.md memory: only the prompt + declared files
         env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"] = "1"
+        if self._effort:
+            env.pop(EFFORT_ENV_VAR, None)
         return env
 
     def _call_with_retry(self, message: str) -> dict[str, object]:

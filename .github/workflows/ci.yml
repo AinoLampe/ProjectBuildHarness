@@ -10,6 +10,9 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    env:
+      # the settings page's browser tests must run, not be skipped
+      HARNESS_TEST_BROWSER: "1"
     # The Python project lives in harness/, not in the repository root.
     defaults:
       run:
@@ -32,6 +35,8 @@ jobs:
         run: uv run pyright
       - name: Build the default container image
         run: docker build -t harness.invalid/devcontainer:latest docker/devcontainer
+      - name: Install the browser for the settings page tests
+        run: uv run playwright install --with-deps chromium
       - name: pytest
         run: uv run pytest
 
@@ -43,6 +48,7 @@ jobs:
     env:
       # start the installed `claude` in the tests; without credentials
       HARNESS_TEST_CLAUDE_CLI: "1"
+      HARNESS_TEST_BROWSER: "1"
     steps:
       - uses: actions/checkout@v7
       - name: Install uv
@@ -55,6 +61,8 @@ jobs:
         run: uv sync --all-groups
       - name: Install Claude Code (provides claude.cmd)
         run: npm install -g @anthropic-ai/claude-code@2
+      - name: Install the browser for the settings page tests
+        run: uv run playwright install chromium
       - name: pytest
         # coverage: some code only runs here (the job objects)
         run: uv run pytest -rs --cov=harness --cov-report=term

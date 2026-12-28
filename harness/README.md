@@ -1,5 +1,8 @@
 # ai-harness
 
+`harness ui --project <dir>` edits a project's settings on a local web page; see
+[docs/settings-ui.md](docs/settings-ui.md).
+
 ## Supported systems
 
 Linux and Windows are supported; CI runs the tests on both. macOS is expected to work but is
@@ -33,3 +36,9 @@ Tests that are skipped on Windows: those that start Linux containers (the runner
 none), linked folders inside containers, file names that are not valid Unicode, and tests
 that need POSIX user ids or a current-directory symbolic link. Real model calls are not made
 in CI on any system, so **a run with a real model on Windows has not been tried**.
+
+## Browser tests
+
+The settings page is tested in a real browser. Install it once with
+`uv run playwright install chromium`; without it those tests are skipped, unless
+`HARNESS_TEST_BROWSER=1` requires them.

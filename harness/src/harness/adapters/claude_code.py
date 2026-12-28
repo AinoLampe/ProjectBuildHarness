@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import cast
 
 from harness.adapters.claude_cli import (
+    EFFORT_ENV_VAR,
     RATE_LIMIT_RETRIES,
     UsageLimitReached,
     api_error_status,
@@ -145,13 +146,11 @@ def _make_default_process_runner(timeout_s: float, *, subscription: bool = False
     environment, so `claude` uses the subscription login (PBH-3)."""
 
     def runner(command: list[str], cwd: Path, stdin: str) -> "subprocess.CompletedProcess[str]":
-        return run_process(
-            command,
-            cwd=cwd,
-            input=stdin,
-            timeout=timeout_s,
-            env=scrubbed_env() if subscription else None,
-        )
+        env = scrubbed_env() if subscription else None
+        if "--effort" in command:
+            env = dict(os.environ) if env is None else env
+            env.pop(EFFORT_ENV_VAR, None)
+        return run_process(command, cwd=cwd, input=stdin, timeout=timeout_s, env=env)
 
     return runner
 
@@ -208,6 +207,9 @@ class ClaudeCodeAdapter:
     # `UsageLimitReached` (short rate limits are retried with backoff first).
     subscription: bool = False
     sleep: Callable[[float], None] = time.sleep
+    # Reasoning effort per role (PBH-20); `None` adds no option.
+    implement_effort: str | None = None
+    review_effort: str | None = None
 
     def __post_init__(self) -> None:
         if self.agent_in_container and self.sandbox is None:
@@ -245,6 +247,8 @@ class ClaudeCodeAdapter:
             "--output-format",
             "json",
         ]
+        if self.implement_effort:
+            command += ["--effort", self.implement_effort]
         completed = self._invoke(command, prompt, workdir, sandbox)
         envelope = self._parse_json_or_raise(completed.stdout)
 
@@ -277,6 +281,8 @@ class ClaudeCodeAdapter:
             "--output-format",
             "json",
         ]
+        if self.review_effort:
+            command += ["--effort", self.review_effort]
         if denied := _read_deny_rules(self.project_root):
             command += ["--disallowedTools", ",".join(denied)]
         completed = self._invoke(command, prompt, self.project_root)

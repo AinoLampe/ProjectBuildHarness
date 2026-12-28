@@ -47,8 +47,8 @@ def test_informational_guard_prices_known_models_and_counts_unknown_aliases_as_z
     unknown = guard.record_usage("opus", input_tokens=1_000_000, output_tokens=1_000_000)
     assert unknown.cost_usd == 0.0  # alias without a rate: no ConfigError
     known = guard.record_usage("claude-haiku-4-5", input_tokens=1_000_000, output_tokens=0)
-    assert known.cost_usd == pytest.approx(0.8)
-    assert guard.total_spent_usd == pytest.approx(0.8)
+    assert known.cost_usd == pytest.approx(1.0)
+    assert guard.total_spent_usd == pytest.approx(1.0)
     assert known.warned is False
 
 

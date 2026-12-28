@@ -1,0 +1,11 @@
+name: API – low cost
+description: API key; Claude Sonnet 5.6 and Haiku 5.5 with a smaller budget per run.
+config:
+  runtime: { backend: api }
+  models:
+    concept: { provider: anthropic, model: claude-sonnet-5-6 }
+    guidelines: { provider: anthropic, model: claude-haiku-5-5 }
+    tickets: { provider: anthropic, model: claude-sonnet-5-6 }
+    implement: { agent: claude-code, model: claude-sonnet-5-6, effort: low }
+    review: { agent: claude-code, model: claude-sonnet-5-6, effort: medium }
+  budget: { max_usd_per_run: 10, warn_at_usd: 6 }

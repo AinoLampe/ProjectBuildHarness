@@ -242,3 +242,13 @@
 - **Conflict:** The in-container smoke test needs Docker, the image with claude, and a key
 - **Resolution:** tests/contract/test_claude_code_in_container_smoke.py skips unless docker run <image> claude --version succeeds and ANTHROPIC_API_KEY is set; it was skipped in this environment (no Docker daemon)
 - **Reasoning:** Gated like the other real-adapter smoke tests (guidelines 4.2); real in-container execution is therefore unverified here
+
+## 2026-12-28 — PBH-19
+- **Conflict:** `RATE_TABLE` had outdated prices (Opus 4.8 $15/$75, Haiku 4.5 $0.80/$4 per million tokens)
+- **Resolution:** `RATE_TABLE` is derived from `models_catalog.py`, checked against Anthropic's pricing page on this date: Opus 4.8 is $5/$25, Haiku 4.5 $1/$5. A price that depends on the prompt size is stored as the higher one
+- **Reasoning:** This changes when `max_usd_per_run` stops a run: later with Opus 4.8, slightly earlier with Haiku 4.5. `budget.model_rates` still overrides the defaults
+
+## 2026-12-28 — PBH-21
+- **Conflict:** The subtask names `ruamel.yaml` for writing the config
+- **Resolution:** `config_store.py` rewrites only the text of the edited keys, at the positions PyYAML reports; no new dependency
+- **Reasoning:** `ruamel.yaml` moves comments when keys are added or removed and reads YAML 1.2, while `load_config` reads 1.1. Splicing keeps every untouched byte, and the result is parsed with the harness's own parser before it is written

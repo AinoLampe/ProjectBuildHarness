@@ -1,15 +1,15 @@
 """Pure cost accounting and budget guard (concept §14). No IO, no clock, no
 logging — the orchestrator routes warn/halt events to the journal.
 
-**Pricing must be verified at run time.** The autonomous-usage billing model
-changed mid-2026 (concept §1); `RATE_TABLE` below is a placeholder snapshot,
-not a guarantee of current pricing.
+Default prices come from `models_catalog`, which records when they were last
+checked; `budget.model_rates` overrides them.
 """
 
 import threading
 from dataclasses import dataclass
 
 from harness.core.errors import BudgetExceeded, ConfigError
+from harness.models_catalog import MODELS
 
 
 @dataclass(frozen=True)
@@ -21,9 +21,7 @@ class ModelRate:
 
 
 RATE_TABLE: dict[str, ModelRate] = {
-    "claude-opus-4-8": ModelRate(input_per_mtok_usd=15.0, output_per_mtok_usd=75.0),
-    "claude-sonnet-4-6": ModelRate(input_per_mtok_usd=3.0, output_per_mtok_usd=15.0),
-    "claude-haiku-4-5": ModelRate(input_per_mtok_usd=0.8, output_per_mtok_usd=4.0),
+    model.id: ModelRate(model.input_per_mtok_usd, model.output_per_mtok_usd) for model in MODELS
 }
 
 

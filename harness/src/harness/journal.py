@@ -55,6 +55,8 @@ class RunLogEntry(BaseModel):
     output_tokens: int
     estimated_cost_usd: float
     wall_time_s: float
+    # the configured reasoning effort of the call (PBH-20), `None` when unset
+    effort: str | None = None
     artifact_hashes: dict[str, str] = {}
     event: str | None = None
     increment: str | None = None

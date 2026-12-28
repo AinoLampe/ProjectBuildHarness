@@ -89,7 +89,12 @@ class _StreamLike(Protocol):
 
 class _MessagesApiLike(Protocol):
     def stream(
-        self, *, model: str, max_tokens: int, messages: list[dict[str, str]]
+        self,
+        *,
+        model: str,
+        max_tokens: int,
+        messages: list[dict[str, str]],
+        output_config: dict[str, str] = ...,
     ) -> AbstractContextManager[_StreamLike]: ...
 
 
@@ -108,15 +113,17 @@ class AnthropicTextAdapter:
         model: str,
         max_tokens: int = DEFAULT_MAX_TOKENS,
         sleep: Callable[[float], None] = time.sleep,
+        effort: str | None = None,
     ) -> None:
         self._client = client
         self._model = model
         self._max_tokens = max_tokens
         self._sleep = sleep
+        self._effort = effort
 
     @classmethod
     def from_api_key(
-        cls, model: str, max_tokens: int = DEFAULT_MAX_TOKENS
+        cls, model: str, max_tokens: int = DEFAULT_MAX_TOKENS, effort: str | None = None
     ) -> "AnthropicTextAdapter":
         """Build a real adapter authenticated via `ANTHROPIC_API_KEY` (or
         whatever credential the installed SDK resolves by default)."""
@@ -124,7 +131,7 @@ class AnthropicTextAdapter:
         # content-block union type isn't a literal match (some blocks lack `.text`,
         # handled defensively in `generate()`); cast at this one true boundary.
         client = cast(_AnthropicClientLike, anthropic.Anthropic())
-        return cls(client, model, max_tokens)
+        return cls(client, model, max_tokens, effort=effort)
 
     def generate(
         self,
@@ -155,6 +162,10 @@ class AnthropicTextAdapter:
         return GenerationResult(text=text, usage=usage)
 
     def _create_with_retry(self, content: str) -> _MessageLike:
+        # only sent when configured, so other calls stay as they were (PBH-20)
+        extra: dict[str, dict[str, str]] = (
+            {"output_config": {"effort": self._effort}} if self._effort else {}
+        )
         for attempt in range(_MAX_ATTEMPTS):
             try:
                 # streamed: the SDK refuses a high max_tokens otherwise (PBH-50)
@@ -162,6 +173,7 @@ class AnthropicTextAdapter:
                     model=self._model,
                     max_tokens=self._max_tokens,
                     messages=[{"role": "user", "content": content}],
+                    **extra,
                 ) as stream:
                     message = stream.get_final_message()
                 # the SDK returns what it has when the stream just ends early
