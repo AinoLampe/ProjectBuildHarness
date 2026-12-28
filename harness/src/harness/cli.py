@@ -35,6 +35,7 @@ from harness.core.errors import (
     DagCycleError,
     DagReferenceError,
     GateRejected,
+    HarnessError,
     SandboxSetupError,
     StageError,
 )
@@ -482,6 +483,25 @@ def run(
 
     if result.warnings:
         raise typer.Exit(code=4)
+
+
+@app.command(name="ui")
+def ui_command(
+    project: Path = typer.Option(..., "--project", help="Project folder root."),
+    port: int = typer.Option(0, "--port", min=0, max=65535, help="0 picks a free port."),
+    no_browser: bool = typer.Option(False, "--no-browser", help="Only print the address."),
+) -> None:
+    """Edit the project's settings on a local web page."""
+    # imported here: the other commands do not need the web server
+    from harness.ui.server import serve
+
+    try:
+        serve(project, port=port, open_browser=not no_browser, echo=typer.echo)
+    except HarnessError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    except KeyboardInterrupt:
+        pass
 
 
 @app.command()

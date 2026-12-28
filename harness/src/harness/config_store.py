@@ -91,6 +91,13 @@ def preview(path: Path, changes: Sequence[Change]) -> Preview:
     return Preview(diff_text(path.name, old, new), issues, new)
 
 
+def values_after(path: Path, changes: Sequence[Change]) -> dict[str, object]:
+    """What the file would set after the changes; `ConfigError` for broken YAML."""
+    if not changes and not path.exists():
+        return {}
+    return _mapping(parse_config_yaml(preview(path, changes).text, path)) or {}
+
+
 def save(path: Path, changes: Sequence[Change], expected: str | None) -> str:
     """Apply the changes to the file that was loaded with the fingerprint
     `expected` and return the new one. Raises `EditConflict`, `InvalidChanges`
