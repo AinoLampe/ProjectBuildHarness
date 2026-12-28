@@ -1,7 +1,7 @@
 # The settings page
 
 `harness ui --project <dir>` opens a page in your browser to edit the project's
-`harness.config.yaml`. The files stay the source of truth: you can still edit
+`harness.config.yaml`, `requirements.md` and `instructions.md`. The files stay the source of truth: you can still edit
 them by hand, and the CLI reads them as before.
 
 ```bash
@@ -17,6 +17,7 @@ Ctrl+C.
 
 | Group | Content |
 |---|---|
+| Requirements | The text of `requirements.md` and `instructions.md` |
 | Models | How Claude is reached (subscription or API key); model, reasoning effort and maximum output per stage |
 | Budget | Limit and warning per run (not enforced with a subscription), model prices |
 | Approvals | Where the harness waits for your approval; rounds of questions |
@@ -40,7 +41,19 @@ changed elsewhere after the page loaded it, nothing is written; you can reload
 the file and keep your entries.
 
 In a project without `harness.config.yaml`, the page first asks for a project
-name and offers a preset.
+name, offers a preset and asks for your requirements.
+
+## Requirements and instructions
+
+Both are edited as plain text and saved like the settings: shown as a difference
+first, refused if the file changed on disk, with the file's line endings kept.
+The page reads and writes only these two files.
+
+If a run has already started an increment, saving changed requirements asks
+first: the next `harness run` archives the current spec and progress and starts a
+new increment, and open escalations stop that run until you resolve them.
+Changing only `instructions.md` does not start a new increment or generate
+approved stages again.
 
 ## Presets
 

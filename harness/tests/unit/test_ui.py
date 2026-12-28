@@ -80,11 +80,11 @@ def test_reading_and_saving_the_config(client: TestClient, project: Path) -> Non
     loaded = client.get("/api/config").json()
     assert loaded["exists"] and not loaded["issues"]
 
-    preview = client.post("/api/config/preview", json={"changes": [CHANGE]}).json()
+    preview = client.post("/api/preview", json={"changes": [CHANGE]}).json()
     assert "max_usd_per_run: 40" in preview["diff"] and preview["issues"] == []
     assert client.post("/api/config/validate", json={"changes": [CHANGE]}).json() == {"issues": []}
     saved = client.post(
-        "/api/config/save", json={"changes": [CHANGE], "fingerprint": loaded["fingerprint"]}
+        "/api/save", json={"changes": [CHANGE], "fingerprint": loaded["fingerprint"]}
     )
 
     assert saved.status_code == 200
@@ -98,9 +98,7 @@ def test_validation_errors_name_the_field(client: TestClient, project: Path) -> 
     changes = [{"path": ["budget", "max_usd_per_run"], "value": -1}]
 
     validated = client.post("/api/config/validate", json={"changes": changes}).json()
-    saved = client.post(
-        "/api/config/save", json={"changes": changes, "fingerprint": fingerprint(client)}
-    )
+    saved = client.post("/api/save", json={"changes": changes, "fingerprint": fingerprint(client)})
 
     assert validated["issues"][0]["field"] == "budget.max_usd_per_run"
     assert saved.status_code == 422
@@ -113,7 +111,7 @@ def test_a_file_changed_elsewhere_is_not_overwritten(client: TestClient, project
     path = project / "harness.config.yaml"
     path.write_text(CONFIG + "# by hand\n", encoding="utf-8")
 
-    saved = client.post("/api/config/save", json={"changes": [CHANGE], "fingerprint": before})
+    saved = client.post("/api/save", json={"changes": [CHANGE], "fingerprint": before})
 
     assert saved.status_code == 409 and saved.json()["kind"] == "conflict"
     assert path.read_text(encoding="utf-8") == CONFIG + "# by hand\n"
@@ -123,7 +121,7 @@ def test_broken_yaml_is_reported_with_its_line(client: TestClient, project: Path
     (project / "harness.config.yaml").write_text("models: [\n", encoding="utf-8")
 
     loaded = client.get("/api/config").json()
-    preview = client.post("/api/config/preview", json={"changes": [CHANGE]})
+    preview = client.post("/api/preview", json={"changes": [CHANGE]})
 
     assert "line" in loaded["yaml_error"]
     assert preview.status_code == 422 and "line" in preview.json()["error"]
@@ -152,9 +150,7 @@ def test_a_new_project_gets_the_unused_required_fields(tmp_path: Path) -> None:
         },
     ).json()
 
-    saved = client.post(
-        "/api/config/save", json={"changes": applied["changes"], "fingerprint": None}
-    )
+    saved = client.post("/api/save", json={"changes": applied["changes"], "fingerprint": None})
 
     assert saved.status_code == 200, saved.json()
     config = load_config(folder / "harness.config.yaml")
@@ -196,7 +192,7 @@ def test_foreign_requests_are_rejected_and_change_nothing(
 ) -> None:
     body = {"changes": [CHANGE], "fingerprint": fingerprint(client)}
 
-    response = client.post("/api/config/save", json=body, headers=headers)
+    response = client.post("/api/save", json=body, headers=headers)
 
     assert response.status_code == status
     assert (project / "harness.config.yaml").read_text(encoding="utf-8") == CONFIG

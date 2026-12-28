@@ -1,13 +1,17 @@
 """The settings page in a real browser (PBH-24)."""
 
+import hashlib
 import re
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from playwright.sync_api import Dialog, Locator, Page, expect
 
 from harness.config import load_config
+from harness.folder import ProjectFolder
+from harness.journal import IncrementRecord, write_increment
 
 CONFIG = """\
 project: { name: a, root: ., requirements: requirements.md }
@@ -291,3 +295,90 @@ def test_a_new_project_is_set_up_with_the_page(
     expect(page.locator("#setup")).to_have_count(0)
     config = load_config(folder / "harness.config.yaml")
     assert config.project.name == "fresh" and config.budget.max_usd_per_run == 10
+
+
+def document(page: Page, name: str) -> Locator:
+    return page.locator(f"#doc-{name}")
+
+
+def start_increment(project: Path, text: str) -> None:
+    """As a run leaves it: the increment holds the hash of the requirements."""
+    folder = ProjectFolder(project)
+    record = IncrementRecord(
+        id="inc-0001",
+        requirements_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        started_at=datetime.now(UTC),
+    )
+    write_increment(folder, record)
+
+
+def test_both_texts_are_created_and_changed(settings: Page, project: Path) -> None:
+    group(settings, "Requirements")
+    document(settings, "requirements").fill("Grüße aus Köln.\n- ü\n")
+    document(settings, "instructions").fill("Be brief.")
+    expect(settings.locator("#status")).to_have_text("2 unsaved changes")
+    settings.get_by_role("button", name="Review changes").click()
+    expect(settings.locator("pre.diff").first).to_contain_text("Köln")
+    settings.get_by_role("button", name="Close").click()
+    save(settings)
+
+    assert (project / "requirements.md").read_bytes() == "Grüße aus Köln.\n- ü\n".encode()
+    assert (project / "instructions.md").read_text(encoding="utf-8") == "Be brief."
+    assert (project / "harness.config.yaml").read_text(encoding="utf-8") == CONFIG
+
+
+def test_a_new_increment_is_announced_before_saving(
+    page: Page, project: Path, serve: Callable[[Path], str]
+) -> None:
+    (project / "requirements.md").write_bytes(b"one\r\ntwo\r\n")
+    start_increment(project, "one\ntwo\n")
+    page.goto(serve(project))
+    group(page, "Requirements")
+    asked: list[str] = []
+
+    def refuse(dialog: Dialog) -> None:
+        asked.append(dialog.message)
+        dialog.dismiss()
+
+    document(page, "requirements").fill("one\nthree\n")
+    page.once("dialog", refuse)
+    page.get_by_role("button", name="Save", exact=True).click()
+    expect(page.get_by_role("button", name="Save", exact=True)).to_be_enabled()
+
+    assert "new increment" in asked[0]
+    assert (project / "requirements.md").read_bytes() == b"one\r\ntwo\r\n"
+    page.once("dialog", lambda dialog: dialog.accept())
+    save(page)
+    assert (project / "requirements.md").read_bytes() == b"one\r\nthree\r\n"
+
+
+def test_a_conflicting_text_keeps_both_sides(settings: Page, project: Path) -> None:
+    group(settings, "Requirements")
+    document(settings, "requirements").fill("mine")
+    group(settings, "Budget")
+    field(settings, "budget.max_usd_per_run").fill("30")
+    (project / "requirements.md").write_text("theirs", encoding="utf-8")
+
+    settings.get_by_role("button", name="Save", exact=True).click()
+
+    expect(settings.locator("#banner")).to_contain_text("changed elsewhere")
+    assert (project / "requirements.md").read_text(encoding="utf-8") == "theirs"
+    assert (project / "harness.config.yaml").read_text(encoding="utf-8") == CONFIG
+    expect(document(settings, "requirements")).to_have_value("mine")
+
+
+def test_an_empty_folder_is_made_ready_for_a_run(
+    page: Page, tmp_path: Path, serve: Callable[[Path], str]
+) -> None:
+    folder = tmp_path / "empty"
+    folder.mkdir()
+    page.goto(serve(folder))
+    expect(page.locator('[data-empty="requirements"]').first).to_contain_text("empty")
+
+    field(page, "project.name").fill("fresh")
+    apply_preset(page, "Subscription – balanced", "#setup-preset")
+    page.locator("#setup-requirements").fill("A calculator.")
+    save(page)
+
+    assert load_config(folder / "harness.config.yaml").project.name == "fresh"
+    assert (folder / "requirements.md").read_text(encoding="utf-8") == "A calculator."

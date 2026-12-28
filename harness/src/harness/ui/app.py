@@ -9,6 +9,7 @@ was printed at start. No key or token value is returned or logged.
 
 import secrets
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
 from pathlib import Path
 from typing import cast
 
@@ -26,9 +27,12 @@ from starlette.types import ASGIApp
 from harness import config_store
 from harness.config_store import Change, InvalidChanges
 from harness.core.errors import HarnessError
-from harness.file_store import EditConflict
+from harness.file_store import EditConflict, write_unchanged_since
+from harness.folder import ProjectFolder
+from harness.journal import read_increment
 from harness.models_catalog import CLAUDE_CODE_ALIASES, MODELS
 from harness.presets import PresetError, PresetExists, PresetStore, preset_changes
+from harness.ui import documents
 from harness.ui.form import form_definition
 
 TOKEN_HEADER = "x-harness-token"
@@ -56,7 +60,17 @@ class ChangesBody(_Body):
     changes: list[ChangeBody] = []
 
 
-class SaveBody(ChangesBody):
+class DocumentBody(_Body):
+    name: documents.DocumentName
+    text: str
+    fingerprint: str | None
+
+
+class PreviewBody(ChangesBody):
+    documents: list[DocumentBody] = []
+
+
+class SaveBody(PreviewBody):
     fingerprint: str | None
 
 
@@ -171,13 +185,44 @@ class _Api:
     def validate(self, body: ChangesBody) -> object:
         return {"issues": _issues(config_store.preview(self.path, self.changes(body)).issues)}
 
-    def preview(self, body: ChangesBody) -> object:
-        result = config_store.preview(self.path, self.changes(body))
-        return {"diff": result.diff, "issues": _issues(result.issues)}
+    def edits(self, body: PreviewBody) -> list[documents.Edit]:
+        return [documents.Edit(d.name, d.text, d.fingerprint) for d in body.documents]
+
+    def documents(self) -> object:
+        increment = read_increment(ProjectFolder(self.project))
+        return {
+            "documents": [asdict(documents.load(self.project, n)) for n in documents.NAMES],
+            "increment": increment.id if increment else None,
+        }
+
+    def preview(self, body: PreviewBody) -> object:
+        """What saving would change. Writes nothing."""
+        diff, issues = "", []
+        if body.changes:
+            result = config_store.preview(self.path, self.changes(body))
+            diff, issues = result.diff, _issues(result.issues)
+        edits = self.edits(body)
+        texts = [(e.name, documents.diff(self.project, e)) for e in edits]
+        return {
+            "diff": diff,
+            "issues": issues,
+            "documents": [{"name": name, "diff": text} for name, text in texts if text],
+            "new_increment": any(documents.starts_new_increment(self.project, e) for e in edits),
+        }
 
     def save(self, body: SaveBody) -> object:
-        changes = self.changes(body)
-        return {"fingerprint": config_store.save(self.path, changes, body.fingerprint)}
+        # every file is checked before the first one is written
+        edits = self.edits(body)
+        contents = [(e, documents.new_content(self.project, e)) for e in edits]
+        result: dict[str, object] = {}
+        if body.changes:
+            changes = self.changes(body)
+            result["fingerprint"] = config_store.save(self.path, changes, body.fingerprint)
+        for edit, content in contents:
+            if content is not None:
+                path = documents.path_of(self.project, edit.name)
+                write_unchanged_since(path, content, edit.expected)
+        return result
 
     def list_presets(self) -> object:
         presets, broken = self.presets.list()
@@ -268,8 +313,9 @@ def create_app(
         Route("/api/models", _get(api.models)),
         Route("/api/config", _get(api.config)),
         Route("/api/config/validate", _post(api.validate, ChangesBody), methods=["POST"]),
-        Route("/api/config/preview", _post(api.preview, ChangesBody), methods=["POST"]),
-        Route("/api/config/save", _post(api.save, SaveBody), methods=["POST"]),
+        Route("/api/documents", _get(api.documents)),
+        Route("/api/preview", _post(api.preview, PreviewBody), methods=["POST"]),
+        Route("/api/save", _post(api.save, SaveBody), methods=["POST"]),
         Route("/api/presets", _get(api.list_presets)),
         Route("/api/presets/apply", _post(api.apply_preset, ApplyBody), methods=["POST"]),
         Route("/api/presets/save", _post(api.save_preset, SavePresetBody), methods=["POST"]),

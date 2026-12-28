@@ -38,6 +38,7 @@ class Stage:
 
 
 GROUPS = {
+    "requirements": "Requirements",
     "models": "Models",
     "budget": "Budget",
     "approvals": "Approvals",

@@ -18,6 +18,9 @@ const state = {
   group: "models",
   presets: [],
   brokenPresets: [],
+  documents: [], // the text files as on disk
+  increment: null,
+  texts: new Map(), // name -> edited text, while it differs from the file
 };
 let updates = []; // functions that bring one part of the page up to date
 let slots = []; // {path: "a.b", element, group} where an issue can be shown
@@ -156,7 +159,10 @@ function changes() {
   return result;
 }
 
-const dirty = () => state.pending.size > 0;
+const dirty = () => state.pending.size > 0 || state.texts.size > 0;
+
+const editedDocuments = () => state.documents.filter((d) => state.texts.has(d.name))
+  .map((d) => ({ name: d.name, text: state.texts.get(d.name), fingerprint: d.fingerprint }));
 
 // ---- validation and status -------------------------------------------------
 
@@ -175,7 +181,7 @@ async function validate() {
   if (state.config.yaml_error) return;
   let issues;
   try {
-    if (dirty()) issues = (await api("/api/config/validate", { changes: changes() })).issues;
+    if (state.pending.size) issues = (await api("/api/config/validate", { changes: changes() })).issues;
     else issues = state.config.issues;
   } catch (error) {
     issues = [{ field: "", message: error.message }];
@@ -219,7 +225,7 @@ function banner(general) {
   }
   if (state.conflict) {
     items.push(el("div", {},
-      "The file was changed elsewhere after this page loaded it. Nothing was saved. ",
+      "A file was changed elsewhere after this page loaded it. Nothing was saved. ",
       reload(true, "Reload the file and keep my entries"), " ",
       reload(false, "Discard my entries")));
   }
@@ -239,12 +245,13 @@ function banner(general) {
 function refresh() {
   for (const update of updates) update();
   banner(showIssues());
-  const count = state.pending.size;
-  const errors = state.issues.length > 0;
+  const count = state.pending.size + state.texts.size;
+  // a text can be saved whatever is wrong with the settings
+  const errors = state.pending.size > 0 && state.issues.length > 0;
   $("status").textContent = count
     ? `${count} unsaved change${count === 1 ? "" : "s"}${errors ? " – correct the errors" : ""}`
     : "No unsaved changes";
-  const broken = Boolean(state.config.yaml_error);
+  const broken = Boolean(state.config.yaml_error) && state.pending.size > 0;
   $("discard").disabled = !count;
   $("review").disabled = !count || broken;
   $("save").disabled = !count || errors || broken;
@@ -689,7 +696,42 @@ function setup() {
     el("p", {}, "There is no harness.config.yaml yet. Enter a name, apply a preset, " +
       "adjust what you like and save."),
     fieldBlock(name, "setup"),
-    el("div", { class: "row" }, menu, apply, description));
+    el("div", { class: "row" }, menu, apply, description),
+    documentBlock(state.documents.find((d) => d.name === "requirements"), "setup-requirements"));
+}
+
+// ---- requirements and instructions -----------------------------------------
+
+const DOCUMENTS = {
+  requirements: ["Requirements (requirements.md)",
+    "What should be built, in your own words. The harness starts from this text."],
+  instructions: ["Instructions (instructions.md)",
+    "Optional rules for how to work. Changing only this does not start a new increment " +
+    "or generate approved stages again."],
+};
+
+function documentBlock(document_, id) {
+  const [label, help] = DOCUMENTS[document_.name];
+  const name = document_.name;
+  const stored = () => state.documents.find((d) => d.name === name);
+  const area = el("textarea", { id, rows: 14, "data-document": name,
+    disabled: Boolean(document_.error) });
+  area.addEventListener("input", () => {
+    if (area.value === stored().text) state.texts.delete(name);
+    else state.texts.set(name, area.value);
+    changed();
+  });
+  const empty = el("div", { class: "hint", "data-empty": name });
+  updates.push(() => {
+    const text = state.texts.get(name) ?? stored().text;
+    if (document.activeElement !== area) area.value = text;
+    area.classList.toggle("changed", state.texts.has(name));
+    empty.textContent = name === "requirements" && !text.trim()
+      ? "requirements.md is empty. `harness run` needs your requirements." : "";
+  });
+  return el("div", { class: "field" }, el("label", { for: id }, label), area,
+    el("div", { class: "hint" }, help), empty,
+    el("div", { class: "error" }, document_.error || ""));
 }
 
 // ---- page -----------------------------------------------------------------
@@ -699,6 +741,9 @@ function section(group) {
     !f.path.startsWith("models.*") && f.path !== "runtime.backend" &&
     !f.only_when_creating);
   const nodes = [el("h2", {}, group.label)];
+  if (group.id === "requirements") {
+    nodes.push(...state.documents.map((d) => documentBlock(d, `doc-${d.name}`)));
+  }
   if (group.id === "models") nodes.push(...modelsSection());
   if (group.id === "budget") {
     const notice = el("p", { class: "notice" },
@@ -753,11 +798,20 @@ function build() {
 async function load(keepEntries) {
   try {
     state.config = await api("/api/config");
+    const result = await api("/api/documents");
+    state.documents = result.documents;
+    state.increment = result.increment;
   } catch (error) {
     $("banner").replaceChildren(el("div", {}, error.message));
     return;
   }
-  if (!keepEntries) state.pending.clear();
+  if (!keepEntries) {
+    state.pending.clear();
+    state.texts.clear();
+  }
+  for (const { name, text } of state.documents) {
+    if (state.texts.get(name) === text) state.texts.delete(name);
+  }
   state.conflict = false;
   state.message = "";
   state.issues = state.config.issues;
@@ -783,23 +837,47 @@ const fail = (error) => {
   refresh();
 };
 
+// what would be written; the settings only when some were changed
+const edits = () => ({
+  changes: state.pending.size ? changes() : [],
+  documents: editedDocuments(),
+});
+
+function diffBlock(title, text) {
+  const lines = text.split("\n").map((line) => {
+    const kind = /^\+(?!\+\+)/.test(line) ? "add" : /^-(?!--)/.test(line) ? "del" : "";
+    return el("span", { class: kind }, `${line}\n`);
+  });
+  return [el("h3", {}, title), el("pre", { class: "diff" }, ...lines)];
+}
+
 async function review() {
   try {
-    const result = await api("/api/config/preview", { changes: changes() });
-    const diff = el("pre", { class: "diff" }, ...result.diff.split("\n").map((line) => {
-      const kind = /^\+(?!\+\+)/.test(line) ? "add" : /^-(?!--)/.test(line) ? "del" : "";
-      return el("span", { class: kind }, `${line}\n`);
-    }));
-    dialog("Changes to harness.config.yaml", [diff], []);
+    const result = await api("/api/preview", edits());
+    const blocks = result.diff ? diffBlock("harness.config.yaml", result.diff) : [];
+    for (const { name, diff } of result.documents) blocks.push(...diffBlock(`${name}.md`, diff));
+    dialog("Changes", blocks.length ? blocks : [el("p", {}, "Nothing would change.")], []);
   } catch (error) {
     fail(error);
   }
 }
 
+const NEW_INCREMENT = "You changed the requirements. The next `harness run` starts a new " +
+  "increment: the current spec and progress are archived. Open escalations stop that run " +
+  "until you resolve them. Save?";
+
 async function save() {
   $("save").disabled = true;
+  const body = { ...edits(), fingerprint: state.config.fingerprint };
   try {
-    await api("/api/config/save", { changes: changes(), fingerprint: state.config.fingerprint });
+    if (state.texts.has("requirements") && state.increment) {
+      const result = await api("/api/preview", edits());
+      if (result.new_increment && !confirm(NEW_INCREMENT)) {
+        refresh();
+        return;
+      }
+    }
+    await api("/api/save", body);
   } catch (error) {
     fail(error);
     return;
