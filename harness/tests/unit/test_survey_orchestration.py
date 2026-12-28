@@ -35,7 +35,9 @@ def test_greenfield_survey_is_never_gated_interactively(tmp_path: Path) -> None:
         tmp_path, config_text=INTERACTIVE_SURVEY
     )
     shown: list[str] = []
-    orchestrator.gate_io = lambda artifact: (shown.append(artifact), GateResponse("approve"))[1]
+    orchestrator.gate_io = lambda artifact: (shown.append(artifact.text), GateResponse("approve"))[
+        1
+    ]
 
     orchestrator.run()
 
@@ -53,7 +55,9 @@ def test_existing_project_survey_is_gated_logged_and_costed(tmp_path: Path) -> N
     inspector = FakeInspector([inspect_result(cost_usd=0.25)])
     orchestrator.inspector_adapter = inspector
     shown: list[str] = []
-    orchestrator.gate_io = lambda artifact: (shown.append(artifact), GateResponse("approve"))[1]
+    orchestrator.gate_io = lambda artifact: (shown.append(artifact.text), GateResponse("approve"))[
+        1
+    ]
 
     orchestrator.run()
 

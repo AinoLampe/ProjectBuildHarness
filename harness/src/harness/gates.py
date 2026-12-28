@@ -4,6 +4,7 @@ testable without a real terminal."""
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal
 
 from harness.core.errors import GateRejected
@@ -19,18 +20,37 @@ class GateResponse:
     feedback: str | None = None
 
 
-GateIO = Callable[[str], GateResponse]
+@dataclass(frozen=True)
+class ApprovalRequest:
+    """What the user is asked to decide about."""
+
+    text: str
+    stage: str
+    path: Path | None = None
+    # the stage was generated again after a rejection
+    second_attempt: bool = False
+    feedback: str | None = None
+    rejected_text: str | None = None
+    # an approved result that is to be changed (PBH-47)
+    change_reason: str | None = None
+    approved_before: str | None = None
+    # edited files an interrupted stage replaced, and where they are (PBH-78)
+    replaced_edits: tuple[str, ...] = ()
 
 
-def apply_gate(artifact: str, *, policy: GatePolicy, io: GateIO) -> str:
-    """Apply the gate policy to `artifact`, returning the artifact to
+GateIO = Callable[[ApprovalRequest], GateResponse]
+
+
+def apply_gate(request: ApprovalRequest, *, policy: GatePolicy, io: GateIO) -> str:
+    """Apply the gate policy to `request.text`, returning the artifact to
     proceed with (the original, or the edited version). `auto_approve`
     proceeds without consulting `io` at all. A `reject` response raises
     `GateRejected` carrying the feedback."""
+    artifact = request.text
     if policy == "auto_approve":
         return artifact
 
-    response = io(artifact)
+    response = io(request)
 
     if response.decision == "approve":
         return artifact

@@ -26,6 +26,7 @@ from harness.core.clock import Clock, FrozenClock
 from harness.core.errors import ConfigError, StageError
 from harness.editor import edit_text
 from harness.folder import ProjectFolder
+from harness.gates import ApprovalRequest
 from harness.journal import read_decisions
 from harness.orchestrator import OrchestratorResult
 from harness.stages.concept import ConceptStage
@@ -298,7 +299,10 @@ def test_interactive_gate_edit_opens_the_editor_and_uses_its_result(
         return "# edited artifact\n"
 
     monkeypatch.setattr(cli_module, "edit_text", fake_edit)
-    response = drive(lambda: interactive_gate_io("# original artifact\n"), input_text="edit\n")
+    response = drive(
+        lambda: interactive_gate_io(ApprovalRequest("# original artifact\n", "concept")),
+        input_text="edit\n",
+    )
     assert seen == ["# original artifact\n"]
     assert response.decision == "edit" and response.edited_artifact == "# edited artifact\n"
 
@@ -308,7 +312,9 @@ def test_an_abandoned_gate_edit_returns_to_the_question(monkeypatch: pytest.Monk
         return None
 
     monkeypatch.setattr(cli_module, "edit_text", abandon)
-    response = drive(lambda: interactive_gate_io("x"), input_text="edit\napprove\n")
+    response = drive(
+        lambda: interactive_gate_io(ApprovalRequest("x", "concept")), input_text="edit\napprove\n"
+    )
     assert response.decision == "approve"
 
 

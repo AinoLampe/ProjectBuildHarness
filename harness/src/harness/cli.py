@@ -12,8 +12,8 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Literal, cast
 
+import click
 import typer
-import yaml
 
 from harness.adapters.anthropic_text import AnthropicTextAdapter
 from harness.adapters.claude_cli import (
@@ -25,66 +25,42 @@ from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.adapters.claude_code_text import ClaudeCodeTextAdapter
 from harness.adapters.text import DEFAULT_MAX_TOKENS, TextStageAdapter
 from harness.budget import RATE_TABLE, BudgetGuard, ModelRate
-from harness.completion import approval_state, unfinished_stages
+from harness.completion import unfinished_stages
 from harness.config import HarnessConfig, ModelRoute, load_config
-from harness.contracts import CheckCommands, InterviewAnswers, InterviewRound, ItemDecision
+from harness.contracts import InterviewAnswers, InterviewRound, ItemDecision
 from harness.core.clock import Clock, SystemClock
 from harness.core.errors import (
     AdapterError,
     ConfigError,
-    DagCycleError,
-    DagReferenceError,
     GateRejected,
     HarnessError,
+    PreflightFailed,
     SandboxSetupError,
     StageError,
 )
-from harness.drift import is_open, latest_drift
 from harness.editor import edit_text
 from harness.folder import ProjectFolder
-from harness.freeze import latest_version
-from harness.gates import GateResponse, apply_gate
+from harness.gates import ApprovalRequest, GateResponse, apply_gate
 from harness.journal import (
     CLOSING_ACTIONS,
     EscalationRecord,
     GateOutcome,
-    ProgressEntry,
-    RoundRecord,
-    RunLogEntry,
     choose_proposal,
     edited_before_rerun,
     latest_escalation_for,
-    latest_gate_outcome,
-    latest_run,
     open_escalations,
-    read_decisions,
-    read_increment,
-    read_merges,
-    read_progress,
-    read_rounds,
     read_run_log,
-    read_sessions,
     record_gate_outcome,
     resolve_escalation,
-    spend_by_stage,
-    spend_total,
 )
-from harness.orchestrator import Orchestrator
+from harness.orchestrator import Orchestrator, OrchestratorResult
+from harness.outcome import RunOutcome, execute
+from harness.phase_activation import PhaseRefused, activate_phase
 from harness.processes import stop_on_signals
 from harness.protected import check_interrupted
 from harness.sandbox import Sandbox
 from harness.stages.concept import check_phasing, sync_phasing
-from harness.stages.implement import (
-    FINAL_ACCEPTANCE_MARKER,
-    acceptance_unit_id,
-    close_unit_id,
-    current_unit_bases,
-    parse_epic_file,
-    parse_ticket_file,
-    plan_parallel_batches,
-)
-from harness.stages.requirements import parse_ambiguity_lines, parse_requirement_lines
-from harness.stages.survey import is_greenfield, read_survey_mode
+from harness.state import GATE_STAGES, ProjectState, gate_artifacts, read_state
 
 app = typer.Typer(help="AI harness for project initialisation.")
 
@@ -106,13 +82,12 @@ def _print_what_the_output_cannot_show() -> None:
 
 
 _STAGE_ARTIFACTS = ("requirements", "concept", "guidelines", "tickets", "implement")
-# the stages with an approval, which `harness gate` can answer
-_GATE_STAGES = ("requirements", "survey", "concept", "guidelines", "tickets")
 
 
-def interactive_gate_io(artifact: str) -> GateResponse:
+def interactive_gate_io(request: ApprovalRequest) -> GateResponse:
     """Ask until there is a usable answer: a typing error or an abandoned edit
     must not reject the result, which would pay for a new one (PBH-53)."""
+    artifact = request.text
     typer.echo(artifact)
     while True:
         decision = typer.prompt("approve / edit / reject").strip().lower()
@@ -275,7 +250,7 @@ def preflight_backend(config: HarnessConfig, environ: Mapping[str, str] | None =
                 )
     except AdapterError as exc:
         typer.echo(f"Preflight failed (runtime.backend: claude_subscription): {exc}", err=True)
-        raise typer.Exit(code=1) from exc
+        raise typer.Exit(code=1) from PreflightFailed(str(exc))
 
 
 def preflight_effort(folder: ProjectFolder, config: HarnessConfig) -> None:
@@ -425,48 +400,76 @@ def run(
     preflight_backend(config)
     preflight_sandbox(folder, config)
     preflight_effort(folder, config)
-    orchestrator = build_orchestrator(folder, config, SystemClock())
-    if answers_file is not None:
-        orchestrator.ask_user = answers_file_ask_user(answers_file)
-    if from_stage is not None:
-        orchestrator.invalidate_from(from_stage)
-    result = orchestrator.run()
 
-    typer.echo(f"Completed stages: {', '.join(result.completed_stages)}")
+    def pipeline() -> OrchestratorResult:
+        orchestrator = build_orchestrator(folder, config, SystemClock())
+        if answers_file is not None:
+            orchestrator.ask_user = answers_file_ask_user(answers_file)
+        if from_stage is not None:
+            orchestrator.invalidate_from(from_stage)
+        return orchestrator.run()
 
-    if result.halted and result.halt_reason == "usage_limit":
-        typer.echo("Paused — the Claude subscription limit was reached:")
-        for warning in result.warnings:
-            typer.echo(f"  - {warning}")
-        typer.echo(
-            "Nothing is lost: finished stages and tickets are kept. Run `harness run "
-            f"--project {project}` again once the limit has reset to resume."
-        )
-        raise typer.Exit(code=6)
+    # an abandoned prompt stays the terminal's own business
+    outcome = execute(pipeline, passthrough=(click.exceptions.Abort, typer.Exit))
+    _report(folder, project, outcome)
+    if outcome.exit_code:
+        raise typer.Exit(code=outcome.exit_code)
 
-    if result.halted and result.halt_reason == "call_failed":
-        typer.echo("Stopped — a model call failed:")
-        for warning in result.warnings:
-            typer.echo(f"  - {warning}")
-        typer.echo(
-            "No review round was used. Fix the cause, then run `harness run "
-            f"--project {project}` again to resume."
-        )
-        raise typer.Exit(code=8)
 
-    if result.halted and result.halt_reason == "setup_error":
-        typer.echo("Stopped — the setup does not work:")
-        for warning in result.warnings:
-            typer.echo(f"  - {warning}")
-        typer.echo(
-            "No review round was used. Fix the setup, then run `harness run "
-            f"--project {project}` again to resume."
-        )
-        raise typer.Exit(code=7)
+# the endings a run reports by itself, with what to do next
+_STOPPED = {
+    "call_failed": (
+        "Stopped — a model call failed:",
+        "No review round was used. Fix the cause, then run `harness run "
+        "--project {project}` again to resume.",
+    ),
+    "container_unavailable": (
+        "Stopped — the setup does not work:",
+        "No review round was used. Fix the setup, then run `harness run "
+        "--project {project}` again to resume.",
+    ),
+    "usage_limit": (
+        "Paused — the Claude subscription limit was reached:",
+        "Nothing is lost: finished stages and tickets are kept. Run `harness run "
+        "--project {project}` again once the limit has reset to resume.",
+    ),
+}
+_STOPPED["project_not_ready"] = _STOPPED["container_unavailable"]
+_FAILED = {
+    "budget_reached": "the budget of this run is reached",
+    "rejected_twice": "the result was rejected a second time",
+    "preflight_failed": "a check before the run failed",
+    "invalid_config": "the config is not valid",
+    "harness_error": "the run failed",
+    "unexpected_error": "an unexpected error",
+}
 
-    if result.halted and result.halt_reason == "escalation":
+
+def _report(folder: ProjectFolder, project: Path, outcome: RunOutcome) -> None:
+    if outcome.kind in _FAILED:
+        typer.echo(f"Stopped — {_FAILED[outcome.kind]}:", err=True)
+        for message in outcome.messages:
+            typer.echo(f"  - {message}", err=True)
+        typer.echo("Finished stages and tickets are kept.", err=True)
+        return
+    if outcome.kind == "files_changed":
+        for message in outcome.messages:
+            typer.echo(message, err=True)
+        return
+
+    typer.echo(f"Completed stages: {', '.join(outcome.completed_stages)}")
+
+    if outcome.kind in _STOPPED:
+        headline, advice = _STOPPED[outcome.kind]
+        typer.echo(headline)
+        for message in outcome.messages:
+            typer.echo(f"  - {message}")
+        typer.echo(advice.format(project=project))
+        return
+
+    if outcome.kind == "escalation":
         typer.echo("Escalated — this run needs human input before it can continue:")
-        for warning in result.warnings:
+        for warning in outcome.messages:
             typer.echo(f"  - {warning}")
         for escalation in open_escalations(folder):
             # several can be open: whose findings and proposals follow
@@ -477,25 +480,20 @@ def run(
             "`harness resolve --project <dir> --ticket <id> --answer ...` (or `--choose N` "
             "to pick a numbered proposal) to answer one."
         )
-        raise typer.Exit(code=5)
+        return
 
-    if result.warnings:
+    if outcome.messages:
         typer.echo("Warnings:")
-        for warning in result.warnings:
+        for warning in outcome.messages:
             typer.echo(f"  - {warning}")
 
-    if result.halted:
-        typer.echo(f"Halted: {result.halt_reason}")
-        if result.halt_reason == "phase_boundary":
-            typer.echo(
-                "The active phase is implemented. Run `harness phase --project "
-                f"{project} --next` to activate the next phase, or `--activate <id>` "
-                "for a specific one (T-540)."
-            )
-        raise typer.Exit(code=2)
-
-    if result.warnings:
-        raise typer.Exit(code=4)
+    if outcome.kind == "phase_boundary":
+        typer.echo("Halted: phase_boundary")
+        typer.echo(
+            "The active phase is implemented. Run `harness phase --project "
+            f"{project} --next` to activate the next phase, or `--activate <id>` "
+            "for a specific one (T-540)."
+        )
 
 
 @app.command(name="ui")
@@ -525,91 +523,71 @@ def status(project: Path = typer.Option(..., "--project", help="Project folder r
     they're what's blocking the next `harness run` (T-530)."""
     folder = ProjectFolder(project)
     config = _load_config(folder)
-    pending_escalations = open_escalations(folder)
-    progress = read_progress(folder)
-    decisions = read_decisions(folder)
-    run_log = read_run_log(folder)
+    state = read_state(folder, config)
 
-    if pending_escalations:
-        typer.echo(
-            f"Open escalations: {len(pending_escalations)} (resolve these before re-running)"
-        )
-        for escalation in pending_escalations:
+    if state.escalations:
+        typer.echo(f"Open escalations: {len(state.escalations)} (resolve these before re-running)")
+        for escalation in state.escalations:
             typer.echo(
                 f"  - [{escalation.kind}] {escalation.ticket or 'run'}: {escalation.context}"
             )
             _echo_escalation_detail(escalation)
         typer.echo()
 
-    increment = read_increment(folder)
+    increment = state.increment
     if increment is None:
         typer.echo("Increment: (none started yet)")
     else:
         typer.echo(
             f"Increment: {increment.id} (requirements sha256 {increment.requirements_sha256[:12]})"
         )
-    archived = (
-        sorted(p.name for p in folder.spec_history_dir.iterdir() if p.is_dir())
-        if folder.spec_history_dir.is_dir()
-        else []
-    )
-    typer.echo(f"Archived increments: {', '.join(archived) or '(none)'}")
+    typer.echo(f"Archived increments: {', '.join(state.archived_increments) or '(none)'}")
     typer.echo(_backend_summary(config))
     typer.echo(_sandbox_summary(config))
     typer.echo(_parallel_summary(config))
-    typer.echo(f"Project survey: {read_survey_mode(folder) or '(not run yet)'}")
-    frozen_version = latest_version(folder)
-    typer.echo(f"Frozen spec version: {frozen_version or '(none frozen yet)'}")
-    _echo_requirements(folder)
-    _echo_checks(folder)
+    typer.echo(f"Project survey: {state.survey_mode or '(not run yet)'}")
+    typer.echo(f"Frozen spec version: {state.frozen_version or '(none frozen yet)'}")
+    _echo_requirements(state)
+    typer.echo(f"Checks: {state.checks or '(none declared — the Python defaults run)'}")
     typer.echo("Pipeline:")
-    # the stages with an approval, in the order a run takes them
-    for stage in _GATE_STAGES:
-        typer.echo(f"  - {stage}: {_approval_line(folder, config, stage)}")
-    typer.echo(f"  - implement: {_implementation_state(folder, progress)}")
-    _echo_epics(
-        folder,
-        {entry.ticket for entry in progress},
-        acceptance_enabled=config.implementation.epics.acceptance_tests,
-    )
-    _echo_parallel(folder, config)
+    for stage, approval in state.approvals.items():
+        typer.echo(f"  - {stage}: {approval}")
+    typer.echo(f"  - implement: {state.implementation}")
+    _echo_epics(state)
+    _echo_parallel(state)
     typer.echo()
 
-    if not run_log:
+    if not state.run_log:
         typer.echo("Spend: no runs recorded")
     else:
-        _echo_spend(config, run_log)
-        for stage, cost in spend_by_stage(run_log).items():
+        _echo_spend(config, state)
+        for stage, cost in state.spend_by_stage.items():
             typer.echo(f"  - {stage}: ${cost:.4f}")
     typer.echo()
 
-    typer.echo(f"Progress: {len(progress)} entries")
-    for entry in progress:
+    typer.echo(f"Progress: {len(state.progress)} entries")
+    for entry in state.progress:
         rounds = f" [{entry.rounds} round(s)]" if entry.rounds else ""
         typer.echo(f"  - {entry.ticket}{rounds}: {entry.summary}")
-    for unit_id, unit_rounds in _units_in_review(folder):
-        last = unit_rounds[-1]
-        open_count = sum(1 for f in last.findings.findings if f.status == "open")
-        disputed = sum(1 for f in last.findings.findings if f.status == "declined_rejected")
+    for unit in state.units_in_review:
         typer.echo(
-            f"  - {unit_id}: {len(unit_rounds)} round(s) used, {open_count} open / "
-            f"{disputed} declined-rejected finding(s)"
+            f"  - {unit.id}: {unit.rounds} round(s) used, {unit.open_findings} open / "
+            f"{unit.declined_rejected} declined-rejected finding(s)"
         )
 
-    typer.echo(f"Decisions: {len(decisions)} entries")
-    for decision in decisions:
+    typer.echo(f"Decisions: {len(state.decisions)} entries")
+    for decision in state.decisions:
         typer.echo(f"  - {decision.ticket or 'unscoped'}: {decision.resolution}")
 
 
-def _echo_spend(config: HarnessConfig, run_log: list[RunLogEntry]) -> None:
+def _echo_spend(config: HarnessConfig, state: ProjectState) -> None:
     """The limit is per run, so it is compared with the latest run (PBH-66)."""
-    latest = latest_run(run_log)
-    total = spend_total(run_log)
+    spent = state.spend_latest
+    total = state.spend_total
     label = "Usage" if config.subscription_mode else "Spend"
-    if latest is None:
+    if spent is None:
         typer.echo(f"{label} (latest run: unknown, the log was written by an older version)")
     else:
-        spent = spend_total(latest)
         if config.subscription_mode:
             typer.echo(
                 f"Usage (latest run): ${spent:.4f} reported (informational — subscription, "
@@ -620,68 +598,6 @@ def _echo_spend(config: HarnessConfig, run_log: list[RunLogEntry]) -> None:
             cap = config.budget.max_usd_per_run
             typer.echo(f"Spend (latest run): ${spent:.4f} / ${cap:.4f} cap{over}")
     typer.echo(f"{label} (all runs): ${total:.4f}")
-
-
-def _approval_line(folder: ProjectFolder, config: HarnessConfig, stage: str) -> str:
-    """What `status` says about the approval of `stage`."""
-    state = approval_state(folder, stage, _gate_artifacts(folder)[stage])
-    if stage != "survey" or state == "reject":
-        return state
-    mode = read_survey_mode(folder)
-    if mode is None:  # not surveyed yet: what the survey will find
-        mode = config.project.mode
-        if mode == "auto":
-            mode = "greenfield" if is_greenfield(folder.root) else "existing"
-    # a run passes the survey of a greenfield folder without asking (T-610)
-    return "not needed (greenfield)" if mode == "greenfield" else state
-
-
-def _gate_artifacts(folder: ProjectFolder) -> dict[str, Path]:
-    """The file that is approved, per stage of `_GATE_STAGES`."""
-    return {
-        "requirements": folder.spec_requirements_normalised_md,
-        "survey": folder.spec_project_state_md,
-        "concept": folder.spec_concept_md,
-        "guidelines": folder.spec_guidelines_md,
-        "tickets": folder.spec_tickets_dir / "000-overview.md",
-    }
-
-
-def _implementation_state(folder: ProjectFolder, progress: list[ProgressEntry]) -> str:
-    """Not started, in progress or finished, counting tickets only: epic gates
-    and the final check are no tickets (PBH-66)."""
-    latest = {entry.ticket: entry for entry in progress}
-    try:
-        bases, plain = current_unit_bases(folder)
-    except StageError as exc:
-        return f"unknown ({exc})"
-
-    def counts(unit: str) -> bool:
-        entry = latest.get(unit)
-        return entry is not None and entry.basis in (None, bases.get(unit), plain.get(unit))
-
-    tickets = [unit for unit in bases if unit.startswith("T-")]
-    done = sum(1 for unit in tickets if counts(unit))
-    final = latest.get(FINAL_ACCEPTANCE_MARKER)
-    drift = latest_drift(folder)
-    # a later difference, or an older journal's record without a round
-    contested = (
-        drift is not None
-        and final is not None
-        and (drift.timestamp > final.timestamp or final.rounds == 0)
-    )
-    if (
-        done == len(tickets)
-        and counts(FINAL_ACCEPTANCE_MARKER)
-        and not is_open(drift)
-        and not contested
-    ):
-        state = "finished"
-    elif progress or _units_in_review(folder):
-        state = "in progress"
-    else:
-        state = "not started"
-    return f"{state} ({done} of {len(tickets)} tickets)"
 
 
 def _backend_summary(config: HarnessConfig) -> str:
@@ -717,135 +633,58 @@ def _sandbox_summary(config: HarnessConfig) -> str:
     return f"Sandbox: tests {tests}; agent {agent}"
 
 
-def _echo_checks(folder: ProjectFolder) -> None:
-    """The declared check commands on one line (T-700)."""
-    text = folder.read_text(folder.spec_checks_yaml, required=False)
-    if text is None:
-        typer.echo("Checks: (none declared — the Python defaults run)")
-        return
-    try:
-        checks = CheckCommands.model_validate(yaml.safe_load(text))
-    except (yaml.YAMLError, ValueError):
-        typer.echo("Checks: (spec/checks.yaml is invalid)")
-        return
-    typer.echo(f"Checks: {checks.summary()}")
-
-
-def _echo_requirements(folder: ProjectFolder) -> None:
+def _echo_requirements(state: ProjectState) -> None:
     """The normalised requirements (T-680): count by priority and the
     flagged ambiguities; the gate state is in the pipeline list."""
-    text = folder.read_text(folder.spec_requirements_normalised_md, required=False)
-    if text is None:
+    requirements = state.requirements
+    if requirements is None:
         typer.echo("Requirements: (not normalised yet)")
         return
-    lines = parse_requirement_lines(text)
-    by_priority = {
-        p: sum(1 for ln in lines if ln.priority == p) for p in ("must", "should", "could")
-    }
-    summary = ", ".join(f"{count} {name}" for name, count in by_priority.items() if count)
-    ambiguities = parse_ambiguity_lines(text)
-    typer.echo(
-        f"Requirements: {len(lines)} ({summary or 'none'}); "
-        f"{len(ambiguities)} flagged ambiguity(ies)"
+    summary = ", ".join(
+        f"{count} {name}" for name, count in requirements.by_priority.items() if count
     )
-    for ambiguity in ambiguities:
+    typer.echo(
+        f"Requirements: {requirements.total} ({summary or 'none'}); "
+        f"{len(requirements.ambiguities)} flagged ambiguity(ies)"
+    )
+    for ambiguity in requirements.ambiguities:
         typer.echo(f"  - {ambiguity}")
 
 
-def _echo_epics(folder: ProjectFolder, done_ids: set[str], *, acceptance_enabled: bool) -> None:
+def _echo_epics(state: ProjectState) -> None:
     """One line per epic (T-640, T-670): its acceptance-test unit state
     (pending / written / activated), tickets done/pending and gate state."""
-    if not folder.spec_tickets_epics_dir.is_dir():
+    if not state.epics:
         return
-    epics = [
-        parse_epic_file(p, folder.read_text(p) or "")
-        for p in sorted(folder.spec_tickets_epics_dir.glob("E*.md"))
-    ]
-    if not epics:
-        return
-    escalated = {e.ticket for e in open_escalations(folder)}
     typer.echo("Epics:")
-    for epic in epics:
-        done = sum(1 for tid in epic.ticket_ids if tid in done_ids)
-        pending = len(epic.ticket_ids) - done
-        if not acceptance_enabled:
-            acceptance = "disabled"
-        elif acceptance_unit_id(epic.id) not in done_ids:
-            acceptance = "pending"
-        elif folder.tests_e2e_dir(epic.id).is_dir():
-            acceptance = "activated"
-        else:
-            acceptance = "written"
-        if close_unit_id(epic.id) in done_ids:
-            gate = "passed"
-        elif close_unit_id(epic.id) in escalated:
-            gate = "escalated"
-        else:
-            gate = "pending"
+    for epic in state.epics:
         typer.echo(
-            f"  - {epic.id}: {done} done / {pending} pending"
-            f" | acceptance tests: {acceptance} | gate: {gate}"
+            f"  - {epic.id}: {epic.done} done / {epic.pending} pending"
+            f" | acceptance tests: {epic.acceptance} | gate: {epic.gate}"
         )
 
 
-def _echo_parallel(folder: ProjectFolder, config: HarnessConfig) -> None:
+def _echo_parallel(state: ProjectState) -> None:
     """Parallel-mode details (PBH-10): the planned batches, the sessions that
     are active or failed, and how finished units were merged."""
-    sessions = read_sessions(folder)
-    merges = read_merges(folder)
-    if not config.implementation.parallel_active and not sessions and not merges:
-        return
-    if folder.spec_tickets_dir.is_dir() and folder.spec_tickets_epics_dir.is_dir():
-        try:
-            specs = [
-                parse_ticket_file(p, folder.read_text(p) or "")
-                for p in sorted(folder.spec_tickets_dir.glob("*.md"))
-                if p.name != "000-overview.md"
-            ]
-            epics = [
-                parse_epic_file(p, folder.read_text(p) or "")
-                for p in sorted(folder.spec_tickets_epics_dir.glob("E*.md"))
-            ]
-            batches = plan_parallel_batches(specs, epics)
-        except (StageError, DagCycleError, DagReferenceError, ValueError):
-            batches = []
-        if batches:
-            typer.echo("Planned batches:")
-            for epic_id, waves in batches:
-                rendered = " -> ".join("[" + ", ".join(wave) + "]" for wave in waves)
-                typer.echo(f"  - {epic_id}: {rendered or '(no tickets)'}")
-    if sessions:
-        typer.echo(f"Sessions: {len(sessions)}")
-        for session in sessions:
-            rounds = len(read_rounds(folder, session.unit))
+    if state.batches:
+        typer.echo("Planned batches:")
+        for epic_id, waves in state.batches:
+            rendered = " -> ".join("[" + ", ".join(wave) + "]" for wave in waves)
+            typer.echo(f"  - {epic_id}: {rendered or '(no tickets)'}")
+    if state.sessions:
+        typer.echo(f"Sessions: {len(state.sessions)}")
+        for item in state.sessions:
+            session = item.session
             typer.echo(
-                f"  - {session.unit}: {session.state} ({rounds} round(s)) in {session.worktree}"
+                f"  - {session.unit}: {session.state} ({item.rounds} round(s)) "
+                f"in {session.worktree}"
             )
-    if merges:
-        typer.echo(f"Merge queue outcomes: {len(merges)}")
-        for merge in merges:
+    if state.merges:
+        typer.echo(f"Merge queue outcomes: {len(state.merges)}")
+        for merge in state.merges:
             files = f" [{', '.join(merge.conflicts)}]" if merge.conflicts else ""
             typer.echo(f"  - {merge.unit}: {merge.status}{files}")
-
-
-def _units_in_review(folder: ProjectFolder) -> list[tuple[str, list[RoundRecord]]]:
-    """Units with recorded rounds that have no progress entry yet."""
-    done = {entry.ticket for entry in read_progress(folder)}
-    units: list[tuple[str, list[RoundRecord]]] = []
-    candidates: list[str] = []
-    if folder.journal_tickets_dir.is_dir():
-        candidates += sorted(p.name for p in folder.journal_tickets_dir.iterdir() if p.is_dir())
-    if folder.journal_epics_dir.is_dir():
-        for epic_dir in sorted(p for p in folder.journal_epics_dir.iterdir() if p.is_dir()):
-            candidates += [
-                f"{epic_dir.name}::{p.name}" for p in sorted(epic_dir.iterdir()) if p.is_dir()
-            ]
-    for unit_id in candidates:
-        if unit_id not in done:
-            rounds = read_rounds(folder, unit_id)
-            if rounds:
-                units.append((unit_id, rounds))
-    return units
 
 
 @app.command(name="survey")
@@ -946,16 +785,16 @@ def resolve(
 @app.command()
 def gate(
     project: Path = typer.Option(..., "--project", help="Project folder root."),
-    stage: str = typer.Option(..., help=f"One of: {', '.join(_GATE_STAGES)}."),
+    stage: str = typer.Option(..., help=f"One of: {', '.join(GATE_STAGES)}."),
     approve: bool = typer.Option(False, "--approve"),
     edit: Path | None = typer.Option(None, "--edit", help="Path to replacement content."),
     reject: str | None = typer.Option(None, "--reject", help="Rejection feedback."),
 ) -> None:
     """Apply approve / edit / reject to the named stage's primary artifact."""
     folder = ProjectFolder(project)
-    artifact_paths = _gate_artifacts(folder)
+    artifact_paths = gate_artifacts(folder)
     if stage not in artifact_paths:
-        typer.echo(f"--stage must be one of: {', '.join(_GATE_STAGES)}", err=True)
+        typer.echo(f"--stage must be one of: {', '.join(GATE_STAGES)}", err=True)
         raise typer.Exit(code=1)
 
     chosen = [flag for flag in (approve, edit is not None, reject is not None) if flag]
@@ -986,7 +825,8 @@ def gate(
     for note in edited_before_rerun(folder, stage):
         typer.echo(f"Note: {note}; it is not part of the result you are deciding about.")
     try:
-        approved = apply_gate(text, policy="interactive", io=lambda _artifact: response)
+        request = ApprovalRequest(text=text, stage=stage, path=path)
+        approved = apply_gate(request, policy="interactive", io=lambda _request: response)
     except GateRejected as exc:
         record_gate_outcome(
             folder,
@@ -996,6 +836,7 @@ def gate(
                 decision="reject",
                 artifact_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
                 feedback=str(exc),
+                rejected_text=text,
             ),
         )
         typer.echo(f"Rejected: {exc}")
@@ -1043,80 +884,13 @@ def phase_command(
         raise typer.Exit(code=1)
 
     folder = ProjectFolder(project)
-    if _load_config(folder).implementation.phasing == "single":
-        typer.echo("phasing is disabled (implementation.phasing: single)", err=True)
-        raise typer.Exit(code=1)
-    phasing_text = folder.read_text(folder.spec_phasing_yaml, required=False)
-    if not phasing_text:
-        typer.echo("no phasing declared for this project (spec/phasing.yaml is empty)", err=True)
-        raise typer.Exit(code=1)
-
-    loaded = cast("dict[str, object]", yaml.safe_load(phasing_text) or {})
-    phases = cast("list[dict[str, object]]", loaded.get("phases") or [])
-    if not phases:
-        typer.echo("phasing.yaml declares no phases", err=True)
-        raise typer.Exit(code=1)
-
-    active_phase = next((p for p in phases if p.get("active") is True), None)
-    if active_phase is not None:
-        ticket_paths = sorted(
-            p for p in folder.spec_tickets_dir.glob("*.md") if p.name != "000-overview.md"
-        )
-        ticket_ids = [parse_ticket_file(p, folder.read_text(p) or "").id for p in ticket_paths]
-        done_ids = {entry.ticket for entry in read_progress(folder)}
-        incomplete = [tid for tid in ticket_ids if tid not in done_ids]
-        if incomplete:
-            typer.echo(
-                f"the active phase {active_phase.get('id')!r} is not complete yet "
-                f"(pending: {', '.join(incomplete)})",
-                err=True,
-            )
-            raise typer.Exit(code=1)
-
-    blocking_escalations = open_escalations(folder)
-    if blocking_escalations:
-        typer.echo("resolve open escalations before activating the next phase:", err=True)
-        for escalation in blocking_escalations:
-            typer.echo(f"  - [{escalation.kind}] {escalation.ticket or 'run'}", err=True)
-        raise typer.Exit(code=1)
-
-    if activate is not None:
-        target = next((p for p in phases if p.get("id") == activate), None)
-    else:
-        current_index = phases.index(active_phase) if active_phase is not None else -1
-        target = phases[current_index + 1] if current_index + 1 < len(phases) else None
-
-    if target is None:
-        typer.echo("no phase to activate", err=True)
-        raise typer.Exit(code=1)
-
-    # activating changes these results, which would pass for an edit by the
-    # user and drop the feedback of the rejection (PBH-77)
-    for stage in ("concept", "tickets"):
-        outcome = latest_gate_outcome(folder, stage)
-        if outcome is not None and outcome.decision == "reject" and not outcome.feedback_used:
-            typer.echo(
-                f"the {stage} stage was rejected and has not been generated again yet; "
-                "run `harness run` first",
-                err=True,
-            )
-            raise typer.Exit(code=1)
-
-    for candidate in phases:
-        candidate["active"] = candidate is target
-    loaded["phases"] = phases
-    folder.write_text(folder.spec_phasing_yaml, yaml.safe_dump(loaded, sort_keys=False))
-
-    target_id = str(target.get("id"))
-    deferred_dir = folder.spec_tickets_deferred_phase_dir(target_id)
-    promoted: list[str] = []
-    if deferred_dir.is_dir():
-        for ticket_path in sorted(deferred_dir.glob("*.md")):
-            destination = folder.spec_tickets_dir / ticket_path.name
-            ticket_path.rename(destination)
-            folder.note_moved(ticket_path, destination)
-            promoted.append(ticket_path.name)
-
-    typer.echo(f"Activated phase {target_id!r}.")
-    typer.echo(f"Promoted tickets: {', '.join(promoted) if promoted else '(none found)'}")
+    config = _load_config(folder)
+    try:
+        activation = activate_phase(folder, config, phase=activate)
+    except PhaseRefused as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"Activated phase {activation.phase!r}.")
+    promoted = ", ".join(activation.promoted) if activation.promoted else "(none found)"
+    typer.echo(f"Promoted tickets: {promoted}")
     typer.echo("Run `harness run` to implement them.")

@@ -15,7 +15,7 @@ from harness.config import load_config
 from harness.core.clock import FrozenClock
 from harness.core.errors import BudgetExceeded, GateRejected
 from harness.folder import ProjectFolder
-from harness.gates import GateResponse
+from harness.gates import ApprovalRequest, GateResponse
 from harness.journal import GateOutcome, read_progress, read_run_log, record_gate_outcome
 from harness.orchestrator import Orchestrator
 from harness.sandbox import CommandResult, Sandbox
@@ -304,7 +304,8 @@ def test_auto_approve_gate_never_calls_gate_io(tmp_path: Path) -> None:
     calls: list[str] = []
     orchestrator, _folder, _text, _coding = setup_orchestrator(tmp_path)
 
-    def spy_gate_io(artifact: str) -> GateResponse:
+    def spy_gate_io(request: ApprovalRequest) -> GateResponse:
+        artifact = request.text
         calls.append(artifact)
         return GateResponse(decision="approve")
 
@@ -361,7 +362,7 @@ def test_rejection_regenerates_once_with_feedback_then_a_second_rejection_halts(
     orchestrator.concept_adapter = concept_adapter
     decisions = iter(["reject", "reject"])
 
-    def gate_io(artifact: str) -> GateResponse:
+    def gate_io(_request: ApprovalRequest) -> GateResponse:
         return GateResponse(decision="reject", feedback=f"attempt feedback: {next(decisions)}")
 
     orchestrator.gate_io = gate_io
@@ -413,7 +414,8 @@ def test_editing_an_approved_artifact_forces_the_gate_to_run_again(tmp_path: Pat
     )
     gate_calls: list[str] = []
 
-    def spy_gate_io(artifact: str) -> GateResponse:
+    def spy_gate_io(request: ApprovalRequest) -> GateResponse:
+        artifact = request.text
         gate_calls.append(artifact)
         return GateResponse(decision="approve")
 
@@ -453,7 +455,8 @@ def test_crash_before_gate_approval_regates_the_existing_artifact_without_regene
     )
     gate_calls: list[str] = []
 
-    def spy_gate_io(artifact: str) -> GateResponse:
+    def spy_gate_io(request: ApprovalRequest) -> GateResponse:
+        artifact = request.text
         gate_calls.append(artifact)
         return GateResponse(decision="approve")
 

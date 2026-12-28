@@ -10,7 +10,7 @@ from harness.adapters.text import GenerationResult, TokenUsage
 from harness.cli import app
 from harness.concept_change import read_change
 from harness.folder import ProjectFolder
-from harness.gates import GateResponse
+from harness.gates import ApprovalRequest, GateResponse
 from harness.journal import latest_gate_outcome
 from harness.orchestrator import Orchestrator
 from harness.stages.concept import sync_phasing
@@ -60,7 +60,9 @@ def _frozen_concept(folder: ProjectFolder) -> str:
 def test_an_approved_change_is_shown_with_its_reason_and_frozen(tmp_path: Path) -> None:
     orchestrator, folder, _text = _setup(tmp_path, "interactive")
     shown: list[str] = []
-    orchestrator.gate_io = lambda artifact: (shown.append(artifact), GateResponse("approve"))[1]
+    orchestrator.gate_io = lambda artifact: (shown.append(artifact.text), GateResponse("approve"))[
+        1
+    ]
 
     orchestrator.run()
 
@@ -73,7 +75,8 @@ def test_an_approved_change_is_shown_with_its_reason_and_frozen(tmp_path: Path) 
 def test_a_rejected_change_keeps_the_concept_and_adapts_the_guidelines(tmp_path: Path) -> None:
     orchestrator, folder, text = _setup(tmp_path, "interactive", GUIDELINES_TEXT, NO_CONFLICT)
 
-    def answer(artifact: str) -> GateResponse:
+    def answer(request: ApprovalRequest) -> GateResponse:
+        artifact = request.text
         if "proposes to change" in artifact:
             return GateResponse("reject", feedback="keep REST")
         return GateResponse("approve")
@@ -153,7 +156,8 @@ def test_later_rewrites_still_keep_the_concept_and_earlier_feedback(tmp_path: Pa
     )
     answers = iter(["reject", "approve"])
 
-    def answer(artifact: str) -> GateResponse:
+    def answer(request: ApprovalRequest) -> GateResponse:
+        artifact = request.text
         if "proposes to change" in artifact:
             return GateResponse("reject", feedback="keep REST")
         if artifact.startswith("# Guidelines") and next(answers, "") == "reject":
@@ -182,7 +186,8 @@ def test_later_rewrites_still_keep_the_concept_and_earlier_feedback(tmp_path: Pa
 def test_an_edited_change_rewrites_the_guidelines(tmp_path: Path, edit: str, frozen: str) -> None:
     orchestrator, folder, text = _setup(tmp_path, "interactive", GUIDELINES_TEXT, NO_CONFLICT)
 
-    def answer(artifact: str) -> GateResponse:
+    def answer(request: ApprovalRequest) -> GateResponse:
+        artifact = request.text
         if "proposes to change" in artifact:
             return GateResponse("edit", edited_artifact=edit)
         return GateResponse("approve")
@@ -221,7 +226,8 @@ def test_a_second_proposal_after_an_edit_is_asked_before_the_freeze(tmp_path: Pa
     )
     asked: list[str] = []
 
-    def answer(artifact: str) -> GateResponse:
+    def answer(request: ApprovalRequest) -> GateResponse:
+        artifact = request.text
         if "proposes to change" not in artifact:
             return GateResponse("approve")
         asked.append(artifact)

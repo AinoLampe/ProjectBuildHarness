@@ -23,7 +23,7 @@ from harness.core.clock import FrozenClock
 from harness.core.errors import StageError
 from harness.folder import ProjectFolder
 from harness.freeze import latest_version, read_frozen
-from harness.gates import GateResponse
+from harness.gates import ApprovalRequest, GateResponse
 from harness.journal import latest_gate_outcome, read_decisions, read_increment, read_run_log
 from harness.stages.requirements import (
     CoverageReport,
@@ -382,7 +382,8 @@ def test_the_model_path_runs_first_logs_under_requirements_and_shows_the_gate(
     orchestrator, folder, text, _coding = model_orchestrator(tmp_path)
     shown: list[str] = []
 
-    def gate(artifact: str) -> GateResponse:
+    def gate(request: ApprovalRequest) -> GateResponse:
+        artifact = request.text
         shown.append(artifact)
         return GateResponse(decision="approve")
 
@@ -403,7 +404,7 @@ def test_the_gate_can_be_skipped_with_auto_approve(tmp_path: Path) -> None:
     orchestrator, _folder, _text, _coding = model_orchestrator(tmp_path)
     orchestrator.config.gates.requirements = "auto_approve"
 
-    def never(artifact: str) -> GateResponse:
+    def never(_request: ApprovalRequest) -> GateResponse:
         raise AssertionError("the gate must not be shown")
 
     orchestrator.gate_io = never
@@ -471,7 +472,8 @@ def test_a_hand_edit_of_the_approved_file_re_gates_re_freezes_and_invalidates_do
     assert first_outcome is not None
     shown: list[str] = []
 
-    def gate(artifact: str) -> GateResponse:
+    def gate(request: ApprovalRequest) -> GateResponse:
+        artifact = request.text
         shown.append(artifact)
         return GateResponse(decision="approve")
 
