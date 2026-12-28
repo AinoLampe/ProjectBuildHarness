@@ -1,0 +1,10 @@
+name: Subscription – best quality
+description: Claude subscription; Opus everywhere at high effort. Reaches usage limits sooner.
+config:
+  runtime: { backend: claude_subscription }
+  models:
+    concept: { model: opus, effort: xhigh, max_tokens: 32000 }
+    guidelines: { model: opus, effort: high, max_tokens: 32000 }
+    tickets: { model: opus, effort: xhigh, max_tokens: 32000 }
+    implement: { agent: claude-code, model: opus, effort: high }
+    review: { agent: claude-code, model: opus, effort: xhigh }
