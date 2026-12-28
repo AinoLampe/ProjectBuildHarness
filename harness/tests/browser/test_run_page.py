@@ -141,3 +141,37 @@ def test_the_interview_is_answered_in_the_page(
     page.get_by_text("Earlier interview rounds").click()
     expect(page.locator("#earlier")).to_contain_text("SQLite")
     expect(page.locator("#earlier")).not_to_contain_text("Postgres")
+
+
+def test_a_result_is_rejected_with_feedback_then_edited_and_approved(
+    page: Page, tmp_path: Path, serve_fake: Callable[..., str]
+) -> None:
+    root = project(tmp_path, INTERACTIVE)
+    page.goto(serve_fake(root, "twice"))
+    page.get_by_role("button", name="Start", exact=True).click()
+    card = page.locator("#approval")
+    expect(card.get_by_role("heading", name="Approve: Concept")).to_be_visible()
+
+    card.get_by_role("button", name="Reject").click()
+    expect(card).to_contain_text("The interview starts again")
+    card.get_by_role("button", name="Send rejection").click()
+    expect(card.locator(".error")).to_contain_text("needs feedback")
+    card.get_by_role("textbox", name="What should be different?").fill("shorter")
+    card.get_by_role("button", name="Send rejection").click()
+
+    expect(card).to_contain_text("A new version after your rejection. Your feedback was: shorter")
+    card.get_by_role("button", name="Edit").click()
+    editor = card.get_by_role("textbox", name="Changed text")
+    editor.fill(editor.input_value() + "\nAn added line. <script>window.ran = 1</script>\n")
+    page.reload()
+    card.get_by_role("button", name="Edit").click()
+    expect(editor).to_have_value(re.compile("An added line."))
+    card.get_by_role("button", name="Review changes").click()
+    expect(card.locator("pre.diff")).to_contain_text("+An added line.")
+    card.get_by_role("button", name="Approve this version").click()
+
+    expect(page.locator("#ending")).to_be_visible()
+    page.get_by_text("Approved results").click()
+    page.locator('[data-result="concept"] summary').first.click()
+    expect(page.locator('[data-result="concept"]')).to_contain_text("<script>window.ran = 1")
+    assert page.evaluate("window.ran") is None

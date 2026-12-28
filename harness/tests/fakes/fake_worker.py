@@ -75,6 +75,8 @@ def _build(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orches
         first = script[0]
         assert isinstance(first, GenerationResult)
         script[0:1] = [GenerationResult(WITH_BLOCKING_JSON, first.usage), first]
+    if mode == "twice":  # a second concept, after a rejection
+        script[0:0] = text_script()[:4]
     requirements = folder.requirements_md.read_text(encoding="utf-8")
     orchestrator, _folder, text, _coding = build_orchestrator(
         folder.root, config_text=config_text, text_script_override=script

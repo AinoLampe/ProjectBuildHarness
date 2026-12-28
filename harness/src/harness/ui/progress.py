@@ -9,8 +9,9 @@ from harness.core.errors import HarnessError
 from harness.folder import ProjectFolder
 from harness.interview_progress import load_progress
 from harness.stages.concept import load_round
-from harness.state import ProjectState, read_state
+from harness.state import ProjectState, gate_artifacts, read_state
 from harness.tree import has_own_spec_folder
+from harness.ui import render
 from harness.workspace import INTEGRATION_BRANCH, Workspace
 
 # the stages `--from` can rebuild, with what is moved aside
@@ -51,6 +52,28 @@ def interview_history(project: Path) -> list[dict[str, Any]]:
         {"asked": asked.model_dump(mode="json"), "answers": answers.model_dump(mode="json")}
         for asked, answers in rounds
     ]
+
+
+def approved_results(project: Path) -> list[dict[str, Any]]:
+    """The results approved so far, to be read again (PBH-34)."""
+    folder = ProjectFolder(project)
+    try:
+        config = load_config(folder.harness_config_yaml)
+        approvals = read_state(folder, config).approvals
+        results: list[dict[str, Any]] = []
+        for stage, path in gate_artifacts(folder).items():
+            if approvals[stage] not in ("approve", "edit") or not path.is_file():
+                continue
+            results.append(
+                {
+                    "stage": stage,
+                    "html": render.html(path.read_text(encoding="utf-8")),
+                    "documents": render.tickets(project) if stage == "tickets" else [],
+                }
+            )
+    except (HarnessError, OSError, ValueError):
+        return []  # the run state says what is wrong
+    return results
 
 
 def _branch_note(project: Path) -> str | None:

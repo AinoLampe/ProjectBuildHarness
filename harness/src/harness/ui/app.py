@@ -12,7 +12,7 @@ import secrets
 from collections.abc import Awaitable, Callable, Generator
 from dataclasses import asdict
 from pathlib import Path
-from typing import cast
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.applications import Starlette
@@ -36,9 +36,15 @@ from harness.lock import ProjectBusy, project_lock
 from harness.models_catalog import CLAUDE_CODE_ALIASES, MODELS
 from harness.presets import PresetError, PresetExists, PresetStore, preset_changes
 from harness.stages.concept import answers_problem
-from harness.ui import documents
+from harness.ui import documents, render
 from harness.ui.form import form_definition
-from harness.ui.progress import REBUILD, interview_history, missing_parts, project_progress
+from harness.ui.progress import (
+    REBUILD,
+    approved_results,
+    interview_history,
+    missing_parts,
+    project_progress,
+)
 from harness.ui.runs import Command, RunManager, RunRefused
 
 TOKEN_HEADER = "x-harness-token"
@@ -100,6 +106,20 @@ class StartBody(_Body):
 class AnswersBody(_Body):
     id: str
     answers: InterviewAnswers
+
+
+class RequestBody(_Body):
+    id: str
+
+
+class DiffBody(RequestBody):
+    text: str
+
+
+class DecisionBody(RequestBody):
+    decision: Literal["approve", "edit", "reject"]
+    edited_artifact: str | None = None
+    feedback: str | None = None
 
 
 class Locked(HarnessError):  # noqa: N818 -- reads as what happened
@@ -205,6 +225,50 @@ class _Api:
         fields = {"answers": body.answers.model_dump(mode="json")}
         self.runs.reply(body.id, "answers", fields)
         return {}
+
+    def open_approval(self, request_id: str) -> dict[str, Any]:
+        request = self.runs.open_request(request_id)
+        if request["type"] != "approval":
+            raise RunRefused("the run is waiting for something else")
+        return request
+
+    def approval(self, body: RequestBody) -> object:
+        request = self.open_approval(body.id)
+        text, rejected = str(request["text"]), request["rejected_text"]
+        approved = request["approved_before"]
+        return {
+            "html": render.html(text),
+            "diff_rejected": None if rejected is None else render.diff(rejected, text),
+            "diff_approved": None if approved is None else render.diff(approved, text),
+            "documents": render.tickets(self.project) if request["stage"] == "tickets" else [],
+        }
+
+    def approval_diff(self, body: DiffBody) -> object:
+        """What an edit changes, to be looked at before it is approved."""
+        request = self.open_approval(body.id)
+        return {"diff": render.diff(str(request["text"]), body.text)}
+
+    def decide(self, body: DecisionBody) -> object:
+        request = self.open_approval(body.id)
+        fields: dict[str, object] = {"decision": body.decision}
+        if body.decision == "reject":
+            if not (body.feedback or "").strip():
+                raise Incomplete("a rejection needs feedback")
+            fields["feedback"] = body.feedback
+        elif body.decision == "edit":
+            edited = body.edited_artifact or ""
+            if not edited.strip():
+                raise Incomplete("an edit needs the changed text")
+            # a text area knows only one kind of line end
+            if edited.splitlines() == str(request["text"]).splitlines():
+                fields["decision"] = "approve"
+            else:
+                fields["edited_artifact"] = edited
+        self.runs.reply(body.id, "decision", fields)
+        return {}
+
+    def approved(self) -> object:
+        return {"results": approved_results(self.project)}
 
     def interview(self) -> object:
         return {"rounds": interview_history(self.project)}
@@ -434,6 +498,10 @@ def create_app(
         Route("/api/run/start", _post(api.start_run, StartBody), methods=["POST"]),
         Route("/api/run/answers", _post(api.answer, AnswersBody), methods=["POST"]),
         Route("/api/run/interview", _get(api.interview)),
+        Route("/api/run/approval", _post(api.approval, RequestBody), methods=["POST"]),
+        Route("/api/run/approval/diff", _post(api.approval_diff, DiffBody), methods=["POST"]),
+        Route("/api/run/decision", _post(api.decide, DecisionBody), methods=["POST"]),
+        Route("/api/run/approved", _get(api.approved)),
         Route("/api/run/stop", _post(api.stop_run, _Body), methods=["POST"]),
         Route("/", _index),
         Route("/api/form", _get(api.form)),

@@ -1,5 +1,6 @@
 """The run API of `harness ui` (PBH-32)."""
 
+import json
 import re
 import signal
 import subprocess
@@ -13,10 +14,13 @@ import httpx
 import pytest
 from starlette.testclient import TestClient
 
+from harness.folder import ProjectFolder
 from harness.lock import active_run, project_lock
 from harness.presets import PresetStore
+from harness.ui import render
 from harness.ui.app import create_app
 from tests.fakes.fake_ui import command
+from tests.test_e2e_pipeline import CONFIG_YAML
 from tests.unit.test_worker import INTERACTIVE, ROOT, WAIT_S, project
 
 HEADERS = {"X-Harness-Token": "secret"}
@@ -236,3 +240,98 @@ def test_an_interview_round_is_answered_once_and_can_be_read_again(ui: Ui) -> No
     [earlier] = ui.client.get("/api/run/interview").json()["rounds"]
     assert earlier["asked"]["blocking"][0]["id"] == "Q-1"
     assert earlier["answers"] == ANSWERS
+
+
+ALL_INTERACTIVE = CONFIG_YAML.replace(": auto_approve", ": interactive")
+
+
+def approval_of(ui: Ui, stage: str) -> dict[str, Any]:
+    state = ui.wait(lambda s: s["result"] or (s["request"] and s["request"].get("stage") == stage))
+    assert state["request"], state["result"]
+    return state["request"]
+
+
+def decide(ui: Ui, request: dict[str, Any], **fields: object) -> None:
+    response = ui.post("/api/run/decision", id=request["id"], **fields)
+    assert response.status_code == 200, response.text
+
+
+def test_results_are_approved_edited_and_rejected_in_the_page(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_WORKER", "")
+    root = project(tmp_path, ALL_INTERACTIVE)
+    ui = Ui(root, tmp_path / "presets")
+    ui.post("/api/run/start")
+
+    request = approval_of(ui, "requirements")
+    assert ui.client.get("/api/run/approved").json() == {"results": []}
+    for fields in ({"decision": "reject", "feedback": " "}, {"decision": "edit"}):
+        refused = ui.post("/api/run/decision", id=request["id"], **fields)
+        assert refused.status_code == 422, refused.text
+    shown = ui.post("/api/run/approval", id=request["id"]).json()
+    assert "build a project API" in shown["html"]
+    assert shown["diff_rejected"] is None and shown["diff_approved"] is None
+    # an unchanged text is an approval, whatever the page calls it
+    decide(ui, request, decision="edit", edited_artifact=request["text"])
+
+    concept = approval_of(ui, "concept")
+    again = ui.post("/api/run/decision", id=request["id"], decision="approve")
+    assert again.status_code == 409 and "answered already" in again.json()["error"]
+    edited = concept["text"] + "\nOne more line.\n"
+    assert (
+        "+One more line."
+        in ui.post("/api/run/approval/diff", id=concept["id"], text=edited).json()["diff"]
+    )
+    decide(ui, concept, decision="edit", edited_artifact=edited)
+
+    decide(ui, approval_of(ui, "guidelines"), decision="approve")
+    tickets = approval_of(ui, "tickets")
+    names = [d["name"] for d in ui.post("/api/run/approval", id=tickets["id"]).json()["documents"]]
+    assert any(name.startswith("epics/") for name in names) and "000-overview.md" not in names
+    decide(ui, tickets, decision="reject", feedback="smaller tickets")
+    state = ui.wait(lambda s: s["result"])
+
+    # the tickets were made again, for which the script has no answer left
+    assert state["result"]["kind"] == "call_failed", state["result"]
+    results = ui.client.get("/api/run/approved").json()["results"]
+    assert [r["stage"] for r in results] == ["requirements", "concept", "guidelines"]
+    assert "One more line." in results[1]["html"]
+    outcomes = json.loads((root / "journal" / "gates.json").read_text(encoding="utf-8"))
+    assert [(o["stage"], o["decision"]) for o in outcomes] == [
+        ("requirements", "approve"),
+        ("survey", "approve"),  # nothing to ask in an empty folder
+        ("concept", "edit"),
+        ("guidelines", "approve"),
+        ("tickets", "reject"),
+    ]
+    ui.runs.shutdown()
+
+
+def test_a_document_cannot_run_anything_in_the_page() -> None:
+    shown = render.html(
+        "<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\n"
+        "[go](javascript:alert(1)) ![x](http://evil.test/x.png) [ok](https://example.com)"
+    )
+
+    assert "<script" not in shown and "<img" not in shown
+    assert 'href="javascript' not in shown
+    assert "&lt;script&gt;" in shown
+    assert 'href="https://example.com" target="_blank" rel="noopener noreferrer"' in shown
+
+
+def test_an_open_approval_is_shown_again_without_a_model_call(
+    ui: Ui, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_WORKER", "")
+    ui.post("/api/run/start")
+    first = approval_of(ui, "concept")
+    calls = ProjectFolder(root).journal_run_log.read_text(encoding="utf-8")
+    ui.post("/api/run/stop")
+    ui.wait(lambda s: not s["running"])
+
+    ui.post("/api/run/start")
+    again = approval_of(ui, "concept")
+
+    assert again["text"] == first["text"]
+    assert ProjectFolder(root).journal_run_log.read_text(encoding="utf-8") == calls
