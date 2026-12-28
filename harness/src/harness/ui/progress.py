@@ -13,6 +13,7 @@ from harness.folder import ProjectFolder
 from harness.interview_progress import load_progress
 from harness.journal import CLOSING_ACTIONS, EscalationRecord
 from harness.phases import next_phase
+from harness.redact import redact
 from harness.stages.concept import load_round
 from harness.state import ProjectState, gate_artifacts, read_state
 from harness.tree import has_own_spec_folder
@@ -114,7 +115,7 @@ def project_progress(project: Path) -> dict[str, Any]:
         if info["phased"] and state.implementation == "finished":
             info["next_phase"] = next_phase(folder)
     except (HarnessError, OSError, ValueError) as exc:
-        info["problem"] = str(exc)
+        info["problem"] = redact(str(exc))
     return info
 
 

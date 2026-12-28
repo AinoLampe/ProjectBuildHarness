@@ -63,6 +63,7 @@ you, once per event. The permission belongs to the address, so it is remembered
 as long as the port stays the same.
 
 ## Settings
+
 | Group | Content |
 |---|---|
 | Requirements | The text of `requirements.md` and `instructions.md` |

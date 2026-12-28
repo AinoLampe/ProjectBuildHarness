@@ -62,6 +62,7 @@ class RunOutcome:
     # the reasons, or the warnings of a run that ended on its own
     messages: list[str] = field(default_factory=list[str])
     completed_stages: list[str] = field(default_factory=list[str])
+    error: Exception | None = field(default=None, compare=False)
 
     @property
     def exit_code(self) -> int:
@@ -104,7 +105,7 @@ def outcome_of_error(error: Exception) -> RunOutcome:
         case _:
             kind = "unexpected_error"
             message = f"{type(error).__name__}: {error}"
-    return RunOutcome(kind, [message])
+    return RunOutcome(kind, [message], error=error)
 
 
 def execute(

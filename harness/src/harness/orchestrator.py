@@ -960,7 +960,7 @@ class Orchestrator:
         return approval_state(self.folder, stage, path) in ("approve", "edit")
 
     def _approval_request(
-        self, stage: str, path: Path, text: str, edited: list[str]
+        self, stage: str, path: Path, text: str, edited: list[str], last_attempt: bool
     ) -> ApprovalRequest:
         last = latest_gate_outcome(self.folder, stage)
         rejected = (
@@ -979,6 +979,7 @@ class Orchestrator:
             feedback=rejected.feedback if rejected else None,
             rejected_text=rejected.rejected_text if rejected else None,
             replaced_edits=tuple(edited),
+            last_attempt=last_attempt,
         )
 
     def _record_gate_outcome(
@@ -996,7 +997,9 @@ class Orchestrator:
             ),
         )
 
-    def _apply_gate_to_file(self, stage: str, path: Path, policy: GatePolicy) -> None:
+    def _apply_gate_to_file(
+        self, stage: str, path: Path, policy: GatePolicy, *, last_attempt: bool = False
+    ) -> None:
         text = self.folder.read_text(path) or ""
         edited = edited_before_rerun(self.folder, stage)
         if edited:
@@ -1009,7 +1012,9 @@ class Orchestrator:
             policy = "interactive"
         try:
             approved = apply_gate(
-                self._approval_request(stage, path, text, edited), policy=policy, io=self.gate_io
+                self._approval_request(stage, path, text, edited, last_attempt),
+                policy=policy,
+                io=self.gate_io,
             )
         except GateRejected as exc:
             self._record_gate_outcome(
@@ -1065,7 +1070,7 @@ class Orchestrator:
         except GateRejected as exc:
             self._generate_stage(stage, generate, str(exc))
             before_gate()
-            self._apply_gate_to_file(stage, path, resolve())
+            self._apply_gate_to_file(stage, path, resolve(), last_attempt=True)
 
     def _keep_derived_edit(self, stage: str, rejected: GateOutcome) -> None:
         """`checks.yaml` and `phasing.yaml` are written from the approved

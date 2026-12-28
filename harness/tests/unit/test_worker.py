@@ -2,6 +2,7 @@
 
 import json
 import queue
+import signal
 import subprocess
 import sys
 import time
@@ -277,3 +278,23 @@ def test_a_broken_config_and_a_dead_worker_end_with_a_result(tmp_path: Path) -> 
     assert "exit code 3" in messages[-1]["messages"][0]
     dead.send({"type": "stop"})
     dead.stop()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="starts the worker through a shell")
+def test_stop_works_although_sigint_was_inherited_as_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_WORKER", "interview")
+    root = project(tmp_path)
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)  # as in a background shell job
+    try:
+        run = Run(root)
+        run.next("interview")
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+    started = time.monotonic()
+    run.worker.stop()
+
+    assert run.next("result")["kind"] == "stopped"
+    assert time.monotonic() - started < 10

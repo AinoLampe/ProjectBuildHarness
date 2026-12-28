@@ -32,6 +32,7 @@ from harness.orchestrator import OrchestratorResult
 from harness.outcome import RunOutcome, execute, outcome_of_error
 from harness.processes import stop_all, stop_on_signals
 from harness.protected import check_interrupted
+from harness.redact import redact
 from harness.stages.concept import answers_problem
 from harness.workspace import ProjectNotReady
 
@@ -57,6 +58,11 @@ class Channel:
         threading.Thread(target=self._read, daemon=True).start()
 
     def send(self, message_type: str, /, **fields: Any) -> None:
+        # reasons come from commands and libraries; a document stays as it is
+        if message_type in ("warning", "notice", "rejected"):
+            fields = {k: redact(v) if k in ("text", "reason") else v for k, v in fields.items()}
+        elif message_type == "result":
+            fields["messages"] = [redact(m) for m in fields["messages"]]
         data = (json.dumps({"type": message_type, **fields}) + "\n").encode("utf-8")
         with self._write_lock:
             try:
@@ -107,6 +113,8 @@ class Channel:
         request_id = uuid.uuid4().hex
         self.send(kind, id=request_id, **fields)
         while True:
+            if self.stopped:
+                raise KeyboardInterrupt
             try:  # in slices: a stop must get through also on Windows
                 reply = self._replies.get(timeout=_WAIT_SLICE_S)
             except queue.Empty:
@@ -155,6 +163,7 @@ def approval_fields(request: ApprovalRequest) -> Message:
         "path": str(request.path) if request.path is not None else None,
         "text": request.text,
         "second_attempt": request.second_attempt,
+        "last_attempt": request.last_attempt,
         "feedback": request.feedback,
         "rejected_text": request.rejected_text,
         "change_reason": request.change_reason,
@@ -235,6 +244,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--project", type=Path, required=True)
     parser.add_argument("--from", dest="from_stage", default=None)
     args = parser.parse_args(argv)
+    # started from a background shell job SIGINT is ignored, and a stop needs it
+    signal.signal(signal.SIGINT, signal.default_int_handler)
 
     # the protocol gets its own descriptors: whatever else prints goes to stderr
     incoming = os.dup(0)

@@ -121,7 +121,8 @@ def test_run_reports_a_failure_instead_of_a_traceback(
     assert ran.exit_code == 1, ran.output
     assert words in ran.output
     assert str(error) in ran.output
-    assert "Traceback" not in ran.output
+    # only what nobody foresaw comes with its traceback, to be reported
+    assert ("Traceback" in ran.output) is isinstance(error, RuntimeError)
 
 
 def test_stages_report_their_start_and_end(tmp_path: Path) -> None:

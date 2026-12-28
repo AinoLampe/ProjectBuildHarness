@@ -29,6 +29,8 @@ class ApprovalRequest:
     path: Path | None = None
     # the stage was generated again after a rejection
     second_attempt: bool = False
+    # rejecting this one ends the run: it was made again in this run already
+    last_attempt: bool = False
     feedback: str | None = None
     rejected_text: str | None = None
     # an approved result that is to be changed (PBH-47)

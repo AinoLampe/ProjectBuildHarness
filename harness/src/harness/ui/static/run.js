@@ -222,20 +222,19 @@ function answered(rounds) {
 }
 
 function history(data) {
-  const seen = data.request ? data.request.id : data.stage;
-  part("run-history", [data.progress.state?.increment, data.running, seen], () => [
-    el("details", { id: "approved", ontoggle: showApproved },
-      el("summary", {}, "Approved results"), el("div", {})),
-    el("details", {
-      id: "earlier",
-      ontoggle: async (event) => {
-        if (!event.target.open) return;
-        const { rounds } = await api("/api/run/interview");
-        event.target.querySelector("div").replaceChildren(...(rounds.length
-          ? answered(rounds) : [el("p", {}, "No answered interview rounds.")]));
-      },
-    }, el("summary", {}, "Earlier interview rounds"), el("div", {})),
-  ]);
+  // built once, so a section that is being read stays open
+  part("run-history", true, () => [["approved", "Approved results"],
+    ["earlier", "Earlier interview rounds"]].map(([id, title]) => el("details", {
+    id, ontoggle: (event) => event.target.open && fill(event.target),
+  }, el("summary", {}, title), el("div", {}))));
+  const seen = JSON.stringify([data.progress.state?.increment, data.running,
+    data.request ? data.request.id : data.stage]);
+  if (run.seen !== undefined && run.seen !== seen) {
+    for (const section of $("run-history").querySelectorAll(":scope > details[open]")) {
+      fill(section);
+    }
+  }
+  run.seen = seen;
 }
 
 // ---- approvals ---------------------------------------------------------------
@@ -262,7 +261,9 @@ function rejectionNote(request) {
   if (request.change_reason !== null) {
     return "Rejecting keeps the approved concept; the guidelines are adapted to it.";
   }
-  if (request.second_attempt) return "This is the second version: rejecting it ends the run.";
+  if (request.last_attempt) {
+    return `The ${request.stage} stage has run again already: rejecting this version ends the run.`;
+  }
   const again = request.stage === "concept" ? " The interview starts again." : "";
   return `The ${request.stage} stage runs once more with your feedback; rejecting the next `
     + `version ends the run.${again}`;
@@ -369,13 +370,16 @@ function approval(request) {
   return card;
 }
 
-async function showApproved(event) {
-  if (!event.target.open) return;
-  const { results } = await api("/api/run/approved");
-  event.target.querySelector("div").replaceChildren(...(results.length
-    ? results.map((r) => el("details", { "data-result": r.stage },
+// the two sections with what was decided before, filled when they are open
+async function fill(section) {
+  const approved = section.id === "approved";
+  const found = await api(approved ? "/api/run/approved" : "/api/run/interview");
+  const shown = approved
+    ? found.results.map((r) => el("details", { "data-result": r.stage },
       el("summary", {}, RESULTS[r.stage] || r.stage), rendered(r.html), ...readable(r.documents)))
-    : [el("p", {}, "Nothing is approved yet.")]));
+    : answered(found.rounds);
+  const none = approved ? "Nothing is approved yet." : "No answered interview rounds.";
+  section.querySelector("div").replaceChildren(...(shown.length ? shown : [el("p", {}, none)]));
 }
 
 // the open request of the run: what it waits for from the user

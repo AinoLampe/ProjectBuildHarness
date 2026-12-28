@@ -437,3 +437,40 @@ def test_the_next_phase_is_activated_only_when_it_is_next(tmp_path: Path) -> Non
     assert (folder.spec_tickets_dir / "T-020-later.md").is_file()
     again = ui.post("/api/run/phase", phase="p2")
     assert again.status_code == 409
+
+
+def test_only_the_version_made_after_a_rejection_of_this_run_ends_it(
+    ui: Ui, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_WORKER", "twice")
+    ui.post("/api/run/start")
+    first = approval_of(ui, "concept")
+    assert not first["last_attempt"]
+    decide(ui, first, decision="reject", feedback="shorter")
+    second = ui.wait(lambda s: s["result"] or (s["request"] and s["request"]["id"] != first["id"]))[
+        "request"
+    ]
+    assert second["second_attempt"] and second["last_attempt"]
+
+    ui.post("/api/run/stop")
+    ui.wait(lambda s: not s["running"])
+    monkeypatch.setenv("FAKE_WORKER", "")
+    ui.post("/api/run/start")
+    again = approval_of(ui, "concept")
+
+    # still the new version, but a new run may make one more
+    assert again["second_attempt"] and not again["last_attempt"]
+
+
+def test_a_start_that_fails_leaves_no_run(root: Path, tmp_path: Path) -> None:
+    def broken(project: Path, from_stage: str | None) -> list[str]:
+        return [str(tmp_path / "no-such-program")]
+
+    app = create_app(
+        root, token="secret", port=80, presets=PresetStore(tmp_path / "p"), worker=broken
+    )
+    client = TestClient(app, base_url="http://127.0.0.1", headers=HEADERS)
+
+    for _ in range(2):
+        assert client.post("/api/run/start", json={}).status_code == 422
+    assert not client.get("/api/run").json()["running"]

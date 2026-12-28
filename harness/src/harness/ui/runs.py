@@ -64,6 +64,7 @@ class RunManager:
                 raise RunRefused("a run is active already")
             if holder := active_run(self.project):
                 raise RunRefused(f"another run is working on this project ({holder})")
+            self._worker = None  # should the start fail, no run is active
             self._reset()
             self._number += 1
             number = self._number
@@ -137,6 +138,9 @@ class RunManager:
                         self._doing(_WAITING[self.request["type"]])
                 case "result":
                     # tells one ending from the next, for the notification
+                    if self.stopping and message.get("kind") == "unexpected_error":
+                        # it had to be ended without a result: still a stop
+                        message = {"type": "result", "kind": "stopped", "messages": []}
                     self.result, self.request = {**message, "id": uuid4().hex}, None
                     self.stopping = False
                     self._doing("")

@@ -9,6 +9,7 @@ import io
 import json
 import os
 import sys
+import traceback
 from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
 from typing import Literal, cast
@@ -54,7 +55,7 @@ from harness.journal import (
     record_gate_outcome,
     resolve_escalation,
 )
-from harness.lock import ProjectBusy, project_lock
+from harness.lock import LockFailed, ProjectBusy, project_lock
 from harness.orchestrator import Orchestrator, OrchestratorResult
 from harness.outcome import RunOutcome, execute
 from harness.phase_activation import PhaseRefused, activate_phase
@@ -418,9 +419,9 @@ def _project_locked(project: Path, holder: str) -> Generator[None]:
     try:
         with project_lock(project, holder):
             yield
-    except ProjectBusy as busy:
-        typer.echo(str(busy), err=True)
-        raise typer.Exit(code=1) from busy
+    except (ProjectBusy, LockFailed) as refused:
+        typer.echo(str(refused), err=True)
+        raise typer.Exit(code=1) from refused
 
 
 def _run_project(project: Path, from_stage: str | None, answers_file: Path | None) -> None:
@@ -446,6 +447,8 @@ def _run_project(project: Path, from_stage: str | None, answers_file: Path | Non
     # an abandoned prompt stays the terminal's own business
     outcome = execute(pipeline, passthrough=(click.exceptions.Abort, typer.Exit))
     _report(folder, project, outcome)
+    if outcome.kind == "unexpected_error" and outcome.error is not None:
+        traceback.print_exception(outcome.error)  # to be reported and debugged
     if outcome.exit_code:
         raise typer.Exit(code=outcome.exit_code)
 
