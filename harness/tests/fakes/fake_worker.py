@@ -150,6 +150,9 @@ def _build(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orches
 
 def main() -> None:
     cli.build_orchestrator = _build
+    # neither Docker nor the `claude` CLI is there on every machine that tests
+    cli.preflight_backend = lambda config, environ=None: None
+    cli.preflight_effort = lambda folder, config: None
     cli.preflight_sandbox = lambda folder, config: None
     worker.main(sys.argv[1:])
 

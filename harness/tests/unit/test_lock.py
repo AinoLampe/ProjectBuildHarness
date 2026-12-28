@@ -1,6 +1,8 @@
 """The project lock where the usual place cannot be used (PBH-31)."""
 
+import errno
 import os
+import stat
 import sys
 import threading
 from pathlib import Path
@@ -57,3 +59,36 @@ def test_probing_at_the_same_time_finds_no_run(tmp_path: Path) -> None:
         thread.join()
 
     assert found == []
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows never locks a folder")
+def test_where_a_folder_cannot_be_locked_the_file_beside_it_is(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import fcntl
+
+    root = tmp_path / "project"
+    root.mkdir()
+    real = fcntl.flock
+
+    def like_nfs(handle: int, operation: int) -> None:
+        if stat.S_ISDIR(os.fstat(handle).st_mode):
+            raise OSError(errno.EBADF, "Bad file descriptor")
+        real(handle, operation)
+
+    monkeypatch.setattr(fcntl, "flock", like_nfs)
+
+    assert active_run(root) is None
+    with project_lock(root, "first"):
+        assert (active_run(root) or "").startswith("first")
+        with pytest.raises(ProjectBusy), project_lock(root, "second"):
+            pass
+    assert active_run(root) is None
+
+    def no_locks(handle: int, operation: int) -> None:
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    monkeypatch.setattr(fcntl, "flock", no_locks)
+    assert active_run(root) is None
+    with pytest.raises(LockFailed, match="No locks"), project_lock(root, "third"):
+        pass

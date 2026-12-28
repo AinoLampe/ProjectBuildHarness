@@ -264,8 +264,7 @@ def test_a_document_being_read_stays_open_while_the_run_goes_on(
     concept = page.locator('[data-result="concept"]')
     concept.locator("summary").first.click()
     expect(concept).to_have_attribute("open", "")
-    with page.expect_response("**/api/run/approved"):
-        page.get_by_role("button", name="Stop").click()  # the sections are looked at again
+    card.get_by_role("button", name="Approve").click()  # the list grows
 
-    expect(page.locator("#ending")).to_be_visible()
+    expect(page.locator('[data-result="guidelines"]')).to_have_count(1)
     expect(concept).to_have_attribute("open", "")

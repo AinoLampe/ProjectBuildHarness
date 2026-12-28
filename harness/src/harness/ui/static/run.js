@@ -378,12 +378,16 @@ async function fill(section) {
   const from = JSON.stringify(found);
   if (section.dataset.from === from) return;
   section.dataset.from = from;
+  const nested = () => [...section.querySelectorAll("details")];
+  const name = (node) => node.dataset.result || node.dataset.document;
+  const opened = new Set(nested().filter((node) => node.open).map(name));
   const shown = approved
     ? found.results.map((r) => el("details", { "data-result": r.stage },
       el("summary", {}, RESULTS[r.stage] || r.stage), rendered(r.html), ...readable(r.documents)))
     : answered(found.rounds);
   const none = approved ? "Nothing is approved yet." : "No answered interview rounds.";
   section.querySelector("div").replaceChildren(...(shown.length ? shown : [el("p", {}, none)]));
+  for (const node of nested()) node.open = opened.has(name(node));
 }
 
 // the open request of the run: what it waits for from the user
