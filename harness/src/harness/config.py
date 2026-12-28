@@ -17,6 +17,7 @@ from harness.adapters.claude_cli import API_CREDENTIAL_ENV_VARS
 from harness.budget import RATE_TABLE
 from harness.contracts import Severity
 from harness.core.errors import ConfigError
+from harness.models_catalog import EffortLevel, find_model, unsupported_effort
 from harness.sandbox import DEFAULT_IMAGE, NetworkAccess
 
 GatePolicy = Literal["interactive", "auto_approve"]
@@ -83,6 +84,9 @@ class ModelRoute(_Strict):
     # Text-stage generation ceiling (T-420); `None` uses the adapter's own
     # default. Not meaningful for agent stages (implement/review).
     max_tokens: int | None = Field(default=None, ge=1)
+    # Reasoning effort (PBH-20); `None` sends nothing, so the model's or the
+    # CLI's own default applies. Higher levels use more output tokens.
+    effort: EffortLevel | None = None
 
     @field_validator("model")
     @classmethod
@@ -145,6 +149,13 @@ class ModelsConfig(_Strict):
         routes = {name: getattr(self, name) for name in _TEXT_STAGES}
         if self.requirements is not None:
             routes["requirements"] = self.requirements
+        return routes
+
+    def routes(self) -> dict[str, ModelRoute]:
+        """Every configured route by stage name, text and agent stages."""
+        routes = self.text_routes() | {name: getattr(self, name) for name in _AGENT_STAGES}
+        if self.survey is not None:
+            routes["survey"] = self.survey
         return routes
 
 
@@ -394,6 +405,7 @@ class HarnessConfig(_Strict):
         problems = [
             *self._text_stage_provider_problems(),
             *self._missing_budget_rate_problems(),
+            *self._unsupported_effort_problems(),
             *self._subscription_sandbox_problems(),
         ]
         if problems:
@@ -448,6 +460,22 @@ class HarnessConfig(_Strict):
             for stage_name, route in self.models.text_routes().items()
             if route.model not in known_models
         ]
+
+    def _unsupported_effort_problems(self) -> list[tuple[str, str]]:
+        problems: list[tuple[str, str]] = []
+        for stage_name, route in self.models.routes().items():
+            if route.effort is None or not unsupported_effort(route.model, route.effort):
+                continue
+            model = find_model(route.model)
+            levels = ", ".join(model.effort_levels) if model and model.effort_levels else "none"
+            problems.append(
+                (
+                    f"models.{stage_name}.effort",
+                    f"models.{stage_name}.effort {route.effort!r} is not supported by "
+                    f"{route.model!r} (supported: {levels})",
+                )
+            )
+        return problems
 
     def _subscription_sandbox_problems(self) -> list[tuple[str, str]]:
         explicit = "agent_env_passthrough" in self.sandbox.model_fields_set

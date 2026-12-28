@@ -16,7 +16,11 @@ import typer
 import yaml
 
 from harness.adapters.anthropic_text import AnthropicTextAdapter
-from harness.adapters.claude_cli import UsageLimitReached, preflight_subscription
+from harness.adapters.claude_cli import (
+    UsageLimitReached,
+    preflight_subscription,
+    require_effort_support,
+)
 from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.adapters.claude_code_text import ClaudeCodeTextAdapter
 from harness.adapters.text import DEFAULT_MAX_TOKENS, TextStageAdapter
@@ -224,14 +228,18 @@ def _merged_rate_table(config: HarnessConfig) -> dict[str, ModelRate]:
 
 
 def _from_route(route: ModelRoute) -> AnthropicTextAdapter:
-    return AnthropicTextAdapter.from_api_key(route.model, route.max_tokens or DEFAULT_MAX_TOKENS)
+    return AnthropicTextAdapter.from_api_key(
+        route.model, route.max_tokens or DEFAULT_MAX_TOKENS, route.effort
+    )
 
 
 def _text_adapter(config: HarnessConfig, route: ModelRoute) -> TextStageAdapter:
     """The text adapter for one stage route under the configured backend: the
     Anthropic API (`api`) or the `claude` CLI on the subscription (PBH-3)."""
     if config.subscription_mode:
-        return ClaudeCodeTextAdapter(route.model, route.max_tokens or DEFAULT_MAX_TOKENS)
+        return ClaudeCodeTextAdapter(
+            route.model, route.max_tokens or DEFAULT_MAX_TOKENS, effort=route.effort
+        )
     return _from_route(route)
 
 
@@ -254,6 +262,28 @@ def preflight_backend(config: HarnessConfig, environ: Mapping[str, str] | None =
                 )
     except AdapterError as exc:
         typer.echo(f"Preflight failed (runtime.backend: claude_subscription): {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
+def preflight_effort(folder: ProjectFolder, config: HarnessConfig) -> None:
+    """When an effort is configured, fail before the first paid call if the
+    `claude` that would receive `--effort` does not know it (PBH-20)."""
+    models = config.models
+    agent_routes = [models.implement, models.review, models.survey]
+    agent_effort = any(route is not None and route.effort for route in agent_routes)
+    text_effort = any(route.effort for route in models.text_routes().values())
+    try:
+        # text stages use the host's `claude` on a subscription, the API otherwise
+        host_agent = agent_effort and not config.sandbox.agent_in_container
+        if host_agent or (text_effort and config.subscription_mode):
+            require_effort_support()
+        if agent_effort and config.sandbox.agent_in_container:
+            sandbox = Sandbox(root=folder.root, container_image=config.sandbox.container_image)
+            require_effort_support(
+                command=sandbox.build_docker_command(["claude", "--help"], env=[])
+            )
+    except AdapterError as exc:
+        typer.echo(f"Preflight failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
 
@@ -307,6 +337,8 @@ def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Cloc
         agent_in_container=config.sandbox.agent_in_container,
         agent_env_passthrough=config.agent_env_passthrough,
         subscription=config.subscription_mode,
+        implement_effort=config.models.implement.effort,
+        review_effort=config.models.review.effort,
     )
     budget_guard = BudgetGuard(
         max_usd_per_run=config.budget.max_usd_per_run,
@@ -325,6 +357,7 @@ def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Cloc
             agent_in_container=config.sandbox.agent_in_container,
             agent_env_passthrough=config.agent_env_passthrough,
             subscription=config.subscription_mode,
+            review_effort=survey_route.effort,
         )
         if survey_route is not None
         else coding_adapter
@@ -377,6 +410,7 @@ def run(
     config = _load_config(folder, on_warning=lambda m: typer.echo(m, err=True))
     preflight_backend(config)
     preflight_sandbox(folder, config)
+    preflight_effort(folder, config)
     orchestrator = build_orchestrator(folder, config, SystemClock())
     if answers_file is not None:
         orchestrator.ask_user = answers_file_ask_user(answers_file)
@@ -793,6 +827,7 @@ def survey_command(
     preflight_backend(config)
     if config.sandbox.agent_in_container:
         preflight_sandbox(folder, config)
+    preflight_effort(folder, config)
     orchestrator = build_orchestrator(folder, config, SystemClock())
     try:
         orchestrator.rerun_survey()
@@ -833,7 +868,8 @@ def log_command(
             f"{entry.timestamp.isoformat()} [{entry.stage}] {entry.model} "
             f"{entry.prompt_template}@{entry.prompt_version} "
             f"tokens={entry.input_tokens}/{entry.output_tokens} "
-            f"cost=${entry.estimated_cost_usd:.4f}"
+            + (f"effort={entry.effort} " if entry.effort else "")
+            + f"cost=${entry.estimated_cost_usd:.4f}"
             + (f" session={entry.session}" if entry.session else "")
         )
 

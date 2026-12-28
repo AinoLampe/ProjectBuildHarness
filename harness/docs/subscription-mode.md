@@ -84,6 +84,16 @@ by your organisation still apply.
 `models.<stage>.max_tokens` is passed to the CLI as
 `CLAUDE_CODE_MAX_OUTPUT_TOKENS`; a response the CLI reports as cut off is never accepted as complete.
 
+## Reasoning effort
+
+Each stage can set `models.<stage>.effort` to `low`, `medium`, `high`, `xhigh` or `max`. It is
+passed to the CLI as `--effort` (in `api` mode, text stages send it as `output_config.effort`).
+Unset sends nothing. A higher effort uses more output tokens, so a text stage may need a higher
+`max_tokens` than the default of 16000; otherwise it stops with the "truncated" error. While an
+effort is set, the harness removes `CLAUDE_CODE_EFFORT_LEVEL` from that call's environment,
+because it would override the setting. Survey uses the review route and requirements the
+concept route, with their effort, unless they have a route of their own.
+
 ## Usage limits
 
 A subscription has rate limits and usage windows (for example the 5-hour window):

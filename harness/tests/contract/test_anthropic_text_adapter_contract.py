@@ -50,7 +50,12 @@ class _StreamingApi:
 
     @contextmanager
     def stream(
-        self, *, model: str, max_tokens: int, messages: list[dict[str, str]]
+        self,
+        *,
+        model: str,
+        max_tokens: int,
+        messages: list[dict[str, str]],
+        output_config: dict[str, str] | None = None,
     ) -> Generator["_FakeStream"]:
         yield _FakeStream(self.create(model=model, max_tokens=max_tokens, messages=messages))
 

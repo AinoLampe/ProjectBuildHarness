@@ -136,6 +136,7 @@ class _RecordingTextAdapter:
     on_warning: Callable[[str], None] = field(default=_no_op_warning)
     # what the run log names as the provider/agent behind the calls
     provider: str = "anthropic"
+    effort: str | None = None
 
     def generate(
         self,
@@ -194,6 +195,7 @@ class _RecordingTextAdapter:
                     stage=self.stage,
                     provider_or_agent=self.provider,
                     model=self.model,
+                    effort=self.effort,
                     prompt_template=template_name,
                     prompt_version=template_version,
                     input_tokens=usage.input_tokens,
@@ -249,6 +251,7 @@ def _record_failed_call(
     stage: str,
     model: str,
     start: float,
+    effort: str | None,
 ) -> None:
     """Run-log a failed agent call and count what it cost."""
     append_run_log(
@@ -258,6 +261,7 @@ def _record_failed_call(
             stage=stage,
             provider_or_agent="claude-code",
             model=model,
+            effort=effort,
             prompt_template="failed_call",
             prompt_version="-",
             input_tokens=failed.input_tokens,
@@ -281,6 +285,7 @@ class _RecordingCodingAdapter:
     folder: ProjectFolder
     clock: Clock
     guard: BudgetGuard
+    effort: str | None = None
 
     def run(self, workdir: Path, prompt: str, sandbox: Sandbox) -> AgentResult:
         self.guard.ensure_not_exceeded()
@@ -289,7 +294,14 @@ class _RecordingCodingAdapter:
             result = self.inner.run(workdir, prompt, sandbox)
         except AgentCallFailed as failed:
             _record_failed_call(
-                self.folder, self.clock, self.guard, failed, "implement", self.model, start
+                self.folder,
+                self.clock,
+                self.guard,
+                failed,
+                "implement",
+                self.model,
+                start,
+                self.effort,
             )
             raise
         elapsed = time.perf_counter() - start
@@ -300,6 +312,7 @@ class _RecordingCodingAdapter:
                 stage="implement",
                 provider_or_agent="claude-code",
                 model=self.model,
+                effort=self.effort,
                 prompt_template="implement_bootstrap",
                 prompt_version="-",
                 input_tokens=result.usage.input_tokens,
@@ -323,6 +336,7 @@ class _RecordingReviewerAdapter:
     folder: ProjectFolder
     clock: Clock
     guard: BudgetGuard
+    effort: str | None = None
 
     def with_root(
         self, root: Path, *, read_only: Sequence[Path] = ()
@@ -349,7 +363,14 @@ class _RecordingReviewerAdapter:
             result = self.inner.review(ticket, diff_paths, criteria, objective_results, prompt)
         except AgentCallFailed as failed:
             _record_failed_call(
-                self.folder, self.clock, self.guard, failed, "implement", self.model, start
+                self.folder,
+                self.clock,
+                self.guard,
+                failed,
+                "implement",
+                self.model,
+                start,
+                self.effort,
             )
             raise
         elapsed = time.perf_counter() - start
@@ -364,6 +385,7 @@ class _RecordingReviewerAdapter:
                 stage="implement",
                 provider_or_agent="claude-code",
                 model=self.model,
+                effort=self.effort,
                 prompt_template="review_gate",
                 prompt_version="-",
                 input_tokens=input_tokens,
@@ -389,6 +411,7 @@ class _RecordingInspector:
     guard: BudgetGuard
     stage: str = "survey"
     template: str = "survey_summarise"
+    effort: str | None = None
 
     def inspect(self, prompt: str) -> AgentResult:
         self.guard.ensure_not_exceeded()
@@ -397,7 +420,14 @@ class _RecordingInspector:
             result = self.inner.inspect(prompt)
         except AgentCallFailed as failed:
             _record_failed_call(
-                self.folder, self.clock, self.guard, failed, self.stage, self.model, start
+                self.folder,
+                self.clock,
+                self.guard,
+                failed,
+                self.stage,
+                self.model,
+                start,
+                self.effort,
             )
             raise
         elapsed = time.perf_counter() - start
@@ -408,6 +438,7 @@ class _RecordingInspector:
                 stage=self.stage,
                 provider_or_agent="claude-code",
                 model=self.model,
+                effort=self.effort,
                 prompt_template=self.template,
                 prompt_version="-",
                 input_tokens=result.usage.input_tokens,
@@ -874,6 +905,7 @@ class Orchestrator:
             max_output_tokens=route.max_tokens or DEFAULT_MAX_TOKENS,
             on_warning=self.on_warning,
             provider="claude-code" if self.config.subscription_mode else "anthropic",
+            effort=route.effort,
         )
 
     def _record_stage_artifacts(self, stage: str, outputs: list[Path]) -> None:
@@ -1187,7 +1219,7 @@ class Orchestrator:
         )
 
     def _generate_survey(self, feedback: str | None) -> None:
-        model = (self.config.models.survey or self.config.models.review).model
+        route = self.config.models.survey or self.config.models.review
         stage = SurveyStage(
             folder=self.folder,
             clock=self.clock,
@@ -1202,10 +1234,11 @@ class Orchestrator:
         inspector = _LazyInspector(
             lambda: _RecordingInspector(
                 self._resolve_inspector(),
-                model,
+                route.model,
                 self.folder,
                 self.clock,
                 self.budget_guard,
+                effort=route.effort,
             )
         )
         stage.run(self.folder, inspector, rendered_prompt="")
@@ -1317,6 +1350,7 @@ class Orchestrator:
             self.folder,
             self.clock,
             self.budget_guard,
+            effort=self.config.models.implement.effort,
         )
         reviewer_adapter = _RecordingReviewerAdapter(
             self.reviewer_adapter,
@@ -1324,6 +1358,7 @@ class Orchestrator:
             self.folder,
             self.clock,
             self.budget_guard,
+            effort=self.config.models.review.effort,
         )
         proposals_inspector: InspectorAdapter | None = None
         if isinstance(self.reviewer_adapter, InspectorAdapter):
@@ -1335,6 +1370,7 @@ class Orchestrator:
                 self.budget_guard,
                 stage="implement",
                 template="review_proposals",
+                effort=self.config.models.review.effort,
             )
         stage = ImplementStage(
             folder=self.folder,
