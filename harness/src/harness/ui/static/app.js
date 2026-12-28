@@ -1,0 +1,696 @@
+"use strict";
+// The settings page. It holds the pending changes; every rule about what is
+// valid lives in the server.
+
+const $ = (id) => document.getElementById(id);
+const key = (path) => JSON.stringify(path);
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+const state = {
+  form: null,
+  catalogue: null,
+  config: null,
+  pending: new Map(), // key(path) -> {path, value} or {path, unset: true}
+  issues: [],
+  conflict: false,
+  message: "",
+  group: "models",
+};
+let updates = []; // functions that bring one part of the page up to date
+let slots = []; // {path: "a.b", element, group} where an issue can be shown
+
+function el(tag, attributes = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) {
+    if (name.startsWith("on")) node.addEventListener(name.slice(2), value);
+    else if (value !== false && value !== null && value !== undefined) {
+      node.setAttribute(name, value === true ? "" : value);
+    }
+  }
+  node.append(...children.filter((c) => c !== null && c !== undefined && c !== false));
+  return node;
+}
+
+// ---- server ---------------------------------------------------------------
+
+function token() {
+  const match = /token=([^&]+)/.exec(location.hash);
+  if (match) {
+    sessionStorage.setItem("token", match[1]);
+    history.replaceState(null, "", location.pathname);
+  }
+  return sessionStorage.getItem("token") || "";
+}
+const TOKEN = token();
+
+async function api(address, body) {
+  const options = { headers: { "X-Harness-Token": TOKEN } };
+  if (body !== undefined) {
+    options.method = "POST";
+    options.body = JSON.stringify(body);
+  }
+  let response;
+  try {
+    response = await fetch(address, options);
+  } catch {
+    throw new Error("The server does not answer. Is `harness ui` still running?");
+  }
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(data.error || `The server answered ${response.status}.`);
+    Object.assign(error, { kind: data.kind, issues: data.issues });
+    throw error;
+  }
+  return data;
+}
+
+// ---- values ---------------------------------------------------------------
+
+function applyTo(data, change) {
+  let node = data;
+  const trail = [];
+  for (const name of change.path.slice(0, -1)) {
+    if (!isObject(node[name])) {
+      if (change.unset) return;
+      node[name] = {};
+    }
+    trail.push([node, name]);
+    node = node[name];
+  }
+  const last = change.path[change.path.length - 1];
+  if (!change.unset) node[last] = structuredClone(change.value);
+  else if (last in node) {
+    delete node[last];
+    while (trail.length && !Object.keys(node).length) {
+      const [parent, name] = trail.pop();
+      delete parent[name];
+      node = parent;
+    }
+  }
+}
+
+function lookup(data, path) {
+  let node = data;
+  for (const name of path) {
+    if (!isObject(node) || !Object.hasOwn(node, name)) return undefined;
+    node = node[name];
+  }
+  return node;
+}
+
+function current(changes = state.pending.values()) {
+  const data = structuredClone(state.config.values);
+  for (const change of changes) applyTo(data, change);
+  return data;
+}
+
+const get = (path) => lookup(current(), path);
+const fileValue = (path) => lookup(state.config.values, path);
+
+function forget(path) {
+  // drop pending changes at, below and unsetting above `path`
+  for (const [name, change] of state.pending) {
+    const shorter = Math.min(change.path.length, path.length);
+    const related = same(change.path.slice(0, shorter), path.slice(0, shorter));
+    if (related && (change.path.length >= path.length || change.unset)) state.pending.delete(name);
+  }
+}
+
+function set(path, value) {
+  forget(path);
+  if (!same(value, fileValue(path))) state.pending.set(key(path), { path, value });
+}
+
+function unset(path) {
+  forget(path);
+  if (fileValue(path) !== undefined) state.pending.set(key(path), { path, unset: true });
+}
+
+const backend = () => get(["runtime", "backend"]) || "api";
+
+// What has to go with the pending changes, so that the stages fit the way
+// Claude is reached: the user never edits `provider` or `agent`.
+function changes() {
+  const result = [...state.pending.values()];
+  const data = current();
+  const switched = state.pending.has(key(["runtime", "backend"]));
+  for (const stage of state.form.stages) {
+    const route = lookup(data, ["models", stage.id]);
+    if (!isObject(route)) continue;
+    const touched = result.some((c) => c.path[0] === "models" && c.path[1] === stage.id);
+    if (!switched && !touched && state.config.exists) continue;
+    const at = (name) => ["models", stage.id, name];
+    if (stage.kind === "agent") {
+      if (route.agent === undefined) result.push({ path: at("agent"), value: "claude-code" });
+    } else if (backend() === "api") {
+      if (route.provider !== "anthropic") {
+        result.push({ path: at("provider"), value: "anthropic" });
+      }
+    } else if (![undefined, "claude-code"].includes(route.provider)) {
+      result.push({ path: at("provider"), unset: true });
+    }
+  }
+  return result;
+}
+
+const dirty = () => state.pending.size > 0;
+
+// ---- validation and status -------------------------------------------------
+
+let timer = null;
+let sequence = 0;
+
+function changed() {
+  state.message = "";
+  refresh();
+  clearTimeout(timer);
+  timer = setTimeout(validate, 250);
+}
+
+async function validate() {
+  const mine = ++sequence;
+  if (state.config.yaml_error) return;
+  let issues;
+  try {
+    if (dirty()) issues = (await api("/api/config/validate", { changes: changes() })).issues;
+    else issues = state.config.issues;
+  } catch (error) {
+    issues = [{ field: "", message: error.message }];
+  }
+  if (mine !== sequence) return;
+  state.issues = issues;
+  refresh();
+}
+
+function showIssues() {
+  for (const slot of slots) slot.element.textContent = "";
+  const general = [];
+  const groups = new Set();
+  for (const issue of state.issues) {
+    let best = null;
+    for (const slot of slots) {
+      const fits = issue.field === slot.path || issue.field.startsWith(`${slot.path}.`);
+      if (fits && (!best || slot.path.length > best.path.length)) best = slot;
+    }
+    if (best) {
+      best.element.textContent += `${best.element.textContent ? " " : ""}${issue.message}`;
+      groups.add(best.group);
+    } else {
+      // a new project: don't list what is simply not filled in yet
+      general.push(issue.field ? `${issue.field}: ${issue.message}` : issue.message);
+    }
+  }
+  for (const button of $("nav").children) {
+    button.classList.toggle("has-error", groups.has(button.dataset.group));
+  }
+  return general;
+}
+
+function banner(general) {
+  const items = [];
+  const reload = (keep, label) =>
+    el("button", { type: "button", onclick: () => load(keep) }, label);
+  if (state.config.yaml_error) {
+    items.push(el("div", {}, `${state.config.yaml_error} Correct the file, then `,
+      reload(true, "Reload"), "."));
+  }
+  if (state.conflict) {
+    items.push(el("div", {},
+      "The file was changed elsewhere after this page loaded it. Nothing was saved. ",
+      reload(true, "Reload the file and keep my entries"), " ",
+      reload(false, "Discard my entries")));
+  }
+  if (state.message) items.push(el("div", {}, state.message));
+  for (const text of general) items.push(el("div", {}, text));
+  const node = $("banner");
+  const signature = items.map((i) => i.textContent).join("\n");
+  if (node.dataset.signature !== signature) {
+    node.replaceChildren(...items);
+    node.dataset.signature = signature;
+  }
+}
+
+function refresh() {
+  for (const update of updates) update();
+  banner(showIssues());
+  const count = state.pending.size;
+  const errors = state.issues.length > 0;
+  $("status").textContent = count
+    ? `${count} unsaved change${count === 1 ? "" : "s"}${errors ? " – correct the errors" : ""}`
+    : "No unsaved changes";
+  const broken = Boolean(state.config.yaml_error);
+  $("discard").disabled = !count;
+  $("review").disabled = !count || broken;
+  $("save").disabled = !count || errors || broken;
+}
+
+// ---- controls -------------------------------------------------------------
+
+function showValue(input, value) {
+  if (document.activeElement === input) return;
+  input.value = value === undefined || value === null ? "" : String(value);
+}
+
+const number = (text) => (text.trim() !== "" && Number.isFinite(Number(text)) ? Number(text) : text);
+
+function slot(path, group) {
+  const element = el("div", { class: "error", "data-error": path });
+  slots.push({ path, element, group });
+  return element;
+}
+
+function mark(input, path) {
+  input.classList.toggle("changed", state.pending.has(key(path)));
+}
+
+function defaultText(field) {
+  if (field.default === null || field.default === undefined) return "not set";
+  if (Array.isArray(field.default)) return field.default.join(", ") || "none";
+  if (field.type === "rates") return "none";
+  return String(field.default);
+}
+
+function textInput(path, attributes, parse = (text) => text) {
+  const input = el("input", { type: "text", ...attributes });
+  input.addEventListener("input", () => {
+    if (input.value === "") unset(path);
+    else set(path, parse(input.value));
+    changed();
+  });
+  updates.push(() => {
+    showValue(input, get(path));
+    mark(input, path);
+  });
+  return input;
+}
+
+function choice(path, field, id) {
+  const select = el("select", { id, "data-path": path.join(".") });
+  const none = field.required ? "choose …" : `default (${defaultText(field)})`;
+  select.append(el("option", { value: "" }, none));
+  for (const value of field.choices) select.append(el("option", { value }, value));
+  select.addEventListener("change", () => {
+    if (select.value === "") unset(path);
+    else set(path, select.value);
+    changed();
+  });
+  updates.push(() => {
+    const value = get(path);
+    select.querySelector("[data-other]")?.remove();
+    const text = value === undefined ? "" : JSON.stringify(value).replace(/^"|"$/g, "");
+    if (value !== undefined && !field.choices.includes(value)) {
+      select.append(el("option", { value: text, "data-other": true }, `not valid: ${text}`));
+    }
+    select.value = text;
+    mark(select, path);
+  });
+  return select;
+}
+
+function checkbox(path, field, id) {
+  const input = el("input", { type: "checkbox", id, "data-path": path.join(".") });
+  input.addEventListener("change", () => {
+    set(path, input.checked);
+    changed();
+  });
+  updates.push(() => {
+    input.checked = Boolean(get(path) ?? field.default);
+    mark(input, path);
+  });
+  return input;
+}
+
+function multi(path, field, id) {
+  const box = el("div", { class: "row", id, role: "group", "aria-label": field.label });
+  for (const value of field.choices) {
+    const input = el("input", { type: "checkbox", value, "data-path": path.join(".") });
+    input.addEventListener("change", () => {
+      const chosen = [...box.querySelectorAll("input:checked")].map((i) => i.value);
+      set(path, chosen);
+      changed();
+    });
+    updates.push(() => {
+      const chosen = get(path) ?? field.default ?? [];
+      input.checked = Array.isArray(chosen) && chosen.includes(value);
+      mark(input, path);
+    });
+    box.append(el("label", {}, input, ` ${value}`));
+  }
+  return box;
+}
+
+function lines(path, field, id) {
+  const area = el("textarea", { id, rows: 3, "data-path": path.join(".") });
+  area.addEventListener("input", () => {
+    set(path, area.value.split("\n").map((l) => l.trim()).filter(Boolean));
+    changed();
+  });
+  updates.push(() => {
+    const value = get(path) ?? field.default ?? [];
+    if (document.activeElement !== area) {
+      area.value = Array.isArray(value) ? value.join("\n") : String(value);
+    }
+    mark(area, path);
+  });
+  return area;
+}
+
+function rates(path, id) {
+  const box = el("div", { id });
+  let shown = null;
+  const rows = () => Object.entries(get(path) || {});
+  const store = () => {
+    const table = {};
+    for (const row of box.querySelectorAll("[data-rate]")) {
+      const [name, input, output] = row.querySelectorAll("input");
+      if (name.value) {
+        table[name.value] = {
+          input_per_mtok_usd: number(input.value),
+          output_per_mtok_usd: number(output.value),
+        };
+      }
+    }
+    if (Object.keys(table).length) set(path, table);
+    else unset(path);
+    shown = key(Object.keys(table));
+    changed();
+  };
+  const row = (name, rate) => {
+    const field = (value, label) =>
+      el("input", { type: "text", value: value ?? "", "aria-label": label, oninput: store });
+    const line = el("div", { class: "row", "data-rate": true },
+      field(name, "Model ID"),
+      field(rate.input_per_mtok_usd, "Input price per million tokens"),
+      field(rate.output_per_mtok_usd, "Output price per million tokens"));
+    line.append(el("button", { type: "button", onclick: () => { line.remove(); store(); } },
+      "Remove"));
+    return line;
+  };
+  updates.push(() => {
+    const names = key(rows().map(([name]) => name));
+    if (box.contains(document.activeElement) || names === shown) return;
+    shown = names;
+    box.replaceChildren(
+      el("div", { class: "hint" }, "Model ID, input price, output price"),
+      ...rows().map(([name, rate]) => row(name, rate)),
+      el("button", { type: "button", onclick: (event) => {
+        box.insertBefore(row("", {}), event.target);
+      } }, "Add a model price"));
+  });
+  return box;
+}
+
+function fieldBlock(field, group) {
+  const path = field.path.split(".");
+  const id = `f-${field.path}`;
+  let control;
+  if (field.type === "enum") control = choice(path, field, id);
+  else if (field.type === "bool") control = checkbox(path, field, id);
+  else if (field.type === "multi") control = multi(path, field, id);
+  else if (field.type === "list") control = lines(path, field, id);
+  else if (field.type === "rates") control = rates(path, id);
+  else {
+    const numeric = field.type === "int" || field.type === "float";
+    control = textInput(path, {
+      id, "data-path": field.path, inputmode: numeric ? "decimal" : null,
+      placeholder: field.required ? "required" : `default: ${defaultText(field)}`,
+    }, numeric ? number : undefined);
+  }
+  const reset = el("button", { type: "button", "data-reset": field.path,
+    "aria-label": `Reset ${field.label} to default`,
+    onclick: () => { unset(path); changed(); } }, "Reset to default");
+  updates.push(() => { reset.hidden = field.required || get(path) === undefined; });
+  const title = field.type === "rates" || field.type === "multi" ? "div" : "label";
+  return el("div", { class: "field" },
+    el(title, title === "label" ? { for: id } : { class: "title" }, field.label),
+    el("div", { class: "row" }, control, reset),
+    el("div", { class: "hint" }, `${field.help} Default: ${defaultText(field)}.`),
+    slot(field.path, group));
+}
+
+// ---- models ---------------------------------------------------------------
+
+const catalogueModel = (id) => state.catalogue.models.find((m) => m.id === id);
+
+function stageRow(stage) {
+  const at = (name) => ["models", stage.id, name];
+  const fallback = state.form.stages.find((s) => s.id === stage.fallback);
+  const model = el("input", { type: "text", list: "model-ids", "data-path": `models.${stage.id}.model`,
+    "aria-label": `${stage.label}: model`,
+    placeholder: fallback ? `as ${fallback.label}` : "required" });
+  model.addEventListener("input", () => {
+    if (model.value !== "") set(at("model"), model.value);
+    else if (fallback) unset(["models", stage.id]); // the whole stage falls back
+    else unset(at("model"));
+    changed();
+  });
+  const price = el("div", { class: "hint" });
+  const priceFields = el("div", { class: "row" });
+  for (const [name, label] of [["input_per_mtok_usd", "input"], ["output_per_mtok_usd", "output"]]) {
+    const input = el("input", { type: "text", inputmode: "decimal", size: 8,
+      "data-rate-of": `${stage.id}.${label}`,
+      "aria-label": `${stage.label}: ${label} price per million tokens`,
+      placeholder: `${label} USD` });
+    input.addEventListener("input", () => {
+      const rateTable = structuredClone(get(["budget", "model_rates"]) || {});
+      const rate = rateTable[model.value] || {};
+      if (input.value === "") delete rate[name];
+      else rate[name] = number(input.value);
+      if (Object.keys(rate).length) rateTable[model.value] = rate;
+      else delete rateTable[model.value];
+      if (Object.keys(rateTable).length) set(["budget", "model_rates"], rateTable);
+      else unset(["budget", "model_rates"]);
+      changed();
+    });
+    updates.push(() => showValue(input, get(["budget", "model_rates", model.value, name])));
+    priceFields.append(input);
+  }
+
+  const effort = el("select", { "data-path": `models.${stage.id}.effort`,
+    "aria-label": `${stage.label}: effort` });
+  effort.addEventListener("change", () => {
+    if (effort.value === "") unset(at("effort"));
+    else set(at("effort"), effort.value);
+    changed();
+  });
+  const maxTokens = stage.kind === "text"
+    ? textInput(at("max_tokens"), { inputmode: "numeric", "data-path": `models.${stage.id}.max_tokens`,
+      "aria-label": `${stage.label}: max output` }, number)
+    : null;
+
+  updates.push(() => {
+    showValue(model, get(at("model")));
+    mark(model, at("model"));
+    const id = get(at("model"));
+    const known = catalogueModel(id);
+    const all = state.form.fields.find((f) => f.path === "models.*.effort").choices;
+    const levels = known ? known.effort_levels : all;
+    const value = get(at("effort")) ?? "";
+    const options = [["", "default"], ...levels.map((l) => [l, l])];
+    if (value && !levels.includes(value)) options.push([value, `${value} (not supported)`]);
+    if (effort.dataset.options !== key(options)) {
+      effort.replaceChildren(...options.map(([v, text]) => el("option", { value: v }, text)));
+      effort.dataset.options = key(options);
+    }
+    effort.value = value;
+    mark(effort, at("effort"));
+    const inactive = Boolean(fallback) && !id;
+    effort.disabled = inactive;
+    if (maxTokens) {
+      maxTokens.disabled = inactive;
+      maxTokens.placeholder = inactive ? "" : "default: 16000";
+    }
+    const api = backend() === "api";
+    price.textContent = api && known
+      ? `$${known.input_per_mtok_usd} / $${known.output_per_mtok_usd} per million tokens` : "";
+    priceFields.hidden = !(api && stage.kind === "text" && id && !known);
+  });
+
+  return el("tr", {},
+    el("th", { scope: "row" }, stage.label, el("div", { class: "hint" }, stage.help)),
+    el("td", {}, model, price, priceFields, slot(`models.${stage.id}.model`, "models"),
+      slot(`models.${stage.id}`, "models")),
+    el("td", {}, effort, slot(`models.${stage.id}.effort`, "models")),
+    el("td", { class: "narrow" }, maxTokens || "–",
+      slot(`models.${stage.id}.max_tokens`, "models")));
+}
+
+function modelsSection() {
+  const backendBox = el("fieldset", {}, el("legend", {}, "How Claude is reached"));
+  for (const [value, text] of [["claude_subscription", "Claude subscription"], ["api", "API key"]]) {
+    const radio = el("input", { type: "radio", name: "backend", value,
+      "data-path": "runtime.backend",
+      onchange: () => { set(["runtime", "backend"], value); changed(); } });
+    updates.push(() => { radio.checked = backend() === value; });
+    backendBox.append(el("label", {}, radio, ` ${text} `));
+  }
+  backendBox.append(el("div", { class: "hint" },
+    "Keys and logins are never entered here; set them up in your environment."),
+    slot("runtime.backend", "models"));
+
+  const names = el("datalist", { id: "model-ids" });
+  updates.push(() => {
+    const aliases = backend() === "api" ? [] : state.catalogue.aliases;
+    const options = [...aliases.map((a) => [a, a]),
+      ...state.catalogue.models.map((m) => [m.id, m.name])];
+    if (names.dataset.options === key(options)) return;
+    names.replaceChildren(...options.map(([v, text]) => el("option", { value: v }, text)));
+    names.dataset.options = key(options);
+  });
+
+  const forAll = el("input", { type: "text", list: "model-ids", id: "all-model" });
+  const apply = el("button", { type: "button", id: "all-apply", onclick: () => {
+    if (!forAll.value) return;
+    for (const stage of state.form.stages) {
+      if (!stage.fallback || get(["models", stage.id, "model"])) {
+        set(["models", stage.id, "model"], forAll.value);
+      }
+    }
+    changed();
+  } }, "Set");
+
+  return [
+    backendBox, names,
+    el("div", { class: "table-wrap" }, el("table", {},
+      el("thead", {}, el("tr", {}, ...["Stage", "Model", "Effort", "Max output"]
+        .map((t) => el("th", { scope: "col" }, t)))),
+      el("tbody", {}, ...state.form.stages.map(stageRow)))),
+    el("div", { class: "row" }, el("label", { for: "all-model" }, "Set all stages to"), forAll, apply),
+    slot("models", "models"),
+  ];
+}
+
+// ---- page -----------------------------------------------------------------
+
+function section(group) {
+  const fields = state.form.fields.filter((f) => f.group === group.id &&
+    !f.path.startsWith("models.*") && f.path !== "runtime.backend" &&
+    (!f.only_when_creating || !state.config.exists));
+  const nodes = [el("h2", {}, group.label)];
+  if (group.id === "models") nodes.push(...modelsSection());
+  if (group.id === "budget") {
+    const notice = el("p", { class: "notice" },
+      "With the Claude subscription these limits are not enforced.");
+    updates.push(() => { notice.hidden = backend() === "api"; });
+    nodes.push(notice);
+  }
+  nodes.push(...fields.filter((f) => !f.advanced).map((f) => fieldBlock(f, group.id)));
+  const advanced = fields.filter((f) => f.advanced);
+  if (advanced.length) {
+    nodes.push(el("details", {}, el("summary", {}, "Advanced"),
+      ...advanced.map((f) => fieldBlock(f, group.id))));
+  }
+  return el("section", { "data-group": group.id }, ...nodes);
+}
+
+function groups() {
+  return state.form.groups;
+}
+
+function select(group) {
+  state.group = group;
+  for (const node of $("main").children) node.hidden = node.dataset.group !== group;
+  for (const button of $("nav").children) {
+    if (button.dataset.group === group) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+}
+
+function build() {
+  updates = [];
+  slots = [];
+  $("nav").replaceChildren(...groups().map((g) =>
+    el("button", { type: "button", "data-group": g.id, onclick: () => select(g.id) }, g.label)));
+  $("main").replaceChildren(...groups().map(section));
+  if (state.config.yaml_error) {
+    for (const node of $("main").querySelectorAll("input, select, textarea, button")) {
+      node.disabled = true;
+    }
+  }
+  $("project-path").textContent = state.config.project;
+  const project = state.config.project;
+  $("run-command").textContent = `harness run --project ${
+    /^[\w./\\:~-]+$/.test(project) ? project : `"${project}"`}`;
+  select(state.group);
+  refresh();
+}
+
+async function load(keepEntries) {
+  try {
+    state.config = await api("/api/config");
+  } catch (error) {
+    $("banner").replaceChildren(el("div", {}, error.message));
+    return;
+  }
+  if (!keepEntries) state.pending.clear();
+  state.conflict = false;
+  state.message = "";
+  state.issues = state.config.issues;
+  build();
+  await validate();
+}
+
+// ---- dialog, review, save -------------------------------------------------
+
+function dialog(title, body, actions) {
+  $("dialog-title").textContent = title;
+  $("dialog-body").replaceChildren(...body);
+  const close = el("button", { type: "button", onclick: () => $("dialog").close() }, "Close");
+  $("dialog-actions").replaceChildren(...actions, close);
+  $("dialog").showModal();
+}
+
+const fail = (error) => {
+  if (error.kind === "conflict") state.conflict = true;
+  else state.message = error.message;
+  if (error.issues) state.issues = error.issues;
+  refresh();
+};
+
+async function review() {
+  try {
+    const result = await api("/api/config/preview", { changes: changes() });
+    const diff = el("pre", { class: "diff" }, ...result.diff.split("\n").map((line) => {
+      const kind = /^\+(?!\+\+)/.test(line) ? "add" : /^-(?!--)/.test(line) ? "del" : "";
+      return el("span", { class: kind }, `${line}\n`);
+    }));
+    dialog("Changes to harness.config.yaml", [diff], []);
+  } catch (error) {
+    fail(error);
+  }
+}
+
+async function save() {
+  $("save").disabled = true;
+  try {
+    await api("/api/config/save", { changes: changes(), fingerprint: state.config.fingerprint });
+  } catch (error) {
+    fail(error);
+    return;
+  }
+  await load(false);
+  state.message = "Saved.";
+  refresh();
+}
+
+async function start() {
+  try {
+    [state.form, state.catalogue] = await Promise.all([api("/api/form"), api("/api/models")]);
+  } catch (error) {
+    $("main").replaceChildren();
+    $("banner").replaceChildren(el("div", {}, error.message));
+    return;
+  }
+  $("discard").addEventListener("click", () => load(false));
+  $("review").addEventListener("click", review);
+  $("save").addEventListener("click", save);
+  $("copy").addEventListener("click", () =>
+    navigator.clipboard.writeText($("run-command").textContent));
+  window.addEventListener("beforeunload", (event) => {
+    if (dirty()) event.preventDefault();
+  });
+  await load(false);
+}
+
+start();
