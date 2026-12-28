@@ -80,6 +80,11 @@ class ProjectFolder:
         return self.spec_dir / "open-questions.md"
 
     @property
+    def spec_interview_json(self) -> Path:
+        """The saved steps of the Stage 1a interview."""
+        return self.spec_dir / "interview.json"
+
+    @property
     def spec_phasing_yaml(self) -> Path:
         return self.spec_dir / "phasing.yaml"
 
@@ -272,6 +277,13 @@ class ProjectFolder:
     def write_json(self, path: Path, data: Any) -> None:
         self.write_text(path, json.dumps(data, indent=2))
 
+    def write_text_atomic(self, path: Path, content: str) -> None:
+        """Like `write_json_atomic`: never a truncated file."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+        temp_path.write_text(content, encoding="utf-8")
+        os.replace(temp_path, path)
+
     def write_json_atomic(self, path: Path, data: Any) -> None:
         """Write `data` to `path` via a same-directory temp file + atomic
         `os.replace`, so a crash mid-write leaves either the old or the new
@@ -317,6 +329,11 @@ class DeclaredIOGuard:
         if path.resolve() not in self._outputs:
             raise FolderError(f"undeclared write: {path} is not a declared output")
         self._folder.write_text(path, content)
+
+    def write_text_atomic(self, path: Path, content: str) -> None:
+        if path.resolve() not in self._outputs:
+            raise FolderError(f"undeclared write: {path} is not a declared output")
+        self._folder.write_text_atomic(path, content)
 
     def write_json(self, path: Path, data: Any) -> None:
         if path.resolve() not in self._outputs:

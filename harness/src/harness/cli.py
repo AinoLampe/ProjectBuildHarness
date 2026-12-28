@@ -177,25 +177,37 @@ def interactive_ask_user(interview: InterviewRound) -> InterviewAnswers:
     return InterviewAnswers(items=items)
 
 
-def answers_file_ask_user(path: Path) -> Callable[[InterviewRound], InterviewAnswers]:
-    """Scripted runs: a JSON list with one `InterviewAnswers` per round, in
-    order. An exhausted file is an error, never silence (T-630)."""
-    raw: object = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(raw, list):
-        raise ConfigError(f"{path} must contain a JSON list of InterviewAnswers objects")
-    rounds = [InterviewAnswers.model_validate(entry) for entry in cast("list[object]", raw)]
-    remaining = iter(rounds)
+class AnswersFile:
+    """Scripted runs: a JSON list with one `InterviewAnswers` per round of the
+    interview, in order. An exhausted file is an error, never silence (T-630).
+    A resumed interview skips the entries of the rounds it had saved, so the
+    same command can be run again (PBH-29)."""
 
-    def ask(interview: InterviewRound) -> InterviewAnswers:
-        try:
-            return next(remaining)
-        except StopIteration:
+    def __init__(self, path: Path) -> None:
+        raw: object = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(raw, list):
+            raise ConfigError(f"{path} must contain a JSON list of InterviewAnswers objects")
+        self.name = path.name
+        self.rounds = [
+            InterviewAnswers.model_validate(entry) for entry in cast("list[object]", raw)
+        ]
+        self.used = 0
+
+    def replayed(self) -> None:
+        self.used += 1
+
+    def __call__(self, interview: InterviewRound) -> InterviewAnswers:
+        if self.used >= len(self.rounds):
             raise StageError(
-                f"the answers file {path.name} is exhausted: it has {len(rounds)} round(s) but "
-                f"interview round {interview.round} needs another"
-            ) from None
+                f"the answers file {self.name} is exhausted: it has {len(self.rounds)} round(s) "
+                f"but interview round {interview.round} needs another"
+            )
+        self.used += 1
+        return self.rounds[self.used - 1]
 
-    return ask
+
+def answers_file_ask_user(path: Path) -> Callable[[InterviewRound], InterviewAnswers]:
+    return AnswersFile(path)
 
 
 def _echo_escalation_detail(escalation: EscalationRecord) -> None:
@@ -392,7 +404,8 @@ def run(
     answers_file: Path | None = typer.Option(
         None,
         "--answers-file",
-        help="JSON list of InterviewAnswers, one per interview round, for scripted runs.",
+        help="JSON list of InterviewAnswers, one per interview round, for scripted runs. "
+        "A resumed interview skips the entries of the rounds already answered.",
     ),
 ) -> None:
     """Run the full pipeline (or resume — the orchestrator is idempotent).

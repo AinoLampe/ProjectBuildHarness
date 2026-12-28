@@ -42,3 +42,19 @@ in CI on any system, so **a run with a real model on Windows has not been tried*
 The settings page is tested in a real browser. Install it once with
 `uv run playwright install chromium`; without it those tests are skipped, unless
 `HARNESS_TEST_BROWSER=1` requires them.
+
+## Interrupted interviews
+
+The interview of the concept stage saves every model result and every answer in
+`spec/interview.json`. A run that stops before the concept is written continues
+there: nothing you answered is asked again, and no finished model call is paid
+for twice. Questions you had not answered yet are asked again unchanged.
+
+The saved interview is used only for the same inputs (requirements,
+instructions, draft concept, project state, prompt version, number of rounds,
+phasing). Otherwise it is moved to `spec/.invalidated/` and the interview starts
+again, as it does after `--from concept`, a rejected concept or a new increment.
+
+With `--answers-file`, entry *n* of the file answers the *n*-th round of the
+interview. A resumed interview skips the entries of the rounds it had saved, so
+the same command can be run again. Do not remove entries from the file.

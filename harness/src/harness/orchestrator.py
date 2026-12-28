@@ -704,6 +704,7 @@ class Orchestrator:
             spec / "concept.md",
             spec / "guidelines.md",
             spec / "open-questions.md",
+            spec / "interview.json",
             spec / "phasing.yaml",
             spec / "project-state.md",
             spec / "project-state.json",
@@ -856,6 +857,7 @@ class Orchestrator:
             self._move_aside(version, self.folder.spec_project_state_md, "project-state.md")
             self._move_aside(version, self.folder.spec_project_state_json, "project-state.json")
         if stage in ("requirements", "concept"):
+            self._move_aside(version, self.folder.spec_interview_json, "interview.json")
             self._move_aside(version, self.folder.spec_concept_md, "concept.md")
             self._move_aside(version, self.folder.spec_open_questions_md, "open-questions.md")
             self._move_aside(version, self.folder.spec_phasing_yaml, "phasing.yaml")
@@ -1278,6 +1280,8 @@ class Orchestrator:
             template_dir=self.config.prompts.template_dir,
             phasing_policy=self.config.implementation.phasing,
             clock=self.clock,
+            on_warning=self.on_warning,
+            on_notice=self.on_notice,
             concept_draft=(
                 self.folder.resolve_project_path(self.config.project.concept_draft)
                 if self.config.project.concept_draft is not None

@@ -86,7 +86,8 @@ def test_a_stage_interrupted_between_its_steps_is_completed_by_the_next_run(
     with pytest.raises(Interrupted):
         first.run()
 
-    second, folder = _resume(tmp_path, stage)
+    # the interview had finished: its results are reused, not asked for again
+    second, folder = _resume(tmp_path, "guidelines" if stage == "concept" else stage)
     result = second.run()
 
     assert not result.halted

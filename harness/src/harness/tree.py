@@ -14,6 +14,7 @@ HARNESS_SPEC_ENTRIES = frozenset(
         "checks.yaml",
         "phasing.yaml",
         "open-questions.md",
+        "interview.json",
         "project-state.md",
         "project-state.json",
         "requirements-normalised.md",

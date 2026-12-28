@@ -91,6 +91,7 @@ def test_concept_stage_emits_exactly_its_declared_outputs(tmp_path: Path) -> Non
     # declared-IO: nothing else under spec/ was written
     assert sorted(p.name for p in folder.spec_dir.iterdir() if p.is_file()) == [
         "concept.md",
+        "interview.json",
         "open-questions.md",
         "phasing.yaml",
         "project-state.md",  # written by the test as the declared input

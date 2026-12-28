@@ -9,8 +9,10 @@ named templates internally via `prompts.render_prompt()`.
 """
 
 import re
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
@@ -30,7 +32,8 @@ from harness.contracts import (
 from harness.core.clock import Clock, SystemClock
 from harness.core.errors import StageError
 from harness.folder import DeclaredIOGuard, ProjectFolder
-from harness.journal import DecisionRecord, record_decision
+from harness.interview_progress import InterviewProgress, Recorder, fingerprint, load_progress
+from harness.journal import DecisionRecord, read_decisions, record_decision
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.stages.base import StageResult, declared_io_for
 from harness.stages.requirements import parse_ambiguity_lines
@@ -159,6 +162,20 @@ def _phase_list(phasing: dict[str, object]) -> list[dict[str, object]]:
 
 def _ignore_decision(_text: str) -> None:
     return None
+
+
+def _ignore_message(_text: str) -> None:
+    return None
+
+
+@contextmanager
+def _redo_on_failure(recorder: Recorder) -> Generator[None]:
+    """A result the stage cannot use is not replayed by the next run."""
+    try:
+        yield
+    except StageError:
+        recorder.forget_model_calls_since_last_answer()
+        raise
 
 
 @dataclass(frozen=True)
@@ -343,6 +360,10 @@ class ConceptStage:
     clock: Clock | None = None
     # a user-supplied draft concept (R1): interviewed and revised, not rewritten
     concept_draft: Path | None = None
+    on_warning: Callable[[str], None] = _ignore_message
+    on_notice: Callable[[str], None] = _ignore_message
+    # decisions of this interview that an earlier run has already recorded
+    _recorded: Counter[str] = field(default_factory=Counter[str], init=False, repr=False)
 
     @property
     def inputs(self) -> list[Path]:
@@ -351,6 +372,7 @@ class ConceptStage:
             self.folder.spec_requirements_normalised_md,
             self.folder.instructions_md,
             self.folder.spec_project_state_md,
+            self.folder.spec_interview_json,
         ]
         return [*declared, self.concept_draft] if self.concept_draft is not None else declared
 
@@ -362,6 +384,7 @@ class ConceptStage:
             self.folder.spec_phasing_yaml,
             self.folder.journal_decisions_md,
             self.folder.journal_decisions_json,
+            self.folder.spec_interview_json,
         ]
 
     def _phasing_instruction(self) -> str:
@@ -373,6 +396,9 @@ class ConceptStage:
         return render_prompt(name, self.prompt_version, variables, template_dir=self.template_dir)
 
     def _record(self, text: str) -> None:
+        if self._recorded[text] > 0:
+            self._recorded[text] -= 1
+            return
         clock = self.clock or SystemClock()
         record_decision(
             self.folder,
@@ -384,6 +410,49 @@ class ConceptStage:
                 reasoning="the user's decision during the Stage 1a interview (T-630)",
             ),
         )
+
+    def _resume(self, guard: DeclaredIOGuard, inputs: dict[str, str]) -> Recorder:
+        """The saved steps of an interrupted interview over the same inputs,
+        or a new, empty record."""
+        path = self.folder.spec_interview_json
+        key = fingerprint(inputs)
+        clock = self.clock or SystemClock()
+        problem: str | None = None
+        saved: InterviewProgress | None = None
+        try:
+            saved = load_progress(guard.read_text(path, required=False))
+        except ValueError as exc:  # also a file that is not UTF-8 text
+            problem = str(exc)
+        if saved is not None and not saved.closed and saved.inputs != key:
+            problem = "its inputs have changed"
+        if problem is not None:
+            target = self._set_progress_aside(path, clock)
+            tell = self.on_notice if saved is not None else self.on_warning
+            tell(
+                f"the saved interview cannot be continued ({problem}), so it starts again; "
+                f"it was moved to {target}"
+            )
+        if problem is None and saved is not None and not saved.closed:
+            done = sum(step.kind == "answers" for step in saved.steps)
+            if saved.steps:
+                self.on_notice(f"continuing the saved interview ({done} round(s) answered)")
+            progress = saved
+        else:
+            progress = InterviewProgress(
+                inputs=key,
+                started=clock.now(),
+                decisions_before=len(read_decisions(self.folder)),
+            )
+        own = read_decisions(self.folder)[progress.decisions_before :]
+        self._recorded = Counter(decision.resolution for decision in own)
+        return Recorder(guard, path, progress)
+
+    def _set_progress_aside(self, path: Path, clock: Clock) -> str:
+        version = f"interview-{clock.now().strftime('%Y%m%dT%H%M%S%fZ')}"
+        target = self.folder.spec_invalidated_dir / version / path.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        path.replace(target)
+        return target.relative_to(self.folder.root).as_posix()
 
     def run(
         self, folder: ProjectFolder, adapter: TextStageAdapter, rendered_prompt: str
@@ -400,6 +469,38 @@ class ConceptStage:
         instructions = guard.read_text(folder.instructions_md, required=False) or ""
         project_state = guard.read_text(folder.spec_project_state_md) or ""
         draft_text = guard.read_text(self.concept_draft) if self.concept_draft else None
+        recorder = self._resume(
+            guard,
+            {
+                "requirements": requirements,
+                "original_requirements": original_requirements,
+                "instructions": instructions,
+                "draft_concept": draft_text or "",
+                "project_state": project_state,
+                "prompt_version": self.prompt_version,
+                "max_rounds": str(self.max_rounds),
+                "phasing": self.phasing_policy,
+                "feedback": self.regeneration_feedback or "",
+            },
+        )
+
+        def ask_user(interview: InterviewRound) -> InterviewAnswers:
+            def produce() -> InterviewAnswers:
+                answers = self.ask_user(interview)
+                # an answer the interview refuses is not saved
+                _apply_answers(interview, answers, _ignore_decision)
+                return answers
+
+            return recorder.step(
+                "answers",
+                "round",
+                produce,
+                dump=InterviewAnswers.model_dump_json,
+                load=InterviewAnswers.model_validate_json,
+                # scripted answers are counted per round, also the saved ones
+                replayed=getattr(self.ask_user, "replayed", None),
+            )
+
         if self.concept_draft is not None:
             self._record(
                 f"a user-supplied draft concept ({self.concept_draft.name}) is interviewed and "
@@ -413,7 +514,13 @@ class ConceptStage:
                     text, files, template_name=template, template_version=self.prompt_version
                 ).text
 
-            return parse_structured(call(prompt), OpenQuestions, re_ask=call)
+            return recorder.step(
+                "model",
+                template,
+                lambda: parse_structured(call(prompt), OpenQuestions, re_ask=call),
+                dump=OpenQuestions.model_dump_json,
+                load=OpenQuestions.model_validate_json,
+            )
 
         def generate_brainstorm_questions(transcript: str) -> OpenQuestions:
             prompt = self._render(
@@ -440,7 +547,7 @@ class ConceptStage:
 
         brainstorm = run_bounded_resolution_loop(
             generate_questions=generate_brainstorm_questions,
-            ask_user=self.ask_user,
+            ask_user=ask_user,
             max_rounds=self.max_rounds,
             on_decision=self._record,
         )
@@ -468,7 +575,7 @@ class ConceptStage:
                     f"{self.regeneration_feedback}"
                 )
             if changes:
-                concept_text = self._revise(adapter, concept_text, changes, draft_text)
+                concept_text = self._revise(recorder, adapter, concept_text, changes, draft_text)
         else:
             concept_prompt = self._render(
                 "concept_write",
@@ -487,16 +594,14 @@ class ConceptStage:
                     "\n\n## Human feedback from a rejected prior attempt — address it:\n"
                     f"{self.regeneration_feedback}"
                 )
-            concept_text = adapter.generate(
-                concept_prompt,
-                {
-                    "requirements-normalised.md": requirements,
-                    "requirements.md": original_requirements,
-                    "project-state.md": project_state,
-                },
-                template_name="concept_write",
-                template_version=self.prompt_version,
-            ).text
+            files = {
+                "requirements-normalised.md": requirements,
+                "requirements.md": original_requirements,
+                "project-state.md": project_state,
+            }
+            concept_text = self._text_step(
+                recorder, adapter, "concept_write", concept_prompt, files
+            )
 
         def generate_self_review(transcript: str) -> OpenQuestions:
             review_prompt = self._render(
@@ -515,7 +620,7 @@ class ConceptStage:
 
         review = run_bounded_resolution_loop(
             generate_questions=generate_self_review,
-            ask_user=self.ask_user,
+            ask_user=ask_user,
             max_rounds=self.max_rounds,
             on_decision=self._record,
         )
@@ -524,9 +629,13 @@ class ConceptStage:
             # coherent revised concept (T-350), via a dedicated template
             # (T-550) instead of reusing concept_self_review with a manual
             # instruction appended.
-            concept_text = self._revise(adapter, concept_text, review.resolutions, draft_text)
+            concept_text = self._revise(
+                recorder, adapter, concept_text, review.resolutions, draft_text
+            )
 
         concept_text = self._ensure_ready(
+            recorder,
+            ask_user,
             adapter,
             concept_text,
             draft_text,
@@ -536,19 +645,23 @@ class ConceptStage:
             open_questions=brainstorm.questions,
         )
 
-        phasing_yaml = extract_phasing_yaml(concept_text)
-        if self.phasing_policy == "single" and _declares_phases(phasing_yaml):
-            # one bounded re-ask folding the phases away (T-620)
-            concept_text = self._revise(adapter, concept_text, [_FOLD_PHASES_INSTRUCTION], None)
+        with _redo_on_failure(recorder):
             phasing_yaml = extract_phasing_yaml(concept_text)
-            if _declares_phases(phasing_yaml):
-                raise StageError(
-                    "the concept still declares phases although implementation.phasing is "
-                    "'single' — everything in the requirements is in scope now (concept §6.3)"
+            if self.phasing_policy == "single" and _declares_phases(phasing_yaml):
+                # one bounded re-ask folding the phases away (T-620)
+                concept_text = self._revise(
+                    recorder, adapter, concept_text, [_FOLD_PHASES_INSTRUCTION], None
                 )
+                phasing_yaml = extract_phasing_yaml(concept_text)
+                if _declares_phases(phasing_yaml):
+                    raise StageError(
+                        "the concept still declares phases although implementation.phasing is "
+                        "'single' — everything in the requirements is in scope now (concept §6.3)"
+                    )
 
         guard.write_text(folder.spec_concept_md, concept_text)
         guard.write_text(folder.spec_phasing_yaml, phasing_yaml)
+        recorder.close()
 
         return StageResult(
             outputs_written=[
@@ -558,7 +671,29 @@ class ConceptStage:
             ]
         )
 
-    def _readiness_check(self, adapter: TextStageAdapter, concept_text: str) -> ReadinessSelfCheck:
+    def _text_step(
+        self,
+        recorder: Recorder,
+        adapter: TextStageAdapter,
+        template: str,
+        prompt: str,
+        files: dict[str, str],
+    ) -> str:
+        return recorder.step(
+            "model",
+            template,
+            lambda: (
+                adapter.generate(
+                    prompt, files, template_name=template, template_version=self.prompt_version
+                ).text
+            ),
+            dump=str,
+            load=str,
+        )
+
+    def _readiness_check(
+        self, recorder: Recorder, adapter: TextStageAdapter, concept_text: str
+    ) -> ReadinessSelfCheck:
         prompt = self._render(
             "concept_readiness",
             {"concept": concept_text, "phasing_instruction": self._phasing_instruction()},
@@ -572,10 +707,18 @@ class ConceptStage:
                 template_version=self.prompt_version,
             ).text
 
-        return parse_structured(call(prompt), ReadinessSelfCheck, re_ask=call)
+        return recorder.step(
+            "model",
+            "concept_readiness",
+            lambda: parse_structured(call(prompt), ReadinessSelfCheck, re_ask=call),
+            dump=ReadinessSelfCheck.model_dump_json,
+            load=ReadinessSelfCheck.model_validate_json,
+        )
 
     def _ensure_ready(
         self,
+        recorder: Recorder,
+        ask_user: Callable[[InterviewRound], InterviewAnswers],
         adapter: TextStageAdapter,
         concept_text: str,
         draft_text: str | None,
@@ -590,10 +733,11 @@ class ConceptStage:
         bounded interview — the round cap is shared, not reset — followed by
         a revision and one final check; still missing raises. At most two
         readiness calls per run."""
-        missing = self._readiness_check(adapter, concept_text).missing_items()
+        missing = self._readiness_check(recorder, adapter, concept_text).missing_items()
         if not missing:
             return concept_text
         if rounds_left <= 0:
+            recorder.forget_model_calls_since_last_answer()
             raise StageError(
                 f"concept is not ready: missing {missing}; the brainstorm round cap "
                 f"({self.max_rounds}) is already used up"
@@ -613,7 +757,7 @@ class ConceptStage:
         )
         loop = run_bounded_resolution_loop(
             generate_questions=generate_self_review,
-            ask_user=self.ask_user,
+            ask_user=ask_user,
             max_rounds=rounds_left,
             on_decision=self._record,
             first_round=readiness_questions,
@@ -626,14 +770,16 @@ class ConceptStage:
                 )
             ),
         )
-        concept_text = self._revise(adapter, concept_text, loop.resolutions, draft_text)
-        still_missing = self._readiness_check(adapter, concept_text).missing_items()
+        concept_text = self._revise(recorder, adapter, concept_text, loop.resolutions, draft_text)
+        still_missing = self._readiness_check(recorder, adapter, concept_text).missing_items()
         if still_missing:
+            recorder.forget_model_calls_since_last_answer()
             raise StageError(f"concept is not ready: missing {still_missing}")
         return concept_text
 
     def _revise(
         self,
+        recorder: Recorder,
         adapter: TextStageAdapter,
         concept_text: str,
         resolutions: list[str],
@@ -647,9 +793,6 @@ class ConceptStage:
                 "draft_note": _DRAFT_NOTE if draft_text is not None else "",
             },
         )
-        return adapter.generate(
-            prompt,
-            {"concept.md": concept_text},
-            template_name="concept_revise",
-            template_version=self.prompt_version,
-        ).text
+        return self._text_step(
+            recorder, adapter, "concept_revise", prompt, {"concept.md": concept_text}
+        )
