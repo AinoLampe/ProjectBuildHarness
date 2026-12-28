@@ -100,7 +100,9 @@ def test_an_edited_file_is_shown_and_not_overwritten(tmp_path: Path) -> None:
     _reject(folder, "concept")
     folder.write_text(folder.spec_concept_md, READY_CONCEPT + "\nMy own change.\n")
     shown: list[str] = []
-    orchestrator.gate_io = lambda artifact: (shown.append(artifact), GateResponse("approve"))[1]
+    orchestrator.gate_io = lambda artifact: (shown.append(artifact.text), GateResponse("approve"))[
+        1
+    ]
     before = len(text.calls)
 
     _ensure(orchestrator, folder, "concept", "interactive")

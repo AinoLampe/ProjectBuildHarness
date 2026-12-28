@@ -162,6 +162,12 @@ class Workspace:
 
     # -- integration branch --------------------------------------------------
 
+    def check_ready(self) -> None:
+        """What `ensure_repo` would refuse, without changing anything: raises
+        `ProjectNotReady` for uncommitted work on a branch of the user."""
+        if self.is_repo() and self.current_branch() != INTEGRATION_BRANCH:
+            self._refuse_uncommitted_work()
+
     def ensure_repo(self) -> str:
         """Make the project root a git repo on the integration branch with a
         baseline commit of everything but `journal/` and secret files; return

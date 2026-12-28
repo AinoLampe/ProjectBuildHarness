@@ -118,6 +118,8 @@ class GateOutcome(BaseModel):
     increment: str | None = None
     # the stage was generated again with this rejection's feedback (PBH-37)
     feedback_used: bool = False
+    # what was rejected, to show what the new version changed (PBH-30)
+    rejected_text: str | None = None
     # hashes of the stage's editable files when the decision was made (PBH-77)
     files: dict[str, str] | None = None
 
@@ -251,7 +253,14 @@ def read_run_log(folder: ProjectFolder) -> list[RunLogEntry]:
     text = folder.read_text(folder.journal_run_log, required=False)
     if not text:
         return []
-    return [RunLogEntry.model_validate_json(line) for line in text.splitlines() if line.strip()]
+    lines = [line for line in text.splitlines() if line.strip()]
+    if lines and not text.endswith("\n"):
+        # the last line may be one a run is still writing
+        try:
+            RunLogEntry.model_validate_json(lines[-1])
+        except ValueError:
+            del lines[-1]
+    return [RunLogEntry.model_validate_json(line) for line in lines]
 
 
 def spend_total(entries: list[RunLogEntry]) -> float:

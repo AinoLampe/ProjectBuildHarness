@@ -3,17 +3,35 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Harness settings</title>
+  <title>Project Build Harness</title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <header>
-    <h1>Harness settings</h1>
+    <h1>Project Build Harness</h1>
     <span id="project-path"></span>
+    <nav id="tabs" aria-label="Areas">
+      <button type="button" data-tab="run">Run</button>
+      <button type="button" data-tab="settings">Settings</button>
+    </nav>
+    <span id="spent"></span>
+    <button type="button" id="notify" hidden>Allow notifications</button>
+    <button type="button" id="stop" hidden>Stop</button>
     <span id="header-actions"></span>
   </header>
   <div id="banner" role="alert"></div>
+  <div id="run-view">
+    <div id="connection" class="notice" role="alert" hidden></div>
+    <div id="run-controls"></div>
+    <div id="run-request"></div>
+    <div id="run-result"></div>
+    <div id="run-questions"></div>
+    <div id="run-progress"></div>
+    <div id="run-notes"></div>
+    <div id="run-history"></div>
+  </div>
+  <div id="lock-note" class="notice" role="status" hidden></div>
   <div class="layout">
     <nav id="nav" aria-label="Setting groups"></nav>
     <main id="main"><p>Loading …</p></main>
@@ -38,5 +56,6 @@
     <div class="bar" id="dialog-actions"></div>
   </dialog>
   <script src="/static/app.js"></script>
+  <script src="/static/run.js"></script>
 </body>
 </html>

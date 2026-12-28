@@ -21,7 +21,7 @@ from harness.core.clock import FrozenClock
 from harness.core.errors import BudgetExceeded, GateRejected
 from harness.folder import ProjectFolder
 from harness.freeze import latest_version
-from harness.gates import GateIO, GateResponse
+from harness.gates import ApprovalRequest, GateIO, GateResponse
 from harness.journal import read_decisions, read_progress, read_run_log
 from harness.orchestrator import Orchestrator
 from harness.sandbox import CommandResult, Sandbox
@@ -185,7 +185,7 @@ def build_orchestrator(
         enforce=not config.subscription_mode,
     )
 
-    def default_io(artifact: str) -> GateResponse:
+    def default_io(_request: ApprovalRequest) -> GateResponse:
         return GateResponse(decision="approve")
 
     io = gate_io if gate_io is not None else default_io
@@ -336,7 +336,8 @@ def test_gate_approve_path_proceeds(tmp_path: Path) -> None:
 def test_auto_approve_gate_path_never_prompts(tmp_path: Path) -> None:
     prompted: list[str] = []
 
-    def spy_io(artifact: str) -> GateResponse:
+    def spy_io(request: ApprovalRequest) -> GateResponse:
+        artifact = request.text
         prompted.append(artifact)
         return GateResponse(decision="approve")
 

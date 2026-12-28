@@ -55,6 +55,22 @@ pre.diff { overflow: auto; max-height: 55vh; background: var(--panel); padding: 
 pre.diff .add { color: #187a2f; }
 pre.diff .del { color: var(--bad); }
 @media (prefers-color-scheme: dark) { pre.diff .add { color: #7ee79a; } }
+#tabs { flex-direction: row; padding: 0; min-width: 0; }
+#tabs button { border-color: var(--line); }
+#run-view { padding: 0 1rem; max-width: 62rem; }
+#lock-note { margin: .6rem 1rem 0; }
+.stale { opacity: .5; }
+.card { border: 1px solid var(--line); border-radius: 6px; padding: .6rem 1rem; margin: 1rem 0; }
+.stages { list-style: none; padding: 0; }
+.stages li { display: flex; gap: 1rem; padding: .15rem 0; }
+.stages .name { min-width: 9rem; }
+.stages .current { font-weight: 600; }
+pre.text { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel);
+  padding: .6rem; max-height: 60vh; overflow: auto; }
+.document { max-height: 60vh; overflow: auto; border: 1px solid var(--line); padding: 0 1rem; }
+.item { margin: 0 0 1rem; border: 0; padding: 0; }
+.item legend { font-weight: 600; }
+.warning { color: var(--bad); }
 @media (max-width: 40rem) {
   .layout { flex-direction: column; }
   footer .hint { display: none; }

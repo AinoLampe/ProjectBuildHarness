@@ -19,6 +19,10 @@ class StageError(HarnessError):
     """Raised when a stage fails to produce its declared outputs."""
 
 
+class PreflightFailed(HarnessError):
+    """A check before the run found that it cannot work; nothing was paid."""
+
+
 class BudgetExceeded(HarnessError):
     """Raised pre-emptively when the next call would breach the run budget."""
 

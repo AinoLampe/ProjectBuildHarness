@@ -61,6 +61,8 @@ class InterviewRound(OpenQuestions):
     """The items put to the user in one round (T-630)."""
 
     round: int = 1
+    # which part of the interview asks: "first", "self_review" or "readiness"
+    part: str = "first"
 
 
 class ItemDecision(BaseModel):

@@ -91,6 +91,7 @@ def test_concept_stage_emits_exactly_its_declared_outputs(tmp_path: Path) -> Non
     # declared-IO: nothing else under spec/ was written
     assert sorted(p.name for p in folder.spec_dir.iterdir() if p.is_file()) == [
         "concept.md",
+        "interview.json",
         "open-questions.md",
         "phasing.yaml",
         "project-state.md",  # written by the test as the declared input
@@ -148,7 +149,7 @@ def test_concept_stage_self_review_can_re_enter_the_loop(tmp_path: Path) -> None
 
     stage.run(folder, adapter, rendered_prompt="")
 
-    assert len(asked) == 1
+    assert [round_.part for round_ in asked] == ["self_review"]
     concept_text = folder.spec_concept_md.read_text(encoding="utf-8")
     assert "Incorporated feedback" in concept_text
 

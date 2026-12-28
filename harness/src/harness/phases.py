@@ -48,6 +48,18 @@ def later_phase_waits(folder: ProjectFolder) -> bool:
     return any(t.phase in later for t in deferred_tickets(folder))
 
 
+def next_phase(folder: ProjectFolder) -> dict[str, str] | None:
+    """The phase `harness phase --next` would activate, if it has work."""
+    if not later_phase_waits(folder):
+        return None
+    phases = _phases(folder)
+    active = next(i for i, p in enumerate(phases) if p.get("active") is True)
+    if active + 1 >= len(phases):
+        return None
+    found = phases[active + 1]
+    return {"id": str(found.get("id")), "name": str(found.get("name") or found.get("id"))}
+
+
 def left_over_warning(folder: ProjectFolder) -> str | None:
     """For a build that finishes although tickets are still deferred."""
     tickets = deferred_tickets(folder)

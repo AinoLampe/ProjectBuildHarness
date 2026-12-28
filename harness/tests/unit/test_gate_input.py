@@ -9,6 +9,7 @@ import harness.cli as cli_module
 from harness.cli import app, interactive_gate_io
 from harness.editor import edit_text
 from harness.folder import ProjectFolder
+from harness.gates import ApprovalRequest
 from harness.journal import latest_gate_outcome
 from tests.test_e2e_pipeline import CONFIG_YAML as CONFIG
 
@@ -27,7 +28,7 @@ def test_an_unknown_answer_asks_again(
 ) -> None:
     _answers(monkeypatch, "aprove", "", "approve")
 
-    assert interactive_gate_io("# Concept").decision == "approve"
+    assert interactive_gate_io(ApprovalRequest("# Concept", "concept")).decision == "approve"
     assert "Unknown answer 'aprove'" in capsys.readouterr().out
 
 
@@ -37,7 +38,7 @@ def test_an_editor_that_cannot_start_returns_to_the_question(
     monkeypatch.setenv("VISUAL", "/no/such/editor")
     _answers(monkeypatch, "edit", "reject", "not this")
 
-    response = interactive_gate_io("# Concept")
+    response = interactive_gate_io(ApprovalRequest("# Concept", "concept"))
 
     assert (response.decision, response.feedback) == ("reject", "not this")
     assert "Could not start the editor" in capsys.readouterr().err
@@ -47,7 +48,7 @@ def test_an_editor_that_fails_returns_to_the_question(monkeypatch: pytest.Monkey
     monkeypatch.setenv("VISUAL", "false")
     _answers(monkeypatch, "edit", "approve")
 
-    assert interactive_gate_io("# Concept").decision == "approve"
+    assert interactive_gate_io(ApprovalRequest("# Concept", "concept")).decision == "approve"
     assert edit_text("x") is None
 
 

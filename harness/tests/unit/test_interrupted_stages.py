@@ -11,7 +11,7 @@ from harness.cli import app
 from harness.completion import mark_unfinished, unfinished_stages
 from harness.folder import ProjectFolder
 from harness.freeze import latest_version, read_frozen
-from harness.gates import GateResponse
+from harness.gates import ApprovalRequest, GateResponse
 from harness.journal import edited_before_rerun, read_progress
 from harness.orchestrator import Orchestrator
 from tests.fakes.fake_text import FakeTextAdapter
@@ -86,7 +86,8 @@ def test_a_stage_interrupted_between_its_steps_is_completed_by_the_next_run(
     with pytest.raises(Interrupted):
         first.run()
 
-    second, folder = _resume(tmp_path, stage)
+    # the interview had finished: its results are reused, not asked for again
+    second, folder = _resume(tmp_path, "guidelines" if stage == "concept" else stage)
     result = second.run()
 
     assert not result.halted
@@ -141,7 +142,8 @@ def test_an_incomplete_freeze_is_replaced(tmp_path: Path) -> None:
 def test_an_interrupted_regeneration_keeps_the_rejection_feedback(tmp_path: Path) -> None:
     decisions = ["reject"]
 
-    def io(artifact: str) -> GateResponse:
+    def io(request: ApprovalRequest) -> GateResponse:
+        artifact = request.text
         if decisions and artifact.startswith("# Guidelines"):
             decisions.pop()
             return GateResponse(decision="reject", feedback="use SQLite")
@@ -250,7 +252,7 @@ def test_an_edit_is_pointed_out_before_the_new_result_is_approved(
     seen: list[str] = []
     second.on_notice = seen.append
 
-    def approve(artifact: str) -> GateResponse:
+    def approve(_request: ApprovalRequest) -> GateResponse:
         seen.append("<gate>")
         return GateResponse("approve")
 
@@ -291,7 +293,8 @@ def test_an_edit_is_pointed_out_although_the_shown_file_comes_out_the_same(
     second, folder = _resume(tmp_path, "tickets")
     asked: list[str] = []
 
-    def approve(artifact: str) -> GateResponse:
+    def approve(request: ApprovalRequest) -> GateResponse:
+        artifact = request.text
         asked.append(artifact)
         return GateResponse("approve")
 
@@ -317,7 +320,7 @@ def test_an_edit_is_noted_on_every_way_to_start_over(
     asked: list[str] = []
     second.on_notice = asked.append
 
-    def approve(_artifact: str) -> GateResponse:
+    def approve(request: ApprovalRequest) -> GateResponse:
         asked.append("<gate>")
         return GateResponse("approve")
 

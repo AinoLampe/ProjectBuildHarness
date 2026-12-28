@@ -7,7 +7,8 @@ rendering, gates, recording, and budget tracking.
 import hashlib
 import shutil
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
@@ -58,7 +59,7 @@ from harness.core.errors import (
 from harness.drift import ADD_TICKETS, GapTickets, is_open, latest_drift
 from harness.folder import ProjectFolder, content_hash
 from harness.freeze import freeze_spec, latest_version, read_frozen
-from harness.gates import GateIO, GatePolicy, apply_gate
+from harness.gates import ApprovalRequest, GateIO, GatePolicy, apply_gate
 from harness.journal import (
     DecisionRecord,
     GateOutcome,
@@ -106,6 +107,12 @@ class OrchestratorResult:
     # Non-fatal findings surfaced after a successful run — currently just
     # the final acceptance pass's drift report (T-410), if any.
     warnings: list[str] = field(default_factory=list[str])
+    # the class of the error behind `setup_error`
+    problem: str | None = None
+
+
+def _ignore_stage(_stage: str, _event: str) -> None:
+    return None
 
 
 def _sha256_bytes_file(path: Path) -> str:
@@ -476,6 +483,8 @@ class Orchestrator:
     on_warning: Callable[[str], None] = field(default=_no_op_warning)
     # Informational notices (e.g. "starting increment inc-0002"), T-620.
     on_notice: Callable[[str], None] = field(default=_no_op_warning)
+    # reports "start" and "end" of each stage of a run
+    on_stage: Callable[[str, str], None] = field(default=_ignore_stage)
     # Read-only agent for the Stage 0 survey (T-610); falls back to the
     # reviewer adapter when it can `inspect()`.
     inspector_adapter: InspectorAdapter | None = None
@@ -522,6 +531,7 @@ class Orchestrator:
                 halted=True,
                 halt_reason="setup_error",
                 warnings=[str(problem)],
+                problem=type(problem).__name__,
             )
 
     def _record_backend(self) -> None:
@@ -585,46 +595,46 @@ class Orchestrator:
                 warnings=[str(exc)],
             )
 
-        self._ensure_stage_gated(
-            "requirements",
-            self.folder.spec_requirements_normalised_md,
-            self.config.gates.requirements,
-            self._generate_requirements,
-        )
-        completed.append("requirements")
+        with self._reported("requirements", completed):
+            self._ensure_stage_gated(
+                "requirements",
+                self.folder.spec_requirements_normalised_md,
+                self.config.gates.requirements,
+                self._generate_requirements,
+            )
 
-        self._ensure_survey()
-        completed.append("survey")
+        with self._reported("survey", completed):
+            self._ensure_survey()
 
-        self._ensure_stage_gated(
-            "concept",
-            self.folder.spec_concept_md,
-            self.config.gates.concept,
-            self._generate_concept,
-        )
-        completed.append("concept")
+        with self._reported("concept", completed):
+            self._ensure_stage_gated(
+                "concept",
+                self.folder.spec_concept_md,
+                self.config.gates.concept,
+                self._generate_concept,
+            )
 
-        self._ensure_stage_gated(
-            "guidelines",
-            self.folder.spec_guidelines_md,
-            self.config.gates.guidelines,
-            self._generate_guidelines,
-            before_gate=self._settle_concept_change,
-        )
-        completed.append("guidelines")
+        with self._reported("guidelines", completed):
+            self._ensure_stage_gated(
+                "guidelines",
+                self.folder.spec_guidelines_md,
+                self.config.gates.guidelines,
+                self._generate_guidelines,
+                before_gate=self._settle_concept_change,
+            )
 
-        version = self._ensure_frozen()
-        completed.append("freeze")
+        with self._reported("freeze", completed):
+            version = self._ensure_frozen()
 
-        overview_path = self.folder.spec_tickets_dir / "000-overview.md"
-        self._ensure_stage_gated(
-            "tickets",
-            overview_path,
-            self.config.gates.tickets,
-            lambda feedback: self._generate_tickets(feedback, version),
-        )
-        completed.append("tickets")
+        with self._reported("tickets", completed):
+            self._ensure_stage_gated(
+                "tickets",
+                self.folder.spec_tickets_dir / "000-overview.md",
+                self.config.gates.tickets,
+                lambda feedback: self._generate_tickets(feedback, version),
+            )
 
+        self.on_stage("implement", "start")
         try:
             warnings = self._run_implement(version)
         except EscalationRequired as exc:
@@ -651,6 +661,7 @@ class Orchestrator:
                 warnings=warnings,
             )
         completed.append("implement")
+        self.on_stage("implement", "end")
 
         if self.config.implementation.phasing != "single" and not later_phase_waits(self.folder):
             left_over = left_over_warning(self.folder)
@@ -669,6 +680,13 @@ class Orchestrator:
         return OrchestratorResult(
             completed_stages=completed, halted=False, halt_reason=None, warnings=warnings
         )
+
+    @contextmanager
+    def _reported(self, stage: str, completed: list[str]) -> Generator[None]:
+        self.on_stage(stage, "start")
+        yield
+        completed.append(stage)
+        self.on_stage(stage, "end")
 
     def _ensure_increment(self) -> IncrementRecord:
         """Every run belongs to exactly one increment, identified by the
@@ -704,6 +722,7 @@ class Orchestrator:
             spec / "concept.md",
             spec / "guidelines.md",
             spec / "open-questions.md",
+            spec / "interview.json",
             spec / "phasing.yaml",
             spec / "project-state.md",
             spec / "project-state.json",
@@ -856,6 +875,7 @@ class Orchestrator:
             self._move_aside(version, self.folder.spec_project_state_md, "project-state.md")
             self._move_aside(version, self.folder.spec_project_state_json, "project-state.json")
         if stage in ("requirements", "concept"):
+            self._move_aside(version, self.folder.spec_interview_json, "interview.json")
             self._move_aside(version, self.folder.spec_concept_md, "concept.md")
             self._move_aside(version, self.folder.spec_open_questions_md, "open-questions.md")
             self._move_aside(version, self.folder.spec_phasing_yaml, "phasing.yaml")
@@ -939,6 +959,29 @@ class Orchestrator:
         both fall through to `False` and re-run the gate (or the stage)."""
         return approval_state(self.folder, stage, path) in ("approve", "edit")
 
+    def _approval_request(
+        self, stage: str, path: Path, text: str, edited: list[str], last_attempt: bool
+    ) -> ApprovalRequest:
+        last = latest_gate_outcome(self.folder, stage)
+        rejected = (
+            last
+            if last is not None
+            and last.decision == "reject"
+            and last.feedback_used
+            and last.increment in (None, active_increment(self.folder))
+            else None
+        )
+        return ApprovalRequest(
+            text=text,
+            stage=stage,
+            path=path,
+            second_attempt=rejected is not None,
+            feedback=rejected.feedback if rejected else None,
+            rejected_text=rejected.rejected_text if rejected else None,
+            replaced_edits=tuple(edited),
+            last_attempt=last_attempt,
+        )
+
     def _record_gate_outcome(
         self, stage: str, *, decision: str, artifact_text: str, feedback: str | None
     ) -> None:
@@ -950,10 +993,13 @@ class Orchestrator:
                 decision=decision,
                 artifact_hash=hashlib.sha256(artifact_text.encode("utf-8")).hexdigest(),
                 feedback=feedback,
+                rejected_text=artifact_text if decision == "reject" else None,
             ),
         )
 
-    def _apply_gate_to_file(self, stage: str, path: Path, policy: GatePolicy) -> None:
+    def _apply_gate_to_file(
+        self, stage: str, path: Path, policy: GatePolicy, *, last_attempt: bool = False
+    ) -> None:
         text = self.folder.read_text(path) or ""
         edited = edited_before_rerun(self.folder, stage)
         if edited:
@@ -965,7 +1011,11 @@ class Orchestrator:
             )
             policy = "interactive"
         try:
-            approved = apply_gate(text, policy=policy, io=self.gate_io)
+            approved = apply_gate(
+                self._approval_request(stage, path, text, edited, last_attempt),
+                policy=policy,
+                io=self.gate_io,
+            )
         except GateRejected as exc:
             self._record_gate_outcome(
                 stage, decision="reject", artifact_text=text, feedback=str(exc)
@@ -1020,7 +1070,7 @@ class Orchestrator:
         except GateRejected as exc:
             self._generate_stage(stage, generate, str(exc))
             before_gate()
-            self._apply_gate_to_file(stage, path, resolve())
+            self._apply_gate_to_file(stage, path, resolve(), last_attempt=True)
 
     def _keep_derived_edit(self, stage: str, rejected: GateOutcome) -> None:
         """`checks.yaml` and `phasing.yaml` are written from the approved
@@ -1063,7 +1113,14 @@ class Orchestrator:
         shown = approval_text(concept, change)
         phasing = self.config.implementation.phasing
         try:
-            approved = apply_gate(shown, policy=self.config.gates.concept, io=self.gate_io)
+            request = ApprovalRequest(
+                text=shown,
+                stage="concept",
+                path=self.folder.spec_concept_md,
+                change_reason=f"Conflict: {change.conflict}\nResolution: {change.resolution}",
+                approved_before=concept,
+            )
+            approved = apply_gate(request, policy=self.config.gates.concept, io=self.gate_io)
             unchanged = approved == shown
             text = change.revised_concept if unchanged else without_header(approved)
             if text.strip() == concept.strip():
@@ -1278,6 +1335,8 @@ class Orchestrator:
             template_dir=self.config.prompts.template_dir,
             phasing_policy=self.config.implementation.phasing,
             clock=self.clock,
+            on_warning=self.on_warning,
+            on_notice=self.on_notice,
             concept_draft=(
                 self.folder.resolve_project_path(self.config.project.concept_draft)
                 if self.config.project.concept_draft is not None

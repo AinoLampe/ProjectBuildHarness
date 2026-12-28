@@ -924,8 +924,13 @@ harness status --project ./my-project        # show journal / progress
 harness gate   --project ./my-project --approve|--edit|--reject
 ```
 
-A thin web UI is a later option, justified only once the gate UX (answering
-brainstorming questions, reviewing tickets) becomes the bottleneck — not before.
+**Web page.** `harness ui --project ./my-project` serves a local page for the
+same flow: settings, start, stop and resume, the interview, approvals,
+escalations, phases and progress (`harness/docs/settings-ui.md`). It has no
+rules of its own. A run it starts is a worker process that executes the same
+orchestrator and ends with the server; one run at a time can work on a project,
+whether it was started on the page or in a terminal. Runs that outlive the
+server, several projects or users and remote access are not part of it.
 
 ---
 
@@ -957,7 +962,7 @@ each stage. That is a legitimate v0.
 - **v1.x — Pluggability.** Provider adapters beyond Anthropic; OpenCode as an
   alternative coding agent; prompt template versioning + A/B.
 - **v2 — Scale and UX.** Parallel implementation of independent epics and DAG
-  branches; optional web UI for gates.
+  branches; web page for gates (`harness ui`).
 
 ---
 

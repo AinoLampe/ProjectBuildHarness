@@ -109,6 +109,7 @@ def test_an_undecided_stack_re_enters_the_interview_once_and_passes_after_revisi
 
     assert len(asked) == 1  # exactly one more ask_user call
     assert [q.id for q in asked[0].blocking] == ["Q-READY-1"]
+    assert asked[0].part == "readiness"
     assert "technology stack" in asked[0].blocking[0].text
     assert [t for t, _ in adapter.templates] == [
         "brainstorm",

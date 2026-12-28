@@ -7,11 +7,12 @@ headers must name this server, and every API call must carry the token that
 was printed at start. No key or token value is returned or logged.
 """
 
+import contextlib
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Generator
 from dataclasses import asdict
 from pathlib import Path
-from typing import cast
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 from starlette.applications import Starlette
@@ -24,16 +25,36 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 
-from harness import config_store
+from harness import config_store, worker_client
+from harness.config import load_config
 from harness.config_store import Change, InvalidChanges
+from harness.contracts import InterviewAnswers, InterviewRound
+from harness.core.clock import SystemClock
 from harness.core.errors import HarnessError
 from harness.file_store import EditConflict, write_unchanged_since
 from harness.folder import ProjectFolder
-from harness.journal import read_increment
+from harness.journal import (
+    choose_proposal,
+    open_escalations,
+    read_increment,
+    resolve_escalation,
+)
+from harness.lock import ProjectBusy, project_lock
 from harness.models_catalog import CLAUDE_CODE_ALIASES, MODELS
+from harness.phase_activation import activate_phase
+from harness.phases import next_phase
 from harness.presets import PresetError, PresetExists, PresetStore, preset_changes
-from harness.ui import documents
+from harness.stages.concept import answers_problem
+from harness.ui import documents, render
 from harness.ui.form import form_definition
+from harness.ui.progress import (
+    REBUILD,
+    approved_results,
+    interview_history,
+    missing_parts,
+    project_progress,
+)
+from harness.ui.runs import Command, RunManager, RunRefused
 
 TOKEN_HEADER = "x-harness-token"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -87,6 +108,55 @@ class DeleteBody(_Body):
     name: str
 
 
+class StartBody(_Body):
+    from_stage: str | None = None
+
+
+class AnswersBody(_Body):
+    id: str
+    answers: InterviewAnswers
+
+
+class RequestBody(_Body):
+    id: str
+
+
+class DiffBody(RequestBody):
+    text: str
+
+
+class DecisionBody(RequestBody):
+    decision: Literal["approve", "edit", "reject"]
+    edited_artifact: str | None = None
+    feedback: str | None = None
+
+
+class ResolveBody(_Body):
+    ticket: str | None
+    # which question this answers: a newer one is not answered by an old page
+    timestamp: str
+    answer: str | None = None
+    choose: int | None = None
+
+
+class PhaseBody(_Body):
+    phase: str
+
+
+class Locked(HarnessError):  # noqa: N818 -- reads as what happened
+    """Settings and input files are read-only while a run is active."""
+
+
+class NotReady(HarnessError):  # noqa: N818
+    def __init__(self, missing: list[str]) -> None:
+        super().__init__(f"before a run can start, set up: {', '.join(missing)}")
+        self.missing = missing
+
+
+class Incomplete(HarnessError):  # noqa: N818
+    """A reply the run would refuse; the request stays open."""
+
+
 class PartialSave(HarnessError):  # noqa: N818 -- reads as what happened
     pass
 
@@ -130,10 +200,131 @@ def _issues(issues: object) -> list[dict[str, str]]:
 
 
 class _Api:
-    def __init__(self, project: Path, presets: PresetStore) -> None:
+    def __init__(self, project: Path, presets: PresetStore, command: Command) -> None:
         self.project = project.resolve()
         self.path = self.project / CONFIG_FILE
         self.presets = presets
+        self.runs = RunManager(self.project, command)
+
+    @contextlib.contextmanager
+    def unlocked(self) -> Generator[None]:
+        """Held while something a run reads is written, so none starts meanwhile."""
+        reason = "a run is active; settings and input files can be changed when it has ended"
+        if self.runs.running:
+            raise Locked(reason)
+        try:
+            with project_lock(self.project, "harness ui, saving"):
+                yield
+        except ProjectBusy as busy:
+            raise Locked(f"{reason} ({busy})") from busy
+
+    def run_state(self) -> object:
+        running = self.runs.snapshot()
+        holder = self.runs.holder()
+        return {
+            **running,
+            "project": str(self.project),
+            "holder": holder,
+            "missing": missing_parts(self.project),
+            "progress": project_progress(self.project),
+            "rebuild": REBUILD,
+        }
+
+    def start_run(self, body: StartBody) -> object:
+        if body.from_stage is not None and body.from_stage not in REBUILD:
+            raise RunRefused(f"there is no stage {body.from_stage!r}")
+        if missing := missing_parts(self.project):
+            raise NotReady(missing)
+        self.runs.start(body.from_stage)
+        return {}
+
+    def answer(self, body: AnswersBody) -> object:
+        request = self.runs.open_request(body.id)
+        interview = InterviewRound.model_validate(request.get("round"))
+        if problem := answers_problem(interview, body.answers):
+            raise Incomplete(problem)
+        fields = {"answers": body.answers.model_dump(mode="json")}
+        self.runs.reply(body.id, "answers", fields)
+        return {}
+
+    def open_approval(self, request_id: str) -> dict[str, Any]:
+        request = self.runs.open_request(request_id)
+        if request["type"] != "approval":
+            raise RunRefused("the run is waiting for something else")
+        return request
+
+    def approval(self, body: RequestBody) -> object:
+        request = self.open_approval(body.id)
+        text, rejected = str(request["text"]), request["rejected_text"]
+        approved = request["approved_before"]
+        return {
+            "html": render.html(text),
+            "diff_rejected": None if rejected is None else render.diff(rejected, text),
+            "diff_approved": None if approved is None else render.diff(approved, text),
+            "documents": render.tickets(self.project) if request["stage"] == "tickets" else [],
+        }
+
+    def approval_diff(self, body: DiffBody) -> object:
+        """What an edit changes, to be looked at before it is approved."""
+        request = self.open_approval(body.id)
+        return {"diff": render.diff(str(request["text"]), body.text)}
+
+    def decide(self, body: DecisionBody) -> object:
+        request = self.open_approval(body.id)
+        fields: dict[str, object] = {"decision": body.decision}
+        if body.decision == "reject":
+            if not (body.feedback or "").strip():
+                raise Incomplete("a rejection needs feedback")
+            fields["feedback"] = body.feedback
+        elif body.decision == "edit":
+            edited = body.edited_artifact or ""
+            if not edited.strip():
+                raise Incomplete("an edit needs the changed text")
+            # a text area knows only one kind of line end
+            if edited.splitlines() == str(request["text"]).splitlines():
+                fields["decision"] = "approve"
+            else:
+                fields["edited_artifact"] = edited
+        self.runs.reply(body.id, "decision", fields)
+        return {}
+
+    def resolve(self, body: ResolveBody) -> object:
+        if body.choose is None and not (body.answer or "").strip():
+            raise Incomplete("write an answer or choose a proposal")
+        folder = ProjectFolder(self.project)
+        with self.unlocked():
+            record = next((e for e in open_escalations(folder) if e.ticket == body.ticket), None)
+            if record is None or record.model_dump(mode="json")["timestamp"] != body.timestamp:
+                raise RunRefused("this question has been answered already, or is out of date")
+            now = SystemClock().now()
+            if body.choose is None:
+                resolve_escalation(folder, body.ticket, (body.answer or "").strip(), now)
+            else:
+                try:
+                    choose_proposal(folder, body.ticket, body.choose, now)
+                except ValueError as exc:
+                    raise RunRefused(str(exc)) from exc
+        return {}
+
+    def activate(self, body: PhaseBody) -> object:
+        folder = ProjectFolder(self.project)
+        with self.unlocked():
+            config = load_config(folder.harness_config_yaml)
+            waiting = next_phase(folder)
+            if waiting is None or waiting["id"] != body.phase:
+                raise RunRefused("this phase is not the next one to activate")
+            activate_phase(folder, config, phase=body.phase)
+        return {}
+
+    def approved(self) -> object:
+        return {"results": approved_results(self.project)}
+
+    def interview(self) -> object:
+        return {"rounds": interview_history(self.project)}
+
+    def stop_run(self, body: _Body) -> object:
+        self.runs.stop()
+        return {}
 
     def sent(self, body: ChangesBody) -> list[Change]:
         changes = [Change(tuple(c.path), c.value, c.unset) for c in body.changes]
@@ -189,6 +380,7 @@ class _Api:
             "effective": document.effective,
             "issues": _issues(document.issues),
             "yaml_error": document.yaml_error,
+            "locked": self.runs.holder(),
         }
 
     def validate(self, body: ChangesBody) -> object:
@@ -220,6 +412,10 @@ class _Api:
         }
 
     def save(self, body: SaveBody) -> object:
+        with self.unlocked():
+            return self._save(body)
+
+    def _save(self, body: SaveBody) -> object:
         # every file is checked before the first one is written
         edits = self.edits(body)
         contents = [(e, documents.new_content(self.project, e)) for e in edits]
@@ -266,12 +462,16 @@ class _Api:
         }
 
     def save_preset(self, body: SavePresetBody) -> object:
-        config = self.values(self.changes(body))
-        preset = self.presets.save(body.name, body.description, config, overwrite=body.overwrite)
+        with self.unlocked():
+            config = self.values(self.changes(body))
+            preset = self.presets.save(
+                body.name, body.description, config, overwrite=body.overwrite
+            )
         return {"name": preset.name}
 
     def delete_preset(self, body: DeleteBody) -> object:
-        self.presets.delete(body.name)
+        with self.unlocked():
+            self.presets.delete(body.name)
         return {}
 
 
@@ -305,6 +505,14 @@ def _answer(call: Callable[[Request], Awaitable[object]]) -> _Endpoint:
             return _error(422, "invalid", str(exc), issues=_issues(exc.issues))
         except EditConflict as exc:
             return _error(409, "conflict", str(exc))
+        except Locked as exc:
+            return _error(423, "locked", str(exc))
+        except Incomplete as exc:
+            return _error(422, "incomplete", str(exc))
+        except RunRefused as exc:
+            return _error(409, "run", str(exc))
+        except NotReady as exc:
+            return _error(422, "not_ready", str(exc), missing=exc.missing)
         except PartialSave as exc:
             return _error(409, "partial", str(exc))
         except PresetExists as exc:
@@ -322,10 +530,30 @@ async def _index(_: Request) -> Response:
 
 
 def create_app(
-    project: Path, *, token: str, port: int, presets: PresetStore | None = None
+    project: Path,
+    *,
+    token: str,
+    port: int,
+    presets: PresetStore | None = None,
+    worker: Command | None = None,
 ) -> Starlette:
-    api = _Api(project, presets if presets is not None else PresetStore())
+    api = _Api(
+        project,
+        presets if presets is not None else PresetStore(),
+        worker or worker_client.worker_command,
+    )
     routes = [
+        Route("/api/run", _get(api.run_state)),
+        Route("/api/run/start", _post(api.start_run, StartBody), methods=["POST"]),
+        Route("/api/run/answers", _post(api.answer, AnswersBody), methods=["POST"]),
+        Route("/api/run/interview", _get(api.interview)),
+        Route("/api/run/approval", _post(api.approval, RequestBody), methods=["POST"]),
+        Route("/api/run/approval/diff", _post(api.approval_diff, DiffBody), methods=["POST"]),
+        Route("/api/run/decision", _post(api.decide, DecisionBody), methods=["POST"]),
+        Route("/api/run/approved", _get(api.approved)),
+        Route("/api/run/resolve", _post(api.resolve, ResolveBody), methods=["POST"]),
+        Route("/api/run/phase", _post(api.activate, PhaseBody), methods=["POST"]),
+        Route("/api/run/stop", _post(api.stop_run, _Body), methods=["POST"]),
         Route("/", _index),
         Route("/api/form", _get(api.form)),
         Route("/api/models", _get(api.models)),
@@ -340,4 +568,6 @@ def create_app(
         Route("/api/presets/delete", _post(api.delete_preset, DeleteBody), methods=["POST"]),
         Mount("/static", StaticFiles(directory=STATIC_DIR)),
     ]
-    return Starlette(routes=routes, middleware=[Middleware(_Guard, token=token, port=port)])
+    app = Starlette(routes=routes, middleware=[Middleware(_Guard, token=token, port=port)])
+    app.state.runs = api.runs
+    return app
