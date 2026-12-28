@@ -268,9 +268,10 @@ def _block(path: tuple[str, ...], value: object, indent: int, newline: str) -> s
 
 
 def _nested(path: tuple[str, ...], value: object) -> object:
+    result: object = value
     for key in reversed(path):
-        value = {key: value}
-    return value
+        result = {key: result}
+    return result
 
 
 def _edit(text: str, change: Change) -> str:

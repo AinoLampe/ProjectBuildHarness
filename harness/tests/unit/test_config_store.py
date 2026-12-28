@@ -3,6 +3,7 @@
 import os
 import stat
 from pathlib import Path
+from typing import cast
 
 import pytest
 import yaml
@@ -198,7 +199,8 @@ def test_an_unset_key_stays_unset(tmp_path: Path) -> None:
     assert "agent_env_passthrough" not in result
     document = load(tmp_path / "harness.config.yaml")
     assert document.effective is not None
-    assert document.effective["sandbox"]["agent_env_passthrough"] == ["CLAUDE_CODE_OAUTH_TOKEN"]
+    sandbox = cast("dict[str, object]", document.effective["sandbox"])
+    assert sandbox["agent_env_passthrough"] == ["CLAUDE_CODE_OAUTH_TOKEN"]
     assert document.values["sandbox"] == {"ephemeral": False}
 
 
