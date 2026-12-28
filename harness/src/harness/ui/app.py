@@ -27,6 +27,7 @@ from starlette.types import ASGIApp
 
 from harness import config_store, worker_client
 from harness.config_store import Change, InvalidChanges
+from harness.contracts import InterviewAnswers, InterviewRound
 from harness.core.errors import HarnessError
 from harness.file_store import EditConflict, write_unchanged_since
 from harness.folder import ProjectFolder
@@ -34,9 +35,10 @@ from harness.journal import read_increment
 from harness.lock import ProjectBusy, project_lock
 from harness.models_catalog import CLAUDE_CODE_ALIASES, MODELS
 from harness.presets import PresetError, PresetExists, PresetStore, preset_changes
+from harness.stages.concept import answers_problem
 from harness.ui import documents
 from harness.ui.form import form_definition
-from harness.ui.progress import REBUILD, missing_parts, project_progress
+from harness.ui.progress import REBUILD, interview_history, missing_parts, project_progress
 from harness.ui.runs import Command, RunManager, RunRefused
 
 TOKEN_HEADER = "x-harness-token"
@@ -95,6 +97,11 @@ class StartBody(_Body):
     from_stage: str | None = None
 
 
+class AnswersBody(_Body):
+    id: str
+    answers: InterviewAnswers
+
+
 class Locked(HarnessError):  # noqa: N818 -- reads as what happened
     """Settings and input files are read-only while a run is active."""
 
@@ -103,6 +110,10 @@ class NotReady(HarnessError):  # noqa: N818
     def __init__(self, missing: list[str]) -> None:
         super().__init__(f"before a run can start, set up: {', '.join(missing)}")
         self.missing = missing
+
+
+class Incomplete(HarnessError):  # noqa: N818
+    """A reply the run would refuse; the request stays open."""
 
 
 class PartialSave(HarnessError):  # noqa: N818 -- reads as what happened
@@ -171,6 +182,7 @@ class _Api:
         holder = self.runs.holder()
         return {
             **running,
+            "project": str(self.project),
             "holder": holder,
             "missing": missing_parts(self.project),
             "progress": project_progress(self.project),
@@ -184,6 +196,18 @@ class _Api:
             raise NotReady(missing)
         self.runs.start(body.from_stage)
         return {}
+
+    def answer(self, body: AnswersBody) -> object:
+        request = self.runs.open_request(body.id)
+        interview = InterviewRound.model_validate(request.get("round"))
+        if problem := answers_problem(interview, body.answers):
+            raise Incomplete(problem)
+        fields = {"answers": body.answers.model_dump(mode="json")}
+        self.runs.reply(body.id, "answers", fields)
+        return {}
+
+    def interview(self) -> object:
+        return {"rounds": interview_history(self.project)}
 
     def stop_run(self, body: _Body) -> object:
         self.runs.stop()
@@ -370,6 +394,8 @@ def _answer(call: Callable[[Request], Awaitable[object]]) -> _Endpoint:
             return _error(409, "conflict", str(exc))
         except Locked as exc:
             return _error(423, "locked", str(exc))
+        except Incomplete as exc:
+            return _error(422, "incomplete", str(exc))
         except RunRefused as exc:
             return _error(409, "run", str(exc))
         except NotReady as exc:
@@ -406,6 +432,8 @@ def create_app(
     routes = [
         Route("/api/run", _get(api.run_state)),
         Route("/api/run/start", _post(api.start_run, StartBody), methods=["POST"]),
+        Route("/api/run/answers", _post(api.answer, AnswersBody), methods=["POST"]),
+        Route("/api/run/interview", _get(api.interview)),
         Route("/api/run/stop", _post(api.stop_run, _Body), methods=["POST"]),
         Route("/", _index),
         Route("/api/form", _get(api.form)),

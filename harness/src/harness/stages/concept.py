@@ -314,6 +314,7 @@ def run_bounded_resolution_loop(
     max_rounds: int,
     on_decision: Callable[[str], None] | None = None,
     first_round: OpenQuestions | None = None,
+    part: str = "first",
 ) -> LoopResult:
     """Repeatedly generate structured questions and resolve the items via
     `ask_user`, until no blocking item remains or `max_rounds` is exhausted
@@ -354,7 +355,7 @@ def run_bounded_resolution_loop(
             return LoopResult(questions, resolutions, frozenset(rejected), asked)
 
         asked += 1
-        answers = ask_user(InterviewRound(**questions.model_dump(), round=round_number))
+        answers = ask_user(InterviewRound(**questions.model_dump(), round=round_number, part=part))
         lines, promoted, out_of_force, answer_lines = _apply_answers(questions, answers, decide)
         rejected |= out_of_force
         resolutions.append("\n".join(lines) or "(no further resolutions this round)")
@@ -653,6 +654,7 @@ class ConceptStage:
             ask_user=ask_user,
             max_rounds=self.max_rounds,
             on_decision=self._record,
+            part="self_review",
         )
         if review.resolutions:
             # One extra generate call folds the resolved feedback into a
@@ -791,6 +793,7 @@ class ConceptStage:
             max_rounds=rounds_left,
             on_decision=self._record,
             first_round=readiness_questions,
+            part="readiness",
         )
         guard.write_text(
             self.folder.spec_open_questions_md,

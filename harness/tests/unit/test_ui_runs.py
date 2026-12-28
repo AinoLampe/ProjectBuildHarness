@@ -210,3 +210,29 @@ def test_ctrl_c_on_the_server_stops_the_run_and_says_so(root: Path) -> None:
     finally:
         server.kill()
         server.wait()
+
+
+ANSWERS = {"items": [{"id": "Q-1", "decision": "answer", "text": "SQLite\nwith backups"}]}
+
+
+def test_an_interview_round_is_answered_once_and_can_be_read_again(ui: Ui) -> None:
+    ui.post("/api/run/start")
+    request = ui.wait(lambda s: s["request"])["request"]
+    assert request["round"]["part"] == "first" and request["round"]["round"] == 1
+    assert ui.client.get("/api/run/interview").json() == {"rounds": []}
+
+    for items in ([], [{"id": "Q-1", "decision": "answer", "text": " "}]):
+        refused = ui.post("/api/run/answers", id=request["id"], answers={"items": items})
+        assert refused.status_code == 422 and refused.json()["kind"] == "incomplete"
+    assert ui.state()["request"]["id"] == request["id"]
+    assert ui.post("/api/run/answers", id="other", answers=ANSWERS).status_code == 409
+
+    assert ui.post("/api/run/answers", id=request["id"], answers=ANSWERS).status_code == 200
+    second = ui.post("/api/run/answers", id=request["id"], answers=ANSWERS)
+    assert second.status_code == 409 and "answered already" in second.json()["error"]
+
+    state = ui.wait(lambda s: s["request"] and s["request"]["type"] == "approval")
+    assert state["request"]["stage"] == "concept"
+    [earlier] = ui.client.get("/api/run/interview").json()["rounds"]
+    assert earlier["asked"]["blocking"][0]["id"] == "Q-1"
+    assert earlier["answers"] == ANSWERS

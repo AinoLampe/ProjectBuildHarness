@@ -149,7 +149,7 @@ def test_concept_stage_self_review_can_re_enter_the_loop(tmp_path: Path) -> None
 
     stage.run(folder, adapter, rendered_prompt="")
 
-    assert len(asked) == 1
+    assert [round_.part for round_ in asked] == ["self_review"]
     concept_text = folder.spec_concept_md.read_text(encoding="utf-8")
     assert "Incorporated feedback" in concept_text
 

@@ -90,15 +90,20 @@ class RunManager:
         worker.stop()
         return True
 
-    def reply(self, request_id: str, message_type: str, fields: Message) -> None:
-        """Answer the open request. Only the first answer counts."""
+    def open_request(self, request_id: str) -> Message:
         with self._lock:
-            request, worker = self.request, self._worker
-            if request is None or worker is None or request["id"] != request_id:
+            if self.request is None or self.request["id"] != request_id:
                 raise RunRefused(
                     "this has been answered already, or the run has moved on; "
                     "the page shows the current state"
                 )
+            return self.request
+
+    def reply(self, request_id: str, message_type: str, fields: Message) -> None:
+        """Answer the open request. Only the first answer counts."""
+        with self._lock:
+            request, worker = self.open_request(request_id), self._worker
+            assert worker is not None  # there is a request only from a worker
             expected = "answers" if request["type"] == "interview" else "decision"
             if message_type != expected:
                 raise RunRefused("the run is waiting for something else")

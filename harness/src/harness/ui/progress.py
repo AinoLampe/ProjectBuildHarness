@@ -7,6 +7,8 @@ from harness import config_store
 from harness.config import load_config
 from harness.core.errors import HarnessError
 from harness.folder import ProjectFolder
+from harness.interview_progress import load_progress
+from harness.stages.concept import load_round
 from harness.state import ProjectState, read_state
 from harness.tree import has_own_spec_folder
 from harness.workspace import INTEGRATION_BRANCH, Workspace
@@ -33,6 +35,22 @@ def missing_parts(project: Path) -> list[str]:
     if not requirements.strip():
         missing.append("requirements")
     return missing
+
+
+def interview_history(project: Path) -> list[dict[str, Any]]:
+    """The answered rounds of the interview, for reading them again (PBH-33)."""
+    try:
+        folder = ProjectFolder(project)
+        saved = load_progress(folder.read_text(folder.spec_interview_json, required=False))
+        if saved is None:
+            return []
+        rounds = [load_round(step.value) for step in saved.steps if step.kind == "answers"]
+    except (HarnessError, OSError, ValueError):
+        return []  # the run itself says what is wrong with the file
+    return [
+        {"asked": asked.model_dump(mode="json"), "answers": answers.model_dump(mode="json")}
+        for asked, answers in rounds
+    ]
 
 
 def _branch_note(project: Path) -> str | None:

@@ -101,6 +101,153 @@ function controls(data) {
   $("stop").disabled = data.stopping || run.busy;
 }
 
+// ---- the interview ---------------------------------------------------------
+
+const PARTS = {
+  first: "First interview",
+  self_review: "Self-review of the concept",
+  readiness: "Readiness check",
+};
+const KINDS = [
+  ["blocking", "Questions that need an answer"],
+  ["assumptions", "Assumptions"],
+  ["suggestions", "Suggestions"],
+];
+const CHOICES = [["accept", "Accept"], ["reject", "Reject"], ["defer", "Decide later"]];
+
+// what was typed and not sent, kept over a reload of the page
+const draftKey = (round) => `draft:${run.data.project}:${JSON.stringify(round)}`;
+
+function draft(key) {
+  try {
+    return JSON.parse(localStorage.getItem(key)) || {};
+  } catch {
+    return {};
+  }
+}
+
+function itemField(item, kind, saved, keep) {
+  const value = saved[item.id] || {};
+  const legend = el("legend", {}, `${item.id} (${item.severity}): ${item.text}`);
+  if (kind === "blocking") {
+    const text = el("textarea", {
+      rows: "4", id: `answer-${item.id}`, "aria-label": `Answer to ${item.id}`,
+      oninput: () => keep(item.id, { text: text.value, defer: later.checked }),
+    });
+    text.value = value.text || "";
+    const later = el("input", {
+      type: "checkbox", checked: value.defer === true,
+      onchange: () => {
+        text.disabled = later.checked;
+        keep(item.id, { text: text.value, defer: later.checked });
+      },
+    });
+    text.disabled = later.checked;
+    return el("fieldset", { class: "item", "data-item": item.id }, legend, text,
+      el("label", {}, later, " Decide later"));
+  }
+  const chosen = value.decision || "accept";
+  return el("fieldset", { class: "item", "data-item": item.id }, legend,
+    el("div", { class: "row" }, ...CHOICES.map(([decision, label]) => el("label", {},
+      el("input", {
+        type: "radio", name: `decide-${item.id}`, value: decision, checked: chosen === decision,
+        onchange: () => keep(item.id, { decision }),
+      }), ` ${label}`))));
+}
+
+function answersOf(round, form) {
+  const items = [];
+  const missing = [];
+  for (const [kind] of KINDS) {
+    for (const item of round[kind]) {
+      const field = form.querySelector(`[data-item="${CSS.escape(item.id)}"]`);
+      if (kind !== "blocking") {
+        items.push({ id: item.id, decision: field.querySelector("input:checked").value });
+      } else if (field.querySelector("input").checked) {
+        items.push({ id: item.id, decision: "defer" });
+      } else {
+        const text = field.querySelector("textarea").value.trim();
+        if (!text) missing.push(item.id);
+        items.push({ id: item.id, decision: "answer", text });
+      }
+    }
+  }
+  return { items, missing };
+}
+
+function interview(request) {
+  const round = request.round;
+  const key = draftKey(round);
+  const saved = draft(key);
+  const keep = (id, value) => {
+    saved[id] = value;
+    localStorage.setItem(key, JSON.stringify(saved));
+  };
+  const problem = el("p", { class: "error", role: "alert" }, "");
+  const form = el("form", {
+    class: "card", id: "interview",
+    onsubmit: async (event) => {
+      event.preventDefault();
+      const { items, missing } = answersOf(round, form);
+      if (missing.length) {
+        problem.textContent = `Answer these or mark them "Decide later": ${missing.join(", ")}`;
+        form.querySelector(`#answer-${CSS.escape(missing[0])}`).focus();
+        return;
+      }
+      await act("/api/run/answers", { id: request.id, answers: { items } });
+      if (!run.error) localStorage.removeItem(key);
+    },
+  },
+  el("h2", {}, `${PARTS[round.part] || "Interview"}, round ${round.round}`),
+  el("p", { class: "hint" }, "Claude goes on with your answers. An assumption you reject "
+    + "becomes a question in the next round; \"Decide later\" records it as open."),
+  ...KINDS.flatMap(([kind, title]) => round[kind].length
+    ? [el("h3", {}, title), ...round[kind].map((item) => itemField(item, kind, saved, keep))]
+    : []),
+  problem,
+  el("button", { type: "submit", class: "primary" }, "Send answers"));
+  return form;
+}
+
+function answered(rounds) {
+  return rounds.map(({ asked, answers }) => {
+    const items = new Map(KINDS.flatMap(([kind]) => asked[kind]).map((item) => [item.id, item]));
+    return el("div", { class: "card" },
+      el("h3", {}, `${PARTS[asked.part] || "Interview"}, round ${asked.round}`),
+      el("dl", {}, ...answers.items.flatMap((a) => [
+        el("dt", {}, `${a.id}: ${items.get(a.id)?.text || ""}`),
+        el("dd", {}, a.decision === "answer" ? a.text : a.decision),
+      ])));
+  });
+}
+
+function history(data) {
+  const seen = data.request ? data.request.id : data.stage;
+  part("run-history", [data.progress.state?.increment, data.running, seen], () => [
+    el("details", {
+      id: "earlier",
+      ontoggle: async (event) => {
+        if (!event.target.open) return;
+        const { rounds } = await api("/api/run/interview");
+        event.target.querySelector("div").replaceChildren(...(rounds.length
+          ? answered(rounds) : [el("p", {}, "No answered interview rounds.")]));
+      },
+    }, el("summary", {}, "Earlier interview rounds"), el("div", {})),
+  ]);
+}
+
+// the open request of the run: what it waits for from the user
+function request(data) {
+  const open = data.running ? data.request : null;
+  part("run-request", [open, data.request_error], () => {
+    if (!open) return [];
+    const why = data.request_error && el("p", { class: "error", role: "alert" },
+      `That was not accepted: ${data.request_error}`);
+    if (open.type === "interview") return [why, interview(open)];
+    return [why];
+  });
+}
+
 // ---- progress --------------------------------------------------------------
 
 function stageList(data) {
@@ -219,7 +366,9 @@ async function poll() {
   const data = run.data;
   setLocked(data.holder);
   controls(data);
+  request(data);
   result(data);
+  history(data);
   progress(data);
   notes(data);
   polling = setTimeout(poll, 1000);

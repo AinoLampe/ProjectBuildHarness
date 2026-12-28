@@ -106,3 +106,38 @@ def test_a_server_that_is_gone_is_said_so(
 
     page.route("**/api/run", lambda route: route.abort())
     expect(page.locator("#connection")).to_contain_text("The server does not answer")
+
+
+def test_the_interview_is_answered_in_the_page(
+    page: Page, tmp_path: Path, serve_fake: Callable[..., str]
+) -> None:
+    root = project(tmp_path, INTERACTIVE)
+    address = serve_fake(root)
+    page.goto(address)
+    page.get_by_role("button", name="Start", exact=True).click()
+    expect(page.get_by_role("heading", name="First interview, round 1")).to_be_visible()
+
+    send = page.get_by_role("button", name="Send answers")
+    send.press("Enter")  # the keyboard alone is enough
+    expect(page.locator("#interview [role=alert]")).to_contain_text("Q-1")
+    field = page.get_by_role("textbox", name="Answer to Q-1")
+    expect(field).to_be_focused()
+    page.keyboard.type("SQLite")
+    page.reload()
+    expect(field).to_have_value("SQLite")
+
+    second = page.context.new_page()
+    second.goto(address)
+    expect(second.get_by_role("textbox", name="Answer to Q-1")).to_be_visible()
+    second.route("**/api/run", lambda route: route.abort())  # it does not learn of the answer
+    second.get_by_role("textbox", name="Answer to Q-1").fill("Postgres")
+
+    send.click()
+    expect(page.locator("#interview")).to_have_count(0)
+    second.get_by_role("button", name="Send answers").click()
+    second.unroute("**/api/run")
+    expect(second.get_by_role("alert").filter(has_text="answered already")).to_be_visible()
+
+    page.get_by_text("Earlier interview rounds").click()
+    expect(page.locator("#earlier")).to_contain_text("SQLite")
+    expect(page.locator("#earlier")).not_to_contain_text("Postgres")
