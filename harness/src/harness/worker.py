@@ -27,7 +27,7 @@ from harness.contracts import InterviewAnswers, InterviewRound
 from harness.core.clock import SystemClock
 from harness.folder import ProjectFolder
 from harness.gates import ApprovalRequest, GateResponse
-from harness.lock import ProjectBusy, project_lock
+from harness.lock import LockFailed, ProjectBusy, project_lock
 from harness.orchestrator import OrchestratorResult
 from harness.outcome import RunOutcome, execute, outcome_of_error
 from harness.processes import stop_all, stop_on_signals
@@ -211,7 +211,7 @@ def _run(project: Path, from_stage: str | None, channel: Channel) -> RunOutcome:
                 return RunOutcome("preflight_failed", [str(exit_.__cause__)])
     except ProjectBusy as busy:
         return RunOutcome("project_busy", [str(busy)])
-    except OSError as error:
+    except (LockFailed, OSError) as error:
         return outcome_of_error(error)
 
 

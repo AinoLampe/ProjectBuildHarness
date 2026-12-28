@@ -13,8 +13,9 @@ encoding is.
 ## One run at a time
 
 `harness run`, `harness survey` and a run started in `harness ui` hold a lock on the
-project, in the file `.<folder>-harness.lock` beside it. A second one is refused. The
-operating system releases the lock when its process ends, also after a crash, so nothing
+project: on Linux and macOS on the project folder itself, on Windows on the file
+`.<folder>-harness.lock` beside it. That file says who holds the lock. A second one is
+refused. The operating system releases the lock when its process ends, also after a crash, so nothing
 has to be cleaned up; the file itself can stay. The UI's run is a process of its own. It
 stops, with everything it started, when you stop it or when `harness ui` ends. On Linux
 also processes that detached themselves are found; on Windows and macOS see the limits of

@@ -374,6 +374,10 @@ function approval(request) {
 async function fill(section) {
   const approved = section.id === "approved";
   const found = await api(approved ? "/api/run/approved" : "/api/run/interview");
+  // drawn again only when it differs: what was opened inside stays open
+  const from = JSON.stringify(found);
+  if (section.dataset.from === from) return;
+  section.dataset.from = from;
   const shown = approved
     ? found.results.map((r) => el("details", { "data-result": r.stage },
       el("summary", {}, RESULTS[r.stage] || r.stage), rendered(r.html), ...readable(r.documents)))

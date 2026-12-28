@@ -11,7 +11,8 @@ _REMOVED = "[removed]"
 _PATTERNS = (
     re.compile(r"\bsk-[A-Za-z0-9_-]{8,}"),
     re.compile(r"(?<=Bearer )[A-Za-z0-9._~+/=-]{8,}"),
-    re.compile(r"(?<=://)[^/\s:@]+:[^/\s@]+(?=@)"),
+    # a token or a password in an address
+    re.compile(r"(?<=://)[^/\s@]+(?=@)"),
 )
 
 

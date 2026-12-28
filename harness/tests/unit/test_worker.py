@@ -298,3 +298,12 @@ def test_stop_works_although_sigint_was_inherited_as_ignored(
 
     assert run.next("result")["kind"] == "stopped"
     assert time.monotonic() - started < 10
+
+
+def test_a_lock_that_cannot_be_taken_is_reported_with_its_reason(tmp_path: Path) -> None:
+    run = Run(tmp_path / "no-such-project")
+
+    result = run.next("result")
+
+    assert result["kind"] == "harness_error"
+    assert "cannot be locked" in result["messages"][0]

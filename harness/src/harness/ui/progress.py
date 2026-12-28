@@ -2,7 +2,7 @@
 
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from harness import config_store
 from harness.config import load_config
@@ -154,8 +154,19 @@ def _effect(record: EscalationRecord, proposal: Proposal) -> str:
     )
 
 
+def _redacted(value: Any) -> Any:
+    """`value` with every text in it redacted: they can carry command output."""
+    if isinstance(value, str):
+        return redact(value)
+    if isinstance(value, list):
+        return [_redacted(item) for item in cast("list[object]", value)]
+    if isinstance(value, dict):
+        return {k: _redacted(v) for k, v in cast("dict[str, object]", value).items()}
+    return value
+
+
 def describe_escalation(record: EscalationRecord) -> dict[str, Any]:
-    data = record.model_dump(mode="json")
+    data = _redacted(record.model_dump(mode="json"))
     data["drift"] = record.ticket is None and record.kind == DRIFT
     data["branches"] = sorted(set(_BRANCH.findall(record.context)))
     for shown, proposal in zip(data["proposals"], record.proposals, strict=True):
@@ -199,7 +210,7 @@ def _as_json(state: ProjectState) -> dict[str, Any]:
         "spend_latest": state.spend_latest,
         "spend_total": state.spend_total,
         "decisions": [
-            {"ticket": d.ticket, "resolution": d.resolution} for d in state.decisions[-50:]
+            {"ticket": d.ticket, "resolution": redact(d.resolution)} for d in state.decisions[-50:]
         ],
         "escalations": [describe_escalation(e) for e in state.escalations],
     }

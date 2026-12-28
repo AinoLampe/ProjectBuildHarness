@@ -244,3 +244,28 @@ def test_a_question_of_a_stopped_run_is_answered_in_the_page(
     expect(card).to_have_count(0)
     page.get_by_role("button", name="Resume").click()
     expect(page.locator("#ending")).to_be_visible()
+
+
+def test_a_document_being_read_stays_open_while_the_run_goes_on(
+    page: Page, tmp_path: Path, serve_fake: Callable[..., str]
+) -> None:
+    config = INTERACTIVE.replace("guidelines: auto_approve", "guidelines: interactive")
+    root = project(tmp_path, config)
+    page.goto(serve_fake(root))
+    page.on("dialog", accept)
+    page.get_by_role("button", name="Start", exact=True).click()
+    page.get_by_role("textbox", name="Answer to Q-1").fill("SQLite")
+    page.get_by_role("button", name="Send answers").click()
+    card = page.locator("#approval")
+    card.get_by_role("button", name="Approve").click()
+    expect(card.get_by_role("heading", name="Approve: Guidelines")).to_be_visible()
+
+    page.get_by_text("Approved results").click()
+    concept = page.locator('[data-result="concept"]')
+    concept.locator("summary").first.click()
+    expect(concept).to_have_attribute("open", "")
+    with page.expect_response("**/api/run/approved"):
+        page.get_by_role("button", name="Stop").click()  # the sections are looked at again
+
+    expect(page.locator("#ending")).to_be_visible()
+    expect(concept).to_have_attribute("open", "")

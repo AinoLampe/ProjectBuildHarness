@@ -1,31 +1,43 @@
 """The project lock where the usual place cannot be used (PBH-31)."""
 
 import os
-import tempfile
+import sys
 import threading
 from pathlib import Path
 
 import pytest
 
-from harness.lock import active_run, lock_path, project_lock
+from harness.lock import LockFailed, ProjectBusy, active_run, lock_path, project_lock
 
 
-def test_the_lock_moves_when_the_folder_above_cannot_be_written(
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows locks the file beside it")
+def test_who_cannot_write_beside_the_project_finds_the_same_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     root = tmp_path / "project"
     root.mkdir()
-    real = os.access
+    real = os.open
 
-    def access(path: Path, mode: int) -> bool:
-        return Path(path) != tmp_path and real(path, mode)
+    def refused(path: str, flags: int, mode: int = 0o777) -> int:
+        if Path(path) == lock_path(root):
+            raise PermissionError(13, "Permission denied")
+        return real(path, flags, mode)
 
-    monkeypatch.setattr(os, "access", access)
-
-    assert lock_path(root).parent == Path(tempfile.gettempdir())
-    with project_lock(root, "test"):
+    with project_lock(root, "first"):
+        monkeypatch.setattr(os, "open", refused)
+        assert active_run(root) is not None
+        with pytest.raises(ProjectBusy), project_lock(root, "second"):
+            pass
+    with project_lock(root, "second"):
         assert active_run(root) is not None
     assert active_run(root) is None
+
+
+def test_a_project_that_cannot_be_locked_is_refused_with_the_reason(tmp_path: Path) -> None:
+    missing = tmp_path / "gone" / "project"
+
+    with pytest.raises(LockFailed, match="cannot be locked"), project_lock(missing, "test"):
+        pass
 
 
 def test_probing_at_the_same_time_finds_no_run(tmp_path: Path) -> None:
