@@ -1,10 +1,14 @@
 """Reading and writing requirements.md and instructions.md over the API (PBH-27)."""
 
+import hashlib
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from starlette.testclient import TestClient
 
+from harness.folder import ProjectFolder
+from harness.journal import IncrementRecord, write_increment
 from harness.presets import PresetStore
 from harness.ui.app import TOKEN_HEADER, create_app
 
@@ -102,3 +106,72 @@ def test_the_token_is_needed(tmp_path: Path) -> None:
 
     assert client.get("/api/documents", headers={TOKEN_HEADER: "no"}).status_code == 401
     assert client.get("/api/documents", headers={"host": "evil.example"}).status_code == 403
+
+
+def preview(client: TestClient, *edits: dict[str, object]) -> dict[str, object]:
+    return client.post("/api/preview", json={"documents": list(edits)}).json()
+
+
+def test_the_preview_shows_the_difference_and_writes_nothing(tmp_path: Path) -> None:
+    (tmp_path / "requirements.md").write_bytes(b"one\r\n")
+    client = make_client(tmp_path)
+
+    result = preview(
+        client, edit(client, "requirements", "two\n"), edit(client, "instructions", "")
+    )
+
+    assert [d["name"] for d in result["documents"]] == ["requirements"]  # type: ignore[index, union-attr]
+    assert "-one" in str(result["documents"]) and "+two" in str(result["documents"])
+    assert result["diff"] == "" and result["new_increment"] is False
+    assert (tmp_path / "requirements.md").read_bytes() == b"one\r\n"
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "starts"),
+    [
+        ("requirements", "two\n", True),
+        ("requirements", "one\n", False),  # nothing changed
+        ("instructions", "two\n", False),
+    ],
+)
+def test_a_new_increment_only_for_really_changed_requirements(
+    tmp_path: Path, name: str, text: str, starts: bool
+) -> None:
+    (tmp_path / "requirements.md").write_bytes(b"one\r\n")
+    write_increment(
+        ProjectFolder(tmp_path),
+        IncrementRecord(
+            id="inc-0001",
+            requirements_sha256=hashlib.sha256(b"one\n").hexdigest(),
+            started_at=datetime.now(UTC),
+        ),
+    )
+    client = make_client(tmp_path)
+
+    assert client.get("/api/documents").json()["increment"] == "inc-0001"
+    assert preview(client, edit(client, name, text))["new_increment"] is starts
+
+
+def test_text_changed_back_to_the_increment_starts_none(tmp_path: Path) -> None:
+    (tmp_path / "requirements.md").write_text("edited by hand\n", encoding="utf-8")
+    write_increment(
+        ProjectFolder(tmp_path),
+        IncrementRecord(
+            id="inc-0001",
+            requirements_sha256=hashlib.sha256(b"one\n").hexdigest(),
+            started_at=datetime.now(UTC),
+        ),
+    )
+    client = make_client(tmp_path)
+
+    assert preview(client, edit(client, "requirements", "one\n"))["new_increment"] is False
+
+
+def test_a_preview_of_a_stale_text_is_a_conflict(tmp_path: Path) -> None:
+    client = make_client(tmp_path)
+    stale = edit(client, "requirements", "mine")
+    (tmp_path / "requirements.md").write_text("theirs", encoding="utf-8")
+
+    response = client.post("/api/preview", json={"documents": [stale]})
+
+    assert response.status_code == 409 and response.json()["kind"] == "conflict"
