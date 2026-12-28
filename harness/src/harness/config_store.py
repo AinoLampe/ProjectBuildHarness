@@ -319,7 +319,7 @@ def _replace(text: str, parent: yaml.MappingNode, pair: _Pair, value: object) ->
             at = _after_line(text, colon)
             head = text[:at] if text[:at].endswith("\n") else text[:at] + newline
             return head + lines + text[at:]
-        return f"{text[:colon]} {_render(value)}{text[colon:]}"
+        return f"{text[:colon]} {_render(cast("object", value))}{text[colon:]}"
     start, end = old.start_mark.index, _node_end(text, old)
     if old.start_mark.line != key.start_mark.line:
         # the value stands below its key: keep the key's line with its comment
