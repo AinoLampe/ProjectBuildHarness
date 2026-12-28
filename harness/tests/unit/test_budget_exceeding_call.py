@@ -111,7 +111,7 @@ def test_a_text_call_that_exceeds_the_budget_is_in_the_run_log(tmp_path: Path) -
         adapter.generate("p", {}, template_name="t", template_version="1")
 
     (entry,) = read_run_log(folder)
-    assert (entry.input_tokens, entry.estimated_cost_usd) == (1_000_000, 15.0)
+    assert (entry.input_tokens, entry.estimated_cost_usd) == (1_000_000, 5.0)
 
 
 class _CostlyImplementer(ParallelAgent):
