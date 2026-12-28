@@ -31,6 +31,8 @@ Kind = Literal[
     "invalid_config",
     "harness_error",
     "unexpected_error",
+    "project_busy",
+    "stopped",
 ]
 
 EXIT_CODES: dict[Kind, int] = {
@@ -49,6 +51,8 @@ EXIT_CODES: dict[Kind, int] = {
     "invalid_config": 1,
     "harness_error": 1,
     "unexpected_error": 1,
+    "project_busy": 1,
+    "stopped": 130,
 }
 
 

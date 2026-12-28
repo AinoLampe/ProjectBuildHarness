@@ -3,12 +3,13 @@ orchestrator (T-220) and config (T-030); `status` reads the journal (T-050);
 `gate` drives a gate decision (T-150) directly against the folder.
 """
 
+import contextlib
 import hashlib
 import io
 import json
 import os
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
 from typing import Literal, cast
 
@@ -53,6 +54,7 @@ from harness.journal import (
     record_gate_outcome,
     resolve_escalation,
 )
+from harness.lock import ProjectBusy, project_lock
 from harness.orchestrator import Orchestrator, OrchestratorResult
 from harness.outcome import RunOutcome, execute
 from harness.phase_activation import PhaseRefused, activate_phase
@@ -390,6 +392,25 @@ def run(
         typer.echo(f"--from must be one of: {', '.join(_STAGE_ARTIFACTS)}", err=True)
         raise typer.Exit(code=1)
 
+    with _project_locked(project, "harness run"):
+        _run_project(project, from_stage, answers_file)
+
+
+@contextlib.contextmanager
+def _project_locked(project: Path, holder: str) -> Generator[None]:
+    """Refuse a second run for the same project (PBH-31)."""
+    if not project.is_dir():
+        yield
+        return
+    try:
+        with project_lock(project, holder):
+            yield
+    except ProjectBusy as busy:
+        typer.echo(str(busy), err=True)
+        raise typer.Exit(code=1) from busy
+
+
+def _run_project(project: Path, from_stage: str | None, answers_file: Path | None) -> None:
     folder = ProjectFolder(project)
     # before the config is loaded or `--from` moves anything (PBH-70)
     stamp = SystemClock().now().strftime("%Y%m%dT%H%M%SZ")
@@ -694,6 +715,11 @@ def survey_command(
     """Run Stage 0 (the project survey) standalone (T-610). The previous
     `project-state.*` is moved aside into `spec/.invalidated/`, never
     deleted."""
+    with _project_locked(project, "harness survey"):
+        _survey_project(project)
+
+
+def _survey_project(project: Path) -> None:
     folder = ProjectFolder(project)
     config = _load_config(folder)
     preflight_backend(config)

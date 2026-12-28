@@ -278,6 +278,15 @@ def _apply_answers(
     return lines, promoted, out_of_force, transcript
 
 
+def answers_problem(interview: OpenQuestions, answers: InterviewAnswers) -> str | None:
+    """Why the interview would refuse `answers`, or `None`."""
+    try:
+        _apply_answers(interview, answers, _ignore_decision)
+    except StageError as exc:
+        return str(exc)
+    return None
+
+
 def run_bounded_resolution_loop(
     *,
     generate_questions: Callable[[str], OpenQuestions],
@@ -488,7 +497,8 @@ class ConceptStage:
             def produce() -> InterviewAnswers:
                 answers = self.ask_user(interview)
                 # an answer the interview refuses is not saved
-                _apply_answers(interview, answers, _ignore_decision)
+                if problem := answers_problem(interview, answers):
+                    raise StageError(problem)
                 return answers
 
             return recorder.step(
