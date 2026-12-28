@@ -16,6 +16,8 @@ const state = {
   conflict: false,
   message: "",
   group: "models",
+  presets: [],
+  brokenPresets: [],
 };
 let updates = []; // functions that bring one part of the page up to date
 let slots = []; // {path: "a.b", element, group} where an issue can be shown
@@ -222,6 +224,9 @@ function banner(general) {
       reload(false, "Discard my entries")));
   }
   if (state.message) items.push(el("div", {}, state.message));
+  for (const broken of state.brokenPresets) {
+    items.push(el("div", {}, `The preset file ${broken.file} cannot be used: ${broken.message}`));
+  }
   for (const text of general) items.push(el("div", {}, text));
   const node = $("banner");
   const signature = items.map((i) => i.textContent).join("\n");
@@ -561,12 +566,138 @@ function modelsSection() {
   ];
 }
 
+// ---- presets ---------------------------------------------------------------
+
+async function loadPresets() {
+  try {
+    const result = await api("/api/presets");
+    state.presets = result.presets;
+    state.brokenPresets = result.broken;
+  } catch (error) {
+    state.message = error.message;
+  }
+}
+
+// A preset menu with its Apply button; the choice only fills the form.
+function presetPicker(id) {
+  const menu = el("select", { id, "aria-label": "Preset" });
+  menu.append(el("option", { value: "" }, "Choose a preset …"));
+  for (const [label, builtin] of [["Built-in", true], ["Your own", false]]) {
+    const presets = state.presets.filter((p) => p.builtin === builtin);
+    if (presets.length) {
+      menu.append(el("optgroup", { label },
+        ...presets.map((p) => el("option", { value: p.name }, p.name))));
+    }
+  }
+  const description = el("span", { class: "hint", id: `${id}-description` });
+  const apply = el("button", { type: "button", id: `${id}-apply`, disabled: true,
+    onclick: () => applyPreset(menu.value) }, "Apply");
+  menu.addEventListener("change", () => {
+    const preset = state.presets.find((p) => p.name === menu.value);
+    description.textContent = preset ? preset.description : "";
+    refresh();
+  });
+  updates.push(() => { apply.disabled = !menu.value || Boolean(state.config.yaml_error); });
+  return { menu, apply, description };
+}
+
+async function applyPreset(name) {
+  if (state.config.exists && dirty() &&
+      !confirm("Apply the preset? It replaces your unsaved changes in the settings it contains.")) {
+    return;
+  }
+  try {
+    const result = await api("/api/presets/apply",
+      { name, changes: [...state.pending.values()] });
+    state.pending = new Map(result.changes.map((c) => [key(c.path), c]));
+  } catch (error) {
+    fail(error);
+    return;
+  }
+  changed();
+}
+
+function headerActions() {
+  const { menu, apply, description } = presetPicker("preset");
+  const remove = el("button", { type: "button", id: "preset-delete", onclick: async () => {
+    if (!confirm(`Delete your preset “${menu.value}”?`)) return;
+    try {
+      await api("/api/presets/delete", { name: menu.value });
+    } catch (error) {
+      fail(error);
+      return;
+    }
+    await reloadPresets("Preset deleted.");
+  } }, "Delete preset");
+  updates.push(() => {
+    const preset = state.presets.find((p) => p.name === menu.value);
+    remove.hidden = !preset || preset.builtin;
+  });
+  const save = el("button", { type: "button", id: "preset-save", onclick: savePresetDialog },
+    "Save as preset");
+  updates.push(() => { save.disabled = Boolean(state.config.yaml_error); });
+  $("header-actions").replaceChildren(menu, " ", apply, " ", remove, " ", save, " ", description);
+}
+
+async function reloadPresets(message) {
+  await loadPresets();
+  state.message = message;
+  build();
+  await validate();
+  state.message = message;
+  refresh();
+}
+
+function savePresetDialog() {
+  const name = el("input", { type: "text", id: "preset-name", maxlength: 80 });
+  const about = el("input", { type: "text", id: "preset-about", size: 50 });
+  const problem = el("div", { class: "error", role: "alert" });
+  const submit = el("button", { type: "button", class: "primary", onclick: async () => {
+    const body = { name: name.value, description: about.value, changes: changes() };
+    try {
+      try {
+        await api("/api/presets/save", body);
+      } catch (error) {
+        if (error.kind !== "exists" ||
+            !confirm(`You already have a preset “${name.value.trim()}”. Overwrite it?`)) {
+          throw error;
+        }
+        await api("/api/presets/save", { ...body, overwrite: true });
+      }
+    } catch (error) {
+      problem.textContent = error.message;
+      return;
+    }
+    $("dialog").close();
+    await reloadPresets("Preset saved.");
+  } }, "Save preset");
+  dialog("Save as preset", [
+    el("p", {}, "The preset holds the settings shown now. Project details are not included."),
+    el("div", { class: "field" }, el("label", { for: "preset-name" }, "Name"), name),
+    el("div", { class: "field" }, el("label", { for: "preset-about" }, "Description"), about),
+    problem,
+  ], [submit]);
+}
+
+// ---- first-time setup -------------------------------------------------------
+
+function setup() {
+  const name = state.form.fields.find((f) => f.path === "project.name");
+  const { menu, apply, description } = presetPicker("setup-preset");
+  return el("div", { id: "setup", class: "notice" },
+    el("h2", {}, "Set up this project"),
+    el("p", {}, "There is no harness.config.yaml yet. Enter a name, apply a preset, " +
+      "adjust what you like and save."),
+    fieldBlock(name, "setup"),
+    el("div", { class: "row" }, menu, apply, description));
+}
+
 // ---- page -----------------------------------------------------------------
 
 function section(group) {
   const fields = state.form.fields.filter((f) => f.group === group.id &&
     !f.path.startsWith("models.*") && f.path !== "runtime.backend" &&
-    (!f.only_when_creating || !state.config.exists));
+    !f.only_when_creating);
   const nodes = [el("h2", {}, group.label)];
   if (group.id === "models") nodes.push(...modelsSection());
   if (group.id === "budget") {
@@ -590,7 +721,9 @@ function groups() {
 
 function select(group) {
   state.group = group;
-  for (const node of $("main").children) node.hidden = node.dataset.group !== group;
+  for (const node of $("main").children) {
+    if (node.dataset.group) node.hidden = node.dataset.group !== group;
+  }
   for (const button of $("nav").children) {
     if (button.dataset.group === group) button.setAttribute("aria-current", "page");
     else button.removeAttribute("aria-current");
@@ -602,9 +735,10 @@ function build() {
   slots = [];
   $("nav").replaceChildren(...groups().map((g) =>
     el("button", { type: "button", "data-group": g.id, onclick: () => select(g.id) }, g.label)));
-  $("main").replaceChildren(...groups().map(section));
+  $("main").replaceChildren(...(state.config.exists ? [] : [setup()]), ...groups().map(section));
+  headerActions();
   if (state.config.yaml_error) {
-    for (const node of $("main").querySelectorAll("input, select, textarea, button")) {
+    for (const node of document.querySelectorAll("main input, main select, main textarea, main button")) {
       node.disabled = true;
     }
   }
@@ -627,6 +761,7 @@ async function load(keepEntries) {
   state.conflict = false;
   state.message = "";
   state.issues = state.config.issues;
+  await loadPresets();
   build();
   await validate();
 }

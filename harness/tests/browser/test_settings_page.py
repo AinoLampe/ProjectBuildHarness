@@ -204,3 +204,90 @@ def test_leaving_with_unsaved_changes_warns(settings: Page) -> None:
     settings.wait_for_event("close")
 
     assert asked == ["beforeunload"]
+
+
+def apply_preset(page: Page, name: str, picker: str = "#preset") -> None:
+    page.locator(picker).select_option(name)
+    page.locator(f"{picker}-apply").click()
+
+
+def save_as_preset(page: Page, name: str) -> None:
+    page.get_by_role("button", name="Save as preset").click()
+    page.get_by_label("Name", exact=True).fill(name)
+    page.get_by_label("Description").fill("mine")
+    page.get_by_role("button", name="Save preset", exact=True).click()
+    expect(page.locator("#banner")).to_contain_text("Preset saved.")
+
+
+def test_applying_a_preset_only_fills_the_form(settings: Page, project: Path) -> None:
+    apply_preset(settings, "Subscription – balanced")
+
+    expect(field(settings, "models.concept.model")).to_have_value("opus")
+    expect(settings.locator("#status")).to_contain_text("unsaved changes")
+    assert (project / "harness.config.yaml").read_text(encoding="utf-8") == CONFIG
+    save(settings)
+    assert load_config(project / "harness.config.yaml").subscription_mode
+
+
+def test_a_preset_asks_before_replacing_unsaved_changes(settings: Page) -> None:
+    field(settings, "models.concept.model").fill("claude-opus-5-6")
+    settings.once("dialog", lambda dialog: dialog.dismiss())
+
+    apply_preset(settings, "Subscription – balanced")
+
+    expect(field(settings, "models.concept.model")).to_have_value("claude-opus-5-6")
+
+
+def test_an_own_preset_is_applied_in_another_project_and_deleted(
+    settings: Page, page: Page, tmp_path: Path, serve: Callable[[Path], str]
+) -> None:
+    field(settings, "models.concept.model").fill("claude-opus-5-6")
+    save_as_preset(settings, "Mine")
+    settings.once("dialog", lambda dialog: dialog.accept())
+    save_as_preset(settings, "Mine")  # asked before overwriting
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "harness.config.yaml").write_text(CONFIG, encoding="utf-8")
+    second = page.context.new_page()
+    second.goto(serve(other))
+
+    apply_preset(second, "Mine")
+
+    expect(field(second, "models.concept.model")).to_have_value("claude-opus-5-6")
+    second.locator("#preset").select_option("Mine")
+    second.once("dialog", lambda dialog: dialog.accept())
+    second.get_by_role("button", name="Delete preset").click()
+    expect(second.locator("#banner")).to_contain_text("Preset deleted.")
+    expect(second.locator('#preset option[value="Mine"]')).to_have_count(0)
+
+
+def test_a_broken_preset_file_is_named_and_blocks_nothing(
+    page: Page, project: Path, tmp_path: Path, serve: Callable[[Path], str]
+) -> None:
+    address = serve(project)
+    for folder in ("home", "home/Library/Application Support"):
+        presets = tmp_path / folder / "harness" / "presets"
+        presets.mkdir(parents=True)
+        (presets / "bad.yaml").write_text("[", encoding="utf-8")
+    page.goto(address)
+
+    expect(page.locator("#banner")).to_contain_text("bad.yaml")
+    apply_preset(page, "Subscription – balanced")
+    save(page)
+
+
+def test_a_new_project_is_set_up_with_the_page(
+    page: Page, tmp_path: Path, serve: Callable[[Path], str]
+) -> None:
+    folder = tmp_path / "new"
+    folder.mkdir()
+    page.goto(serve(folder))
+
+    field(page, "project.name").fill("fresh")
+    apply_preset(page, "API – low cost", "#setup-preset")
+    expect(field(page, "models.concept.model")).to_have_value("claude-sonnet-5-6")
+    save(page)
+
+    expect(page.locator("#setup")).to_have_count(0)
+    config = load_config(folder / "harness.config.yaml")
+    assert config.project.name == "fresh" and config.budget.max_usd_per_run == 10

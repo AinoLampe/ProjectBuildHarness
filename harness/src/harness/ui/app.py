@@ -114,10 +114,15 @@ class _Api:
         self.path = self.project / CONFIG_FILE
         self.presets = presets
 
-    def changes(self, body: ChangesBody) -> list[Change]:
+    def sent(self, body: ChangesBody) -> list[Change]:
         changes = [Change(tuple(c.path), c.value, c.unset) for c in body.changes]
         if any(not change.path for change in changes):
             raise HarnessError("a change needs the path of a field")
+        return changes
+
+    def changes(self, body: ChangesBody) -> list[Change]:
+        """The changes to write: for a new file with the fields it must have."""
+        changes = self.sent(body)
         if changes and not self.path.exists():
             # required by the config, unused by the harness, so never asked for
             given = {change.path for change in changes}
@@ -188,7 +193,7 @@ class _Api:
         """The page's changes after applying a preset: the preset replaces the
         sections it contains, pending changes elsewhere stay. Writes nothing."""
         preset = self.presets.get(body.name)
-        kept = [c for c in self.changes(body) if c.path[0] not in preset.config]
+        kept = [c for c in self.sent(body) if c.path[0] not in preset.config]
         result = kept + preset_changes(preset, self.values([]))
         return {
             "changes": [
