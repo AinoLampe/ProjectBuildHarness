@@ -122,7 +122,7 @@ def test_a_surrogate_in_template_dir_never_ends_in_a_traceback(tmp_path: Path) -
         assert "prompts.template_dir" in result.stderr
 
 
-def test_error_of_the_whole_config_has_no_empty_field_name(tmp_path: Path) -> None:
+def test_a_rule_across_sections_names_its_field(tmp_path: Path) -> None:
     path = tmp_path / "harness.config.yaml"
     path.write_text(
         VALID.replace("model: claude-sonnet-4-6 }", "model: no-such-model }", 1),
@@ -132,4 +132,4 @@ def test_error_of_the_whole_config_has_no_empty_field_name(tmp_path: Path) -> No
     with pytest.raises(ConfigError) as raised:
         load_config(path)
 
-    assert str(raised.value).startswith(f"{path}: Value error, models.guidelines")
+    assert str(raised.value).startswith(f"{path}: models.guidelines.model: models.guidelines")

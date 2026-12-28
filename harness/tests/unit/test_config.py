@@ -3,8 +3,9 @@
 from pathlib import Path
 
 import pytest
+import yaml
 
-from harness.config import HarnessConfig, load_config
+from harness.config import HarnessConfig, load_config, validate_config
 from harness.core.errors import ConfigError
 
 SAMPLE_YAML = """
@@ -430,3 +431,121 @@ def test_subscription_mode_rejects_any_api_credential_passthrough_in_container(
     )
     with pytest.raises(ConfigError, match="ANTHROPIC_AUTH_TOKEN"):
         load_config(write(tmp_path, text))
+
+
+# --- per-field issues (PBH-18) -------------------------------------------------
+
+
+def issue_fields(tmp_path: Path, text: str) -> list[str]:
+    config, issues = validate_config(yaml.safe_load(text), tmp_path)
+    assert config is None
+    return [issue.field for issue in issues]
+
+
+def test_errors_of_several_sections_are_all_reported(tmp_path: Path) -> None:
+    text = MINIMAL_YAML + (
+        "\nbudget: { max_usd_per_run: -1 }\n"
+        "brainstorm: { max_rounds: -1 }\n"
+        "sandbox: { network: maybe }\n"
+    )
+
+    assert set(issue_fields(tmp_path, text)) == {
+        "budget.max_usd_per_run",
+        "brainstorm.max_rounds",
+        "sandbox.network",
+    }
+    with pytest.raises(ConfigError) as error:
+        load_config(write(tmp_path, text))
+    assert all(name in str(error.value) for name in ("max_usd_per_run", "max_rounds", "network"))
+
+
+@pytest.mark.parametrize(
+    ("section", "field"),
+    [
+        ("implementation: { max_review_rounds: 0 }", "implementation.max_review_rounds"),
+        ("implementation: { retry_budget: -1 }", "implementation.retry_budget"),
+        ("implementation: { agent_timeout_s: 0 }", "implementation.agent_timeout_s"),
+        ("implementation: { max_parallel_sessions: 0 }", "implementation.max_parallel_sessions"),
+        (
+            "implementation: { parallel_link_paths: [ok, ../x] }",
+            "implementation.parallel_link_paths.1",
+        ),
+        (
+            "implementation: { retry_budget: 1, max_review_rounds: 2 }",
+            "implementation.retry_budget",
+        ),
+        ("sandbox: { command_timeout_s: -5 }", "sandbox.command_timeout_s"),
+        ("brainstorm: { max_rounds: -1 }", "brainstorm.max_rounds"),
+        ("budget: { max_usd_per_run: -1, warn_at_usd: -2 }", "budget.warn_at_usd"),
+        ("budget: { max_usd_per_run: .nan }", "budget.max_usd_per_run"),
+        ("budget: { warn_at_usd: 30 }", "budget.warn_at_usd"),
+        ("budget: { session_reserve_usd: 0 }", "budget.session_reserve_usd"),
+        (
+            "budget: { model_rates: { m: { input_per_mtok_usd: -1, output_per_mtok_usd: 1 } } }",
+            "budget.model_rates.m.input_per_mtok_usd",
+        ),
+    ],
+)
+def test_a_value_that_makes_no_sense_names_its_field(
+    tmp_path: Path, section: str, field: str
+) -> None:
+    assert field in issue_fields(tmp_path, MINIMAL_YAML + "\n" + section + "\n")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "field"),
+    [
+        (
+            "model: claude-opus-4-8 }\n  guidelines",
+            "model: '  ' }\n  guidelines",
+            "models.concept.model",
+        ),
+        (
+            "concept:    { provider: anthropic,",
+            "concept:    { max_tokens: 0, provider: anthropic,",
+            "models.concept.max_tokens",
+        ),
+        (
+            "concept:    { provider: anthropic,",
+            "concept:    { provider: other,",
+            "models.concept.provider",
+        ),
+        (
+            "concept:    { provider: anthropic,",
+            "concept:    { agent: claude-code, provider: anthropic,",
+            "models.concept.agent",
+        ),
+        ("implement:  { agent: claude-code,", "implement:  { agent: x,", "models.implement.agent"),
+        (
+            "review:     { agent: claude-code,",
+            "review:     { provider: anthropic, agent: claude-code,",
+            "models.review.provider",
+        ),
+        (
+            "model: claude-opus-4-8 }\n  guidelines",
+            "model: nope }\n  guidelines",
+            "models.concept.model",
+        ),
+    ],
+)
+def test_a_model_rule_names_its_field(tmp_path: Path, old: str, new: str, field: str) -> None:
+    assert old in MINIMAL_YAML
+    assert field in issue_fields(tmp_path, MINIMAL_YAML.replace(old, new, 1))
+
+
+def test_rules_across_sections_are_reported_together(tmp_path: Path) -> None:
+    text = MINIMAL_YAML.replace("provider: anthropic, model: claude-opus-4-8", "model: nope", 1)
+
+    assert issue_fields(tmp_path, text) == ["models.concept.provider", "models.concept.model"]
+
+
+@pytest.mark.parametrize(("text", "reason"), [("", "empty"), ("- a\n- b\n", "settings such as")])
+def test_empty_or_not_a_mapping(tmp_path: Path, text: str, reason: str) -> None:
+    with pytest.raises(ConfigError, match=reason):
+        load_config(write(tmp_path, text))
+
+
+def test_the_subscription_example_still_loads() -> None:
+    example = Path(__file__).parents[2] / "examples" / "harness.config.subscription.yaml"
+
+    assert load_config(example).subscription_mode
