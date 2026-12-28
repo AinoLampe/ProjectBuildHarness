@@ -4,6 +4,7 @@ implement/review stages to the Claude Code agent; the `provider`/`agent` fields
 exist for v1 pluggability but other values are rejected with a clear message.
 """
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -218,7 +219,7 @@ class ImplementationConfig(_Strict):
     on_exhaust: Literal["escalate_to_user"] = "escalate_to_user"
     # Bounds a single `claude -p` implementer/reviewer invocation (T-380) so
     # a wedged agent process cannot block an unattended run forever.
-    agent_timeout_s: float = Field(default=1800.0, gt=0)
+    agent_timeout_s: float = Field(default=1800.0, gt=0, allow_inf_nan=False)
     # Implement independent tickets concurrently, each in its own git worktree
     # (PBH-2). Off — or `max_parallel_sessions: 1` — keeps today's strictly
     # sequential behaviour.
@@ -298,7 +299,7 @@ class SandboxConfig(_Strict):
     # Fixed-in-v0: `file_confinement`/`code_execution` accept only the
     # literal values above; the two fields below are the tunable knobs.
     ephemeral: bool = True
-    command_timeout_s: float = Field(default=1800.0, gt=0)
+    command_timeout_s: float = Field(default=1800.0, gt=0, allow_inf_nan=False)
     # The coding agent's network policy (T-740): it must reach its API. Test
     # commands keep `network` (offline by default).
     agent_network: NetworkAccess = "full"
@@ -310,6 +311,17 @@ class SandboxConfig(_Strict):
     # ANTHROPIC_API_KEY for `api`, CLAUDE_CODE_OAUTH_TOKEN for
     # `claude_subscription` (see `HarnessConfig.agent_env_passthrough`).
     agent_env_passthrough: list[str] = ["ANTHROPIC_API_KEY"]
+
+    @field_validator("agent_env_passthrough")
+    @classmethod
+    def _names_only(cls, value: list[str]) -> list[str]:
+        """`NAME=value` would put a secret into the file (and into presets)."""
+        if not all(re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", name) for name in value):
+            raise ValueError(
+                "only names of environment variables are allowed, never `NAME=value`; "
+                "set the value in your environment"
+            )
+        return value
 
     @field_validator("network", "agent_network", mode="before")
     @classmethod
@@ -331,18 +343,18 @@ class ModelRateConfig(_Strict):
     `budget.RATE_TABLE`'s defaults so a project can price a model the
     harness doesn't ship a rate for, or override a stale default."""
 
-    input_per_mtok_usd: float = Field(ge=0)
-    output_per_mtok_usd: float = Field(ge=0)
+    input_per_mtok_usd: float = Field(ge=0, allow_inf_nan=False)
+    output_per_mtok_usd: float = Field(ge=0, allow_inf_nan=False)
 
 
 class BudgetConfig(_Strict):
-    max_usd_per_run: float = Field(default=25, ge=0)
-    warn_at_usd: float = Field(default=15, ge=0)
+    max_usd_per_run: float = Field(default=25, ge=0, allow_inf_nan=False)
+    warn_at_usd: float = Field(default=15, ge=0, allow_inf_nan=False)
     model_rates: dict[str, ModelRateConfig] = {}
     # Parallel implementation (PBH-7): the worst-case cost reserved for each
     # in-flight session before it starts, so N concurrent sessions together
     # cannot overshoot `max_usd_per_run`.
-    session_reserve_usd: float = 2.0
+    session_reserve_usd: float = Field(default=2.0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def _check_amounts(self) -> "BudgetConfig":

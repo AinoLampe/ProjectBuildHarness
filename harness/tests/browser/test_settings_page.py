@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from playwright.sync_api import Dialog, Locator, Page, expect
+from playwright.sync_api import Dialog, Locator, Page, Route, expect
 
 from harness.config import load_config
 from harness.folder import ProjectFolder
@@ -366,6 +366,15 @@ def test_a_conflicting_text_keeps_both_sides(settings: Page, project: Path) -> N
     assert (project / "harness.config.yaml").read_text(encoding="utf-8") == CONFIG
     expect(document(settings, "requirements")).to_have_value("mine")
 
+    settings.get_by_role("button", name="Reload the file and keep my entries").click()
+    group(settings, "Requirements")
+    expect(settings.get_by_role("button", name="Save", exact=True)).to_be_disabled()
+    expect(settings.locator('[data-theirs="requirements"]')).to_be_visible()
+    settings.get_by_role("button", name="Use the file on disk").click()
+    expect(document(settings, "requirements")).to_have_value("theirs")
+    save(settings)
+    assert (project / "requirements.md").read_text(encoding="utf-8") == "theirs"
+
 
 def test_an_empty_folder_is_made_ready_for_a_run(
     page: Page, tmp_path: Path, serve: Callable[[Path], str]
@@ -382,3 +391,61 @@ def test_an_empty_folder_is_made_ready_for_a_run(
 
     assert load_config(folder / "harness.config.yaml").project.name == "fresh"
     assert (folder / "requirements.md").read_text(encoding="utf-8") == "A calculator."
+
+
+def test_preset_values_can_be_reset_in_a_new_project(
+    page: Page, tmp_path: Path, serve: Callable[[Path], str]
+) -> None:
+    folder = tmp_path / "reset"
+    folder.mkdir()
+    page.goto(serve(folder))
+    field(page, "project.name").fill("n")
+    apply_preset(page, "Subscription – best quality", "#setup-preset")
+
+    field(page, "models.concept.effort").select_option("")
+    field(page, "models.concept.max_tokens").fill("")
+
+    expect(field(page, "models.concept.effort")).to_have_value("")
+    expect(field(page, "models.concept.max_tokens")).to_have_value("")
+    save(page)
+    concept = load_config(folder / "harness.config.yaml").models.concept
+    assert concept.effort is None and concept.max_tokens is None
+
+
+def test_nothing_can_be_typed_while_saving(settings: Page, project: Path) -> None:
+    held: list[Route] = []
+    settings.route("**/api/save", lambda route: held.append(route))
+    group(settings, "Requirements")
+    document(settings, "requirements").fill("first")
+    settings.get_by_role("button", name="Save", exact=True).click()
+    settings.wait_for_timeout(300)
+
+    assert settings.locator("main").evaluate("node => node.inert")
+    assert settings.locator("footer").evaluate("node => node.inert")
+    held[0].continue_()
+    expect(settings.locator("#status")).to_have_text("No unsaved changes")
+    assert not settings.locator("main").evaluate("node => node.inert")
+
+
+def test_a_missing_price_is_reported_in_the_models_table(settings: Page) -> None:
+    field(settings, "models.concept.model").fill("claude-new-9")
+    settings.locator('[data-rate-of="concept.input"]').fill("1")
+
+    error = settings.locator('[data-error="budget.model_rates.claude-new-9"]')
+    expect(error).not_to_be_empty()
+
+
+def test_an_increment_started_after_loading_is_announced(settings: Page, project: Path) -> None:
+    group(settings, "Requirements")
+    start_increment(project, "from a run")
+    asked: list[str] = []
+
+    def accept(dialog: Dialog) -> None:
+        asked.append(dialog.message)
+        dialog.accept()
+
+    settings.once("dialog", accept)
+    document(settings, "requirements").fill("new")
+    save(settings)
+
+    assert asked and "new increment" in asked[0]

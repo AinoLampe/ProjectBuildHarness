@@ -98,7 +98,7 @@ def unset(dotted: str) -> Change:
         (
             [put("implementation.blocking_severities", ["blocker"])],
             "blocking_severities:   # which block\n    - blocker\n    - major\n",
-            "blocking_severities: [blocker]   # which block\n",
+            "blocking_severities:   # which block\n    - blocker\n",
         ),
         (
             [put("implementation.review.require_llm_review", False)],
@@ -247,11 +247,7 @@ def test_a_broken_file_is_reported_and_never_written(tmp_path: Path, content: by
     if content.startswith(b"models"):
         assert "line" in (load(path).yaml_error or "")
     with pytest.raises(ConfigError):
-        save(
-            path,
-            [put("budget.warn_at_usd", 5)],
-            load(path).fingerprint if content[0:1] == b"m" else None,
-        )
+        save(path, [put("budget.warn_at_usd", 5)], load(path).fingerprint)
     assert path.read_bytes() == content
 
 
@@ -350,3 +346,81 @@ def test_the_example_config_survives_edits(tmp_path: Path) -> None:
     assert result == text.replace(
         "tickets:      { model: opus }", "tickets:      { model: opus, effort: low }"
     )
+
+
+def test_comments_inside_a_replaced_list_or_table_stay(tmp_path: Path) -> None:
+    text = CONFIG.replace(
+        "    - blocker\n    - major\n",
+        "    # about blocker\n    - blocker   # b\n    # about major\n    - major\n",
+    ).replace(
+        "  warn_at_usd: 15\n",
+        "  warn_at_usd: 15\n"
+        "  model_rates:\n"
+        "    # negotiated price\n"
+        "    my-model:\n"
+        "      input_per_mtok_usd: 1   # q3\n"
+        "      output_per_mtok_usd: 2\n",
+    )
+    rates = {"my-model": {"input_per_mtok_usd": 3, "output_per_mtok_usd": 2}}
+
+    result = change(
+        tmp_path,
+        text,
+        put("budget.model_rates", rates),
+        put("implementation.blocking_severities", ["blocker", "minor"]),
+    )
+
+    assert "# negotiated price" in result and "input_per_mtok_usd: 3   # q3" in result
+    assert "# about blocker\n    - blocker   # b\n" in result
+    assert "- minor" in result and "- major" not in result and "# about major" in result
+
+
+def test_comments_of_a_removed_section_stay(tmp_path: Path) -> None:
+    text = CONFIG + "gates:\n  # why\n  concept: auto_approve\n"
+
+    result = change(tmp_path, text, Change(("gates", "concept"), unset=True))
+
+    assert "# why" in result and "gates" not in result
+
+
+def test_an_emptied_list_keeps_its_comments(tmp_path: Path) -> None:
+    text = CONFIG.replace("    - major\n", "    # why\n    - major\n")
+
+    result = change(tmp_path, text, put("implementation.blocking_severities", []))
+
+    assert "# why" in result and "blocking_severities: []" in result
+
+
+def test_a_replaced_anchor_is_refused_clearly(tmp_path: Path) -> None:
+    text = CONFIG + "brainstorm:\n  max_rounds: &n 2\nsandbox:\n  command_timeout_s: *n\n"
+    path = write(tmp_path, text)
+
+    with pytest.raises(ConfigError, match="edit it by hand"):
+        preview(path, [put("brainstorm.max_rounds", 5)])
+
+
+def test_an_outside_change_is_a_conflict_even_when_it_broke_the_file(tmp_path: Path) -> None:
+    path = write(tmp_path)
+    before = load(path).fingerprint
+    path.write_text("models: [\n", encoding="utf-8")
+
+    with pytest.raises(EditConflict):
+        save(path, [put("budget.warn_at_usd", 1)], before)
+
+
+def test_infinite_amounts_are_reported_and_can_be_listed(tmp_path: Path) -> None:
+    path = write(tmp_path, CONFIG.replace("max_usd_per_run: 25", "max_usd_per_run: .inf"))
+
+    document = load(path)
+
+    assert [i.field for i in document.issues] == ["budget.max_usd_per_run"]
+    assert cast("dict[str, object]", document.values["budget"])["max_usd_per_run"] == "inf"
+
+
+def test_a_secret_cannot_be_written_as_an_agent_variable(tmp_path: Path) -> None:
+    path = write(tmp_path)
+
+    issues = preview(path, [put("sandbox.agent_env_passthrough", ["KEY=secret-value"])]).issues
+
+    assert [i.field for i in issues] == ["sandbox.agent_env_passthrough"]
+    assert "secret-value" not in issues[0].message

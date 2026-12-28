@@ -50,6 +50,7 @@ footer { position: fixed; bottom: 0; left: 0; right: 0; background: Canvas;
 #status { flex: 1; }
 code { overflow-wrap: anywhere; }
 dialog { max-width: min(50rem, 92vw); width: 100%; }
+pre.disk { overflow: auto; max-height: 30vh; }
 pre.diff { overflow: auto; max-height: 55vh; background: var(--panel); padding: .6rem; }
 pre.diff .add { color: #187a2f; }
 pre.diff .del { color: var(--bad); }

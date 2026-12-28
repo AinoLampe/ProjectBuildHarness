@@ -6,6 +6,7 @@ read-only; the user's own are stored in the user's config folder.
 """
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,6 +72,10 @@ def _read(path: Path, *, builtin: bool) -> Preset:
     unknown = [str(k) for k, v in sections.items() if k not in _SECTIONS or not isinstance(v, dict)]
     if unknown:
         raise ValueError(f"`config` has unknown or unusable sections: {', '.join(unknown)}")
+    try:
+        json.dumps(cast("object", config), allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"`config` holds a value that is no setting: {exc}") from exc
     return Preset(name, description, cast("dict[str, object]", config), builtin)
 
 
@@ -190,7 +195,8 @@ def preset_changes(preset: Preset, current: dict[str, object]) -> list[Change]:
         changes.extend(Change((*path, key), unset=True) for key in before if key not in new)
         for key, value in new.items():
             old_value = before.get(key)
-            if isinstance(value, dict) and isinstance(old_value, dict):
+            # key by key also into a new section, so each value can be reset alone
+            if isinstance(value, dict) and value:
                 compare((*path, key), cast("object", old_value), cast("dict[str, object]", value))
             elif key not in before or old_value != value:
                 changes.append(Change((*path, key), cast("object", value)))

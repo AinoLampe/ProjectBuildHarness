@@ -7,6 +7,7 @@ Before anything is written, the new text is parsed again and must hold exactly
 the old data plus the changes, and it must be a config the harness accepts.
 """
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,7 +17,13 @@ import yaml
 
 from harness.config import ConfigIssue, parse_config_yaml, validate_config
 from harness.core.errors import ConfigError
-from harness.file_store import diff_text, fingerprint, read_bytes, write_unchanged_since
+from harness.file_store import (
+    EditConflict,
+    diff_text,
+    fingerprint,
+    read_bytes,
+    write_unchanged_since,
+)
 
 _BOM = "\ufeff"
 
@@ -102,6 +109,10 @@ def save(path: Path, changes: Sequence[Change], expected: str | None) -> str:
     """Apply the changes to the file that was loaded with the fingerprint
     `expected` and return the new one. Raises `EditConflict`, `InvalidChanges`
     or `ConfigError` (broken YAML), and then writes nothing."""
+    # first: an outside change may have made the file invalid, and is still a conflict
+    before = read_bytes(path)
+    if fingerprint(before) != expected:
+        raise EditConflict(f"{path} was changed on disk since it was loaded; nothing was written")
     result = preview(path, changes)
     if result.issues:
         raise InvalidChanges(result.issues)
@@ -129,6 +140,8 @@ def _jsonable(value: object) -> object:
         return {str(k): _jsonable(v) for k, v in cast("dict[object, object]", value).items()}
     if isinstance(value, list | tuple):
         return [_jsonable(item) for item in cast("list[object]", value)]
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)  # JSON has no infinity, and NaN equals nothing
     return value if value is None or isinstance(value, str | int | float | bool) else str(value)
 
 
@@ -194,18 +207,42 @@ def _apply(text: str, changes: Sequence[Change], path: Path) -> str:
     expected = {} if data is None else _mapping(data)
     if expected is None:
         raise ConfigError(f"{path} must contain settings such as `project:` and `models:`")
+    by_hand = (
+        f"{path} cannot be changed here without affecting other settings (for example "
+        "because of YAML anchors) — edit it by hand"
+    )
     result = text
-    for change in _with_replaced_alias(data, changes):
-        if not change.path:
+    for given in _with_replaced_alias(data, changes):
+        if not given.path:
             raise ConfigError("a change needs the path of a field")
-        _apply_to_data(expected, change)
-        result = _edit(result, change)
-    written = _jsonable(parse_config_yaml(result, path))
+        for change in _by_key(expected, given):
+            _apply_to_data(expected, change)
+            result = _edit(result, change)
+    try:
+        written = _jsonable(parse_config_yaml(result, path))
+    except ConfigError as exc:  # e.g. an anchor that was replaced is still used
+        raise ConfigError(by_hand) from exc
     if written != (expected or None) and not (expected == {} and written == {}):
-        raise ConfigError(
-            f"{path} cannot be changed here without affecting other settings (for example "
-            "because of YAML anchors) — edit it by hand"
-        )
+        raise ConfigError(by_hand)
+    return result
+
+
+def _by_key(data: dict[str, object], change: Change) -> list[Change]:
+    """A mapping that replaces a mapping is written key by key, so that the
+    comments inside it stay."""
+    old: object = data
+    for key in change.path:
+        old = cast("dict[str, object]", old).get(key) if isinstance(old, dict) else None
+    new = change.value
+    if change.unset or not (isinstance(old, dict) and isinstance(new, dict) and new):
+        return [change]
+    before = old
+    after = _mapping(cast("object", new)) or {}
+    result: list[Change] = []
+    for key, value in after.items():
+        if key not in before or before[key] != value:
+            result += _by_key(data, Change((*change.path, key), value))
+    result += [Change((*change.path, key), unset=True) for key in before if key not in after]
     return result
 
 
@@ -328,13 +365,49 @@ def _replace(text: str, parent: yaml.MappingNode, pair: _Pair, value: object) ->
             return head + lines + text[at:]
         return f"{text[:colon]} {_render(cast('object', value))}{text[colon:]}"
     start, end = old.start_mark.index, _node_end(text, old)
+    if (items := _by_item(text, old, value, colon, newline)) is not None:
+        return items
     if old.start_mark.line != key.start_mark.line:
         # the value stands below its key: keep the key's line with its comment
         line_end = _after_line(text, colon)
         rest = text[colon:line_end].rstrip("\r\n")
-        tail = text[_after_line(text, end - 1) :]
+        after = _after_line(text, end - 1)
+        tail = _comment_lines(text[line_end:after]) + text[after:]
         return f"{text[:colon]} {_render(value)}{rest}{newline}{tail}"
     return text[:start] + _render(value) + text[end:]
+
+
+def _comment_lines(text: str) -> str:
+    return "".join(line for line in text.splitlines(True) if line.lstrip().startswith("#"))
+
+
+def _by_item(text: str, old: yaml.Node, value: object, colon: int, newline: str) -> str | None:
+    """A block list rewritten item by item: kept items keep their lines and
+    comments. `None` if this is not a block list of plain items."""
+    if not isinstance(old, yaml.SequenceNode) or old.flow_style or not isinstance(value, list):
+        return None
+    nodes = cast("list[yaml.Node]", old.value)
+    values = cast("list[object]", value)
+    if not values or not all(
+        isinstance(node, yaml.ScalarNode)
+        and text[_line_start(text, node.start_mark.index) : node.start_mark.index].strip() == "-"
+        for node in nodes
+    ):
+        return None
+    first = _line_start(text, nodes[0].start_mark.index)
+    start, segments = first, list[tuple[str, str]]()
+    for node in nodes:
+        end = _after_line(text, _node_end(text, node) - 1)
+        segment = text[start:end]
+        segments.append((str(node.value), segment if segment.endswith("\n") else segment + newline))
+        start = end
+    dash = text[first : text.index("-", first)]
+    lines = ""
+    for item in values:
+        found = next((i for i, (name, _) in enumerate(segments) if name == item), None)
+        lines += f"{dash}- {_render(item)}{newline}" if found is None else segments.pop(found)[1]
+    removed = "".join(_comment_lines(segment) for _, segment in segments)
+    return text[:first] + lines + removed + text[start:]
 
 
 def _insert(
@@ -378,4 +451,5 @@ def _delete(text: str, parent: yaml.MappingNode, pair: _Pair) -> str:
         if text[:before].endswith(","):
             before -= 1
         return text[:before] + text[end:]
-    return text[: _line_start(text, start)] + text[_after_line(text, end - 1) :]
+    first, after = _line_start(text, start), _after_line(text, end - 1)
+    return text[:first] + _comment_lines(text[first:after]) + text[after:]

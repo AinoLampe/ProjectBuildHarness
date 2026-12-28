@@ -87,11 +87,18 @@ class DeleteBody(_Body):
     name: str
 
 
+class PartialSave(HarnessError):  # noqa: N818 -- reads as what happened
+    pass
+
+
 class _Guard(BaseHTTPMiddleware):
     def __init__(self, app: ASGIApp, *, token: str, port: int) -> None:
         super().__init__(app)
         self._token = token.encode()
-        self._hosts = {f"{name}:{port}" for name in ("127.0.0.1", "localhost")}
+        names = ("127.0.0.1", "localhost")
+        self._hosts = {f"{name}:{port}" for name in names}
+        if port == 80:  # browsers leave the default port out
+            self._hosts |= set(names)
         self._origins = {f"http://{host}" for host in self._hosts}
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
@@ -137,9 +144,11 @@ class _Api:
     def changes(self, body: ChangesBody) -> list[Change]:
         """The changes to write: for a new file with the fields it must have."""
         changes = self.sent(body)
-        if changes and not self.path.exists():
+        if changes:
             # required by the config, unused by the harness, so never asked for
-            given = {change.path for change in changes}
+            project = config_store.load(self.path).values.get("project")
+            there = cast("dict[str, object]", project if isinstance(project, dict) else {})
+            given = {change.path for change in changes} | {("project", key) for key in there}
             fixed = (("root", "."), ("requirements", "requirements.md"))
             changes = [
                 Change(("project", key), value)
@@ -221,7 +230,14 @@ class _Api:
         for edit, content in contents:
             if content is not None:
                 path = documents.path_of(self.project, edit.name)
-                write_unchanged_since(path, content, edit.expected)
+                try:
+                    write_unchanged_since(path, content, edit.expected)
+                except (HarnessError, OSError) as exc:
+                    if not result:
+                        raise
+                    raise PartialSave(
+                        f"the settings were saved, but not {path.name}: {exc}"
+                    ) from exc
         return result
 
     def list_presets(self) -> object:
@@ -289,6 +305,8 @@ def _answer(call: Callable[[Request], Awaitable[object]]) -> _Endpoint:
             return _error(422, "invalid", str(exc), issues=_issues(exc.issues))
         except EditConflict as exc:
             return _error(409, "conflict", str(exc))
+        except PartialSave as exc:
+            return _error(409, "partial", str(exc))
         except PresetExists as exc:
             return _error(409, "exists", str(exc))
         except PresetError as exc:

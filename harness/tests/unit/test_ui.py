@@ -264,3 +264,57 @@ def test_a_missing_folder_or_a_taken_port_is_said_clearly(tmp_path: Path, projec
 
     assert missing.exit_code == 1 and "no project folder" in missing.output
     assert occupied.exit_code == 1 and port in occupied.output
+
+
+def test_port_80_is_accepted_without_the_port(project: Path) -> None:
+    app = create_app(project, token="secret", port=80)
+    client = TestClient(app, base_url="http://127.0.0.1", headers={TOKEN_HEADER: "secret"})
+
+    assert client.get("/api/config").status_code == 200
+
+
+def test_an_empty_config_file_can_be_completed(tmp_path: Path) -> None:
+    (tmp_path / "harness.config.yaml").write_text("", encoding="utf-8")
+    client = make_client(tmp_path, tmp_path)
+    applied = client.post(
+        "/api/presets/apply",
+        json={
+            "name": "Subscription – balanced",
+            "changes": [{"path": ["project", "name"], "value": "n"}],
+        },
+    ).json()
+
+    body = {"changes": applied["changes"], "fingerprint": fingerprint(client)}
+    saved = client.post("/api/save", json=body)
+
+    assert saved.status_code == 200, saved.json()
+    assert load_config(tmp_path / "harness.config.yaml").project.name == "n"
+
+
+def test_a_preset_file_with_a_date_is_reported(client: TestClient, tmp_path: Path) -> None:
+    (tmp_path / "own").mkdir()
+    (tmp_path / "own" / "d.yaml").write_text(
+        "name: d\nconfig: { brainstorm: { max_rounds: 2024-01-01 } }\n", encoding="utf-8"
+    )
+
+    listed = client.get("/api/presets").json()
+
+    assert [b["file"] for b in listed["broken"]] == ["d.yaml"]
+
+
+def test_a_partly_done_save_is_said(
+    client: TestClient, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(path: Path, content: bytes, expected: str | None) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr("harness.ui.app.write_unchanged_since", fail)
+    text = {"name": "instructions", "text": "x", "fingerprint": None}
+    body = {"changes": [CHANGE], "fingerprint": fingerprint(client), "documents": [text]}
+
+    partial = client.post("/api/save", json=body)
+    alone = client.post("/api/save", json={"fingerprint": None, "documents": [text]})
+
+    assert partial.json()["kind"] == "partial" and "disk full" in partial.json()["error"]
+    assert load_config(project / "harness.config.yaml").budget.max_usd_per_run == 40
+    assert alone.json()["kind"] == "config"

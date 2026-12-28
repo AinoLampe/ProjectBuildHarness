@@ -19,8 +19,9 @@ const state = {
   presets: [],
   brokenPresets: [],
   documents: [], // the text files as on disk
-  increment: null,
   texts: new Map(), // name -> edited text, while it differs from the file
+  theirs: new Set(), // edited texts whose file changed on disk; the user decides
+  saving: false,
 };
 let updates = []; // functions that bring one part of the page up to date
 let slots = []; // {path: "a.b", element, group} where an issue can be shown
@@ -254,7 +255,7 @@ function refresh() {
   const broken = Boolean(state.config.yaml_error) && state.pending.size > 0;
   $("discard").disabled = !count;
   $("review").disabled = !count || broken;
-  $("save").disabled = !count || errors || broken;
+  $("save").disabled = !count || errors || broken || state.theirs.size > 0 || state.saving;
 }
 
 // ---- controls -------------------------------------------------------------
@@ -433,6 +434,13 @@ function fieldBlock(field, group) {
     "aria-label": `Reset ${field.label} to default`,
     onclick: () => { unset(path); changed(); } }, "Reset to default");
   updates.push(() => { reset.hidden = field.required || get(path) === undefined; });
+  if (field.path === "implementation.max_review_rounds") {
+    updates.push(() => {
+      const old = get(["implementation", "retry_budget"]);
+      control.placeholder = typeof old === "number"
+        ? `from retry_budget: ${old + 1}` : `default: ${defaultText(field)}`;
+    });
+  }
   const title = field.type === "rates" || field.type === "multi" ? "div" : "label";
   return el("div", { class: "field" },
     el(title, title === "label" ? { for: id } : { class: "title" }, field.label),
@@ -478,6 +486,8 @@ function stageRow(stage) {
     updates.push(() => showValue(input, get(["budget", "model_rates", model.value, name])));
     priceFields.append(input);
   }
+  const priceError = slot("", "models");
+  const priceSlot = slots[slots.length - 1];
 
   const effort = el("select", { "data-path": `models.${stage.id}.effort`,
     "aria-label": `${stage.label}: effort` });
@@ -517,11 +527,13 @@ function stageRow(stage) {
     price.textContent = api && known
       ? `$${known.input_per_mtok_usd} / $${known.output_per_mtok_usd} per million tokens` : "";
     priceFields.hidden = !(api && stage.kind === "text" && id && !known);
+    priceSlot.path = priceFields.hidden ? "-" : `budget.model_rates.${id}`;
+    priceError.dataset.error = priceSlot.path;
   });
 
   return el("tr", {},
     el("th", { scope: "row" }, stage.label, el("div", { class: "hint" }, stage.help)),
-    el("td", {}, model, price, priceFields, slot(`models.${stage.id}.model`, "models"),
+    el("td", {}, model, price, priceFields, priceError, slot(`models.${stage.id}.model`, "models"),
       slot(`models.${stage.id}`, "models")),
     el("td", {}, effort, slot(`models.${stage.id}.effort`, "models")),
     el("td", { class: "narrow" }, maxTokens || "–",
@@ -693,7 +705,7 @@ function setup() {
   const { menu, apply, description } = presetPicker("setup-preset");
   return el("div", { id: "setup", class: "notice" },
     el("h2", {}, "Set up this project"),
-    el("p", {}, "There is no harness.config.yaml yet. Enter a name, apply a preset, " +
+    el("p", {}, "This project is not set up yet. Enter a name, apply a preset, " +
       "adjust what you like and save."),
     fieldBlock(name, "setup"),
     el("div", { class: "row" }, menu, apply, description),
@@ -729,7 +741,25 @@ function documentBlock(document_, id) {
     empty.textContent = name === "requirements" && !text.trim()
       ? "requirements.md is empty. `harness run` needs your requirements." : "";
   });
-  return el("div", { class: "field" }, el("label", { for: id }, label), area,
+  const choose = (mine) => () => {
+    state.theirs.delete(name);
+    if (!mine) {
+      state.texts.delete(name);
+      area.value = stored().text;
+    }
+    changed();
+  };
+  const onDisk = el("pre", { class: "disk" });
+  const decide = el("div", { class: "notice", "data-theirs": name },
+    el("p", {}, "This file changed on disk while you edited it. Which text do you want?"),
+    el("details", {}, el("summary", {}, "Show the file on disk"), onDisk),
+    el("button", { type: "button", onclick: choose(true) }, "Keep my text"), " ",
+    el("button", { type: "button", onclick: choose(false) }, "Use the file on disk"));
+  updates.push(() => {
+    decide.hidden = !state.theirs.has(name);
+    onDisk.textContent = stored().text;
+  });
+  return el("div", { class: "field" }, el("label", { for: id }, label), decide, area,
     el("div", { class: "hint" }, help), empty,
     el("div", { class: "error" }, document_.error || ""));
 }
@@ -780,7 +810,8 @@ function build() {
   slots = [];
   $("nav").replaceChildren(...groups().map((g) =>
     el("button", { type: "button", "data-group": g.id, onclick: () => select(g.id) }, g.label)));
-  $("main").replaceChildren(...(state.config.exists ? [] : [setup()]), ...groups().map(section));
+  const unnamed = !state.config.yaml_error && !lookup(state.config.values, ["project", "name"]);
+  $("main").replaceChildren(...(unnamed ? [setup()] : []), ...groups().map(section));
   headerActions();
   if (state.config.yaml_error) {
     for (const node of document.querySelectorAll("main input, main select, main textarea, main button")) {
@@ -796,11 +827,11 @@ function build() {
 }
 
 async function load(keepEntries) {
+  const before = new Map(state.documents.map((d) => [d.name, d.fingerprint]));
   try {
     state.config = await api("/api/config");
     const result = await api("/api/documents");
     state.documents = result.documents;
-    state.increment = result.increment;
   } catch (error) {
     $("banner").replaceChildren(el("div", {}, error.message));
     return;
@@ -808,9 +839,16 @@ async function load(keepEntries) {
   if (!keepEntries) {
     state.pending.clear();
     state.texts.clear();
+    state.theirs.clear();
   }
-  for (const { name, text } of state.documents) {
+  for (const [name, change] of state.pending) {
+    const there = fileValue(change.path);
+    if (change.unset ? there === undefined : same(change.value, there)) state.pending.delete(name);
+  }
+  for (const { name, text, fingerprint } of state.documents) {
     if (state.texts.get(name) === text) state.texts.delete(name);
+    if (!state.texts.has(name)) state.theirs.delete(name);
+    else if (before.get(name) !== fingerprint) state.theirs.add(name);
   }
   state.conflict = false;
   state.message = "";
@@ -866,19 +904,33 @@ const NEW_INCREMENT = "You changed the requirements. The next `harness run` star
   "increment: the current spec and progress are archived. Open escalations stop that run " +
   "until you resolve them. Save?";
 
+function lock(on) {
+  state.saving = on;
+  for (const node of document.querySelectorAll("header, nav, main, footer")) node.inert = on;
+}
+
 async function save() {
-  $("save").disabled = true;
+  lock(true);
+  refresh();
+  try {
+    await write();
+  } finally {
+    lock(false);
+    refresh();
+  }
+}
+
+async function write() {
   const body = { ...edits(), fingerprint: state.config.fingerprint };
   try {
-    if (state.texts.has("requirements") && state.increment) {
+    // asked every time: a run may have started an increment since the page loaded
+    if (state.texts.has("requirements")) {
       const result = await api("/api/preview", edits());
-      if (result.new_increment && !confirm(NEW_INCREMENT)) {
-        refresh();
-        return;
-      }
+      if (result.new_increment && !confirm(NEW_INCREMENT)) return;
     }
     await api("/api/save", body);
   } catch (error) {
+    if (error.kind === "partial") await load(true);
     fail(error);
     return;
   }
