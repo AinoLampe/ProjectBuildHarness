@@ -3,7 +3,9 @@ network, no Docker. `python -m tests.fakes.fake_worker --project X`.
 
 `FAKE_WORKER` selects what happens: `hang-model` blocks in a command during the
 first model call, `escalate` makes the reviewer reject for ever, `interview`
-makes the concept stage ask a question, `parallel` and `hang-parallel` build
+makes the concept stage ask a question, `twice` has a second concept for a
+rejected one, `usage` reaches a usage limit, `full` asks at every gate and can be
+stopped and resumed anywhere, `parallel` and `hang-parallel` build
 two tickets in parallel sessions (the second kind blocks in each).
 """
 
@@ -13,19 +15,21 @@ from pathlib import Path
 from typing import cast
 
 from harness import cli, worker
+from harness.adapters.claude_cli import UsageLimitReached
 from harness.adapters.coding import AgentResult
-from harness.adapters.text import GenerationResult
+from harness.adapters.text import GenerationResult, TokenUsage
 from harness.config import HarnessConfig
 from harness.core.clock import Clock
 from harness.folder import ProjectFolder
 from harness.freeze import latest_version
+from harness.interview_progress import load_progress
 from harness.orchestrator import Orchestrator, OrchestratorResult
 from harness.processes import run_process
 from harness.sandbox import Sandbox
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
 from tests.fakes.fake_interview import WITH_BLOCKING_JSON
 from tests.fakes.fake_parallel import ParallelAgent, UnitReviewer
-from tests.test_e2e_pipeline import build_orchestrator, text_script
+from tests.test_e2e_pipeline import CONFIG_YAML, build_orchestrator, text_script
 from tests.unit.test_parallel import make_stage
 
 # a command that would outlive the worker if nobody ended it; it says who it is
@@ -64,6 +68,39 @@ class ParallelBuild:
         return OrchestratorResult(["implement"], halted=False, halt_reason=None)
 
 
+class StuckAgent(FakeCodingAgent):
+    """Does not come back, once: `marker` is removed when it starts."""
+
+    def __init__(self, marker: Path) -> None:
+        super().__init__([])
+        self.marker = marker
+
+    def run(self, workdir: Path, prompt: str, sandbox: Sandbox) -> AgentResult:
+        self.marker.unlink()
+        pid_file = self.marker.parent / "sleeper.pid"
+        run_process([sys.executable, "-c", SLEEPER, str(pid_file)], timeout=600)
+        raise AssertionError("not reached")
+
+
+def _left_to_do(
+    folder: ProjectFolder, script: list[GenerationResult | Exception]
+) -> list[GenerationResult | Exception]:
+    """The script without the answers an earlier run has used: the calls a
+    resumed interview replays, and the stages whose results are there."""
+    brainstorm = [GenerationResult(WITH_BLOCKING_JSON, TokenUsage(10, 10)), *script[:4]]
+    guidelines, tickets = script[4:6], script[6:]
+    saved = load_progress(folder.read_text(folder.spec_interview_json, required=False))
+    if folder.spec_concept_md.is_file():
+        brainstorm = []
+    elif saved is not None:
+        brainstorm = brainstorm[sum(1 for step in saved.steps if step.kind == "model") :]
+    if folder.spec_guidelines_md.is_file():
+        guidelines = []
+    if (folder.spec_tickets_dir / "000-overview.md").is_file():
+        tickets = []
+    return [*brainstorm, *guidelines, *tickets]
+
+
 def _build(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orchestrator:
     del config, clock
     mode = os.environ.get("FAKE_WORKER", "")
@@ -77,6 +114,9 @@ def _build(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orches
         script[0:1] = [GenerationResult(WITH_BLOCKING_JSON, first.usage), first]
     if mode == "twice":  # a second concept, after a rejection
         script[0:0] = text_script()[:4]
+    if mode == "full":  # every gate asks; a resumed run skips what is done
+        config_text = CONFIG_YAML.replace(": auto_approve", ": interactive")
+        script = _left_to_do(folder, script)
     requirements = folder.requirements_md.read_text(encoding="utf-8")
     orchestrator, _folder, text, _coding = build_orchestrator(
         folder.root, config_text=config_text, text_script_override=script
@@ -87,6 +127,15 @@ def _build(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orches
         orchestrator.coding_adapter = FakeCodingAgent(
             [ScriptedRun(result=agent_ok("tried")) for _ in range(20)]
         )
+    if mode == "usage":
+
+        def limited(prompt: str, files: dict[str, str], **kwargs: str) -> GenerationResult:
+            raise UsageLimitReached("limit reached", kind="usage", resets_at="17:00")
+
+        text.generate = limited  # type: ignore[method-assign]
+    hang_once = folder.root.parent / "hang-implement"
+    if mode == "full" and hang_once.is_file():
+        orchestrator.coding_adapter = StuckAgent(hang_once)
     if mode == "hang-model":
         generate = text.generate
 

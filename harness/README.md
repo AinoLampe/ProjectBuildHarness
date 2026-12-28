@@ -1,6 +1,7 @@
 # ai-harness
 
-`harness ui --project <dir>` edits a project's settings on a local web page; see
+`harness ui --project <dir>` runs the harness from a local web page: settings,
+start and stop, interview, approvals, open questions and progress; see
 [docs/settings-ui.md](docs/settings-ui.md).
 
 ## Supported systems

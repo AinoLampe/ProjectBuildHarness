@@ -533,10 +533,16 @@ def _report(folder: ProjectFolder, project: Path, outcome: RunOutcome) -> None:
 @app.command(name="ui")
 def ui_command(
     project: Path = typer.Option(..., "--project", help="Project folder root."),
-    port: int = typer.Option(0, "--port", min=0, max=65535, help="0 picks a free port."),
+    port: int | None = typer.Option(
+        None,
+        "--port",
+        min=0,
+        max=65535,
+        help="Default: 8737, or the next free one. 0 picks any free port.",
+    ),
     no_browser: bool = typer.Option(False, "--no-browser", help="Only print the address."),
 ) -> None:
-    """Edit the project's settings on a local web page."""
+    """Run the harness and edit the project's settings on a local web page."""
     # imported here: the other commands do not need the web server
     from harness.ui.server import serve
 

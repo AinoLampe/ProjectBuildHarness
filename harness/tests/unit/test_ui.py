@@ -11,6 +11,7 @@ from typer.testing import CliRunner
 from harness.cli import app as cli
 from harness.config import load_config
 from harness.presets import PresetStore
+from harness.ui import server as ui_server
 from harness.ui.app import TOKEN_HEADER, create_app
 from harness.ui.form import FIELDS, HIDDEN, form_definition, leaf_fields
 
@@ -318,3 +319,20 @@ def test_a_partly_done_save_is_said(
     assert partial.json()["kind"] == "partial" and "disk full" in partial.json()["error"]
     assert load_config(project / "harness.config.yaml").budget.max_usd_per_run == 40
     assert alone.json()["kind"] == "config"
+
+
+def test_the_default_port_is_fixed_and_the_next_free_one_if_it_is_taken(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with ui_server.listen(0) as probe:
+        taken = probe.getsockname()[1]
+        monkeypatch.setattr(ui_server, "DEFAULT_PORT", taken)
+        with ui_server.listen_default() as next_one:
+            assert taken < next_one.getsockname()[1] < taken + 20
+
+        monkeypatch.setattr(ui_server, "_TRIED", 1)  # nothing free near it
+        with ui_server.listen_default() as any_one:
+            assert any_one.getsockname()[1] != taken
+
+    with ui_server.listen_default() as default:
+        assert default.getsockname()[1] == taken

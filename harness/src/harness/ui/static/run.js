@@ -555,7 +555,8 @@ function summary(data) {
   if (!state) return null;
   const open = state.escalations.length;
   const whole = !data.progress.next_phase && !open && state.implementation === "finished";
-  return el("p", {}, `${state.tickets.length} tickets finished, ${dollars(state.spend_total)} `
+  const tickets = state.tickets.filter((t) => t.id.startsWith("T-")).length;
+  return el("p", {}, `${tickets} ticket(s) finished, ${dollars(state.spend_total)} `
     + `${data.progress.subscription ? "usage (information only)" : "spent"}. `
     + (whole ? "The project is finished." : open ? `${open} question(s) are still open.` : ""));
 }
@@ -576,6 +577,48 @@ function result(data) {
         { type: "button", onclick: goToSettings("budget") }, "Open the budget settings"),
       ending.kind.startsWith("finished") && summary(data))];
   });
+}
+
+// ---- telling the user ------------------------------------------------------
+
+const TITLE = document.title;
+const mayAsk = () => "Notification" in window && Notification.permission === "default";
+
+// what waits for the user now; `id` is the same after a reload
+function waiting(data) {
+  const events = [];
+  if (data.running && data.request) {
+    const what = data.request.type === "interview" ? "An interview round" : "An approval";
+    events.push({ id: data.request.id, mark: "(!)", text: `${what} is waiting for you.` });
+  }
+  for (const record of data.progress.state?.escalations || []) {
+    events.push({
+      id: `${record.ticket}:${record.timestamp}`, mark: "(!)",
+      text: `A question about ${record.ticket || "the run"} is waiting for you.`,
+    });
+  }
+  if (!data.running && data.result) {
+    const [headline] = ENDINGS[data.result.kind] || [data.result.kind];
+    events.push({ id: data.result.id, mark: "(done)", text: `The run has ended. ${headline}` });
+  }
+  return events;
+}
+
+function notify(data) {
+  const events = waiting(data);
+  const mark = events.some((e) => e.mark === "(!)") ? "(!)" : events[0]?.mark;
+  const title = mark ? `${mark} ${TITLE}` : TITLE;
+  if (document.title !== title) document.title = title;
+  $("notify").hidden = !mayAsk();
+  if (!("Notification" in window) || Notification.permission !== "granted") return;
+  // shared by the tabs, so each event is told once
+  const key = `notified:${data.project}`;
+  const told = new Set(draft(key).ids || []);
+  const fresh = events.filter((e) => !told.has(e.id));
+  if (!fresh.length) return;
+  for (const event of fresh) told.add(event.id);
+  localStorage.setItem(key, JSON.stringify({ ids: [...told].slice(-100) }));
+  for (const event of fresh) new Notification(TITLE, { body: event.text, tag: event.id });
 }
 
 // ---- the loop --------------------------------------------------------------
@@ -606,8 +649,14 @@ async function poll() {
   history(data);
   progress(data);
   notes(data);
+  notify(data);
   polling = setTimeout(poll, 1000);
 }
 
 $("stop").addEventListener("click", stopRun);
+// browsers only ask for the permission after a click
+$("notify").addEventListener("click", async () => {
+  await Notification.requestPermission();
+  await poll();
+});
 poll();

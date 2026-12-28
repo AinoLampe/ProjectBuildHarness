@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from harness.core.errors import HarnessError
 from harness.lock import active_run
@@ -135,7 +136,8 @@ class RunManager:
                         self.request_error = str(message.get("reason"))
                         self._doing(_WAITING[self.request["type"]])
                 case "result":
-                    self.result, self.request = message, None
+                    # tells one ending from the next, for the notification
+                    self.result, self.request = {**message, "id": uuid4().hex}, None
                     self.stopping = False
                     self._doing("")
                 case _:

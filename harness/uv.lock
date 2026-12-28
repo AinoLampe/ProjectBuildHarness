@@ -259,6 +259,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "coverage" },
     { name = "httpx2" },
     { name = "playwright" },
     { name = "pyright" },
@@ -282,6 +283,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "coverage", specifier = ">=7.10" },
     { name = "httpx2", specifier = ">=2" },
     { name = "playwright", specifier = ">=1.66.1" },
     { name = "pyright", specifier = ">=1.1" },
