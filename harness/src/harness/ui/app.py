@@ -7,8 +7,9 @@ headers must name this server, and every API call must carry the token that
 was printed at start. No key or token value is returned or logged.
 """
 
+import contextlib
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Generator
 from dataclasses import asdict
 from pathlib import Path
 from typing import cast
@@ -24,16 +25,19 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp
 
-from harness import config_store
+from harness import config_store, worker_client
 from harness.config_store import Change, InvalidChanges
 from harness.core.errors import HarnessError
 from harness.file_store import EditConflict, write_unchanged_since
 from harness.folder import ProjectFolder
 from harness.journal import read_increment
+from harness.lock import ProjectBusy, project_lock
 from harness.models_catalog import CLAUDE_CODE_ALIASES, MODELS
 from harness.presets import PresetError, PresetExists, PresetStore, preset_changes
 from harness.ui import documents
 from harness.ui.form import form_definition
+from harness.ui.progress import REBUILD, missing_parts, project_progress
+from harness.ui.runs import Command, RunManager, RunRefused
 
 TOKEN_HEADER = "x-harness-token"
 STATIC_DIR = Path(__file__).parent / "static"
@@ -87,6 +91,20 @@ class DeleteBody(_Body):
     name: str
 
 
+class StartBody(_Body):
+    from_stage: str | None = None
+
+
+class Locked(HarnessError):  # noqa: N818 -- reads as what happened
+    """Settings and input files are read-only while a run is active."""
+
+
+class NotReady(HarnessError):  # noqa: N818
+    def __init__(self, missing: list[str]) -> None:
+        super().__init__(f"before a run can start, set up: {', '.join(missing)}")
+        self.missing = missing
+
+
 class PartialSave(HarnessError):  # noqa: N818 -- reads as what happened
     pass
 
@@ -130,10 +148,46 @@ def _issues(issues: object) -> list[dict[str, str]]:
 
 
 class _Api:
-    def __init__(self, project: Path, presets: PresetStore) -> None:
+    def __init__(self, project: Path, presets: PresetStore, command: Command) -> None:
         self.project = project.resolve()
         self.path = self.project / CONFIG_FILE
         self.presets = presets
+        self.runs = RunManager(self.project, command)
+
+    @contextlib.contextmanager
+    def unlocked(self) -> Generator[None]:
+        """Held while something a run reads is written, so none starts meanwhile."""
+        reason = "a run is active; settings and input files can be changed when it has ended"
+        if self.runs.running:
+            raise Locked(reason)
+        try:
+            with project_lock(self.project, "harness ui, saving"):
+                yield
+        except ProjectBusy as busy:
+            raise Locked(f"{reason} ({busy})") from busy
+
+    def run_state(self) -> object:
+        running = self.runs.snapshot()
+        holder = self.runs.holder()
+        return {
+            **running,
+            "holder": holder,
+            "missing": missing_parts(self.project),
+            "progress": project_progress(self.project),
+            "rebuild": REBUILD,
+        }
+
+    def start_run(self, body: StartBody) -> object:
+        if body.from_stage is not None and body.from_stage not in REBUILD:
+            raise RunRefused(f"there is no stage {body.from_stage!r}")
+        if missing := missing_parts(self.project):
+            raise NotReady(missing)
+        self.runs.start(body.from_stage)
+        return {}
+
+    def stop_run(self, body: _Body) -> object:
+        self.runs.stop()
+        return {}
 
     def sent(self, body: ChangesBody) -> list[Change]:
         changes = [Change(tuple(c.path), c.value, c.unset) for c in body.changes]
@@ -189,6 +243,7 @@ class _Api:
             "effective": document.effective,
             "issues": _issues(document.issues),
             "yaml_error": document.yaml_error,
+            "locked": self.runs.holder(),
         }
 
     def validate(self, body: ChangesBody) -> object:
@@ -220,6 +275,10 @@ class _Api:
         }
 
     def save(self, body: SaveBody) -> object:
+        with self.unlocked():
+            return self._save(body)
+
+    def _save(self, body: SaveBody) -> object:
         # every file is checked before the first one is written
         edits = self.edits(body)
         contents = [(e, documents.new_content(self.project, e)) for e in edits]
@@ -266,12 +325,16 @@ class _Api:
         }
 
     def save_preset(self, body: SavePresetBody) -> object:
-        config = self.values(self.changes(body))
-        preset = self.presets.save(body.name, body.description, config, overwrite=body.overwrite)
+        with self.unlocked():
+            config = self.values(self.changes(body))
+            preset = self.presets.save(
+                body.name, body.description, config, overwrite=body.overwrite
+            )
         return {"name": preset.name}
 
     def delete_preset(self, body: DeleteBody) -> object:
-        self.presets.delete(body.name)
+        with self.unlocked():
+            self.presets.delete(body.name)
         return {}
 
 
@@ -305,6 +368,12 @@ def _answer(call: Callable[[Request], Awaitable[object]]) -> _Endpoint:
             return _error(422, "invalid", str(exc), issues=_issues(exc.issues))
         except EditConflict as exc:
             return _error(409, "conflict", str(exc))
+        except Locked as exc:
+            return _error(423, "locked", str(exc))
+        except RunRefused as exc:
+            return _error(409, "run", str(exc))
+        except NotReady as exc:
+            return _error(422, "not_ready", str(exc), missing=exc.missing)
         except PartialSave as exc:
             return _error(409, "partial", str(exc))
         except PresetExists as exc:
@@ -322,10 +391,22 @@ async def _index(_: Request) -> Response:
 
 
 def create_app(
-    project: Path, *, token: str, port: int, presets: PresetStore | None = None
+    project: Path,
+    *,
+    token: str,
+    port: int,
+    presets: PresetStore | None = None,
+    worker: Command | None = None,
 ) -> Starlette:
-    api = _Api(project, presets if presets is not None else PresetStore())
+    api = _Api(
+        project,
+        presets if presets is not None else PresetStore(),
+        worker or worker_client.worker_command,
+    )
     routes = [
+        Route("/api/run", _get(api.run_state)),
+        Route("/api/run/start", _post(api.start_run, StartBody), methods=["POST"]),
+        Route("/api/run/stop", _post(api.stop_run, _Body), methods=["POST"]),
         Route("/", _index),
         Route("/api/form", _get(api.form)),
         Route("/api/models", _get(api.models)),
@@ -340,4 +421,6 @@ def create_app(
         Route("/api/presets/delete", _post(api.delete_preset, DeleteBody), methods=["POST"]),
         Mount("/static", StaticFiles(directory=STATIC_DIR)),
     ]
-    return Starlette(routes=routes, middleware=[Middleware(_Guard, token=token, port=port)])
+    app = Starlette(routes=routes, middleware=[Middleware(_Guard, token=token, port=port)])
+    app.state.runs = api.runs
+    return app

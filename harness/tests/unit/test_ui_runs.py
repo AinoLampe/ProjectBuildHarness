@@ -1,0 +1,212 @@
+"""The run API of `harness ui` (PBH-32)."""
+
+import re
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from starlette.testclient import TestClient
+
+from harness.lock import active_run, project_lock
+from harness.presets import PresetStore
+from harness.ui.app import create_app
+from tests.fakes.fake_ui import command
+from tests.unit.test_worker import INTERACTIVE, ROOT, WAIT_S, project
+
+HEADERS = {"X-Harness-Token": "secret"}
+Get = Callable[[], dict[str, Any]]
+
+
+class Ui:
+    def __init__(self, root: Path, presets: Path) -> None:
+        app = create_app(
+            root, token="secret", port=80, presets=PresetStore(presets), worker=command
+        )
+        self.runs = app.state.runs
+        self.client = TestClient(app, base_url="http://127.0.0.1", headers=HEADERS)
+
+    def state(self) -> dict[str, Any]:
+        response = self.client.get("/api/run")
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def wait(self, condition: Callable[[dict[str, Any]], object]) -> dict[str, Any]:
+        deadline = time.monotonic() + WAIT_S
+        while True:
+            state = self.state()
+            if condition(state):
+                return state
+            assert time.monotonic() < deadline, state
+            time.sleep(0.05)
+
+    def post(self, address: str, **body: object) -> Any:
+        return self.client.post(address, json=body)
+
+
+@pytest.fixture(autouse=True)
+def environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(ROOT)
+    monkeypatch.setenv("PYTHONPATH", str(ROOT))
+    monkeypatch.setenv("FAKE_WORKER", "interview")
+
+
+@pytest.fixture
+def root(tmp_path: Path) -> Path:
+    return project(tmp_path, INTERACTIVE)
+
+
+@pytest.fixture
+def ui(root: Path, tmp_path: Path) -> Iterator[Ui]:
+    opened = Ui(root, tmp_path / "presets")
+    yield opened
+    opened.runs.shutdown()
+
+
+def test_nothing_is_started_before_the_project_is_set_up(tmp_path: Path) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    ui = Ui(empty, tmp_path / "presets")
+
+    assert ui.state()["missing"] == ["config", "requirements"]
+    response = ui.post("/api/run/start")
+    assert response.status_code == 422
+    assert response.json()["missing"] == ["config", "requirements"]
+    assert ui.post("/api/run/stop").status_code == 409
+    assert not ui.runs.shutdown()
+
+
+def test_start_stop_and_resume(ui: Ui, root: Path) -> None:
+    before = ui.state()
+    assert not before["running"] and not before["progress"]["started"]
+
+    assert ui.post("/api/run/start").status_code == 200
+    state = ui.wait(lambda s: s["request"])
+    assert state["request"]["type"] == "interview"
+    assert state["running"] and state["holder"] == "harness ui"
+    assert state["activity"] == "Waiting for your answers"
+    assert state["progress"]["started"]
+    assert ui.post("/api/run/start").status_code == 409
+
+    assert ui.post("/api/run/stop").status_code == 200
+    state = ui.wait(lambda s: not s["running"])
+    assert state["result"]["kind"] == "stopped"
+    assert state["holder"] is None and state["request"] is None
+
+    assert ui.post("/api/run/start").status_code == 200
+    assert ui.wait(lambda s: s["request"])["stage"] == "concept"
+
+
+def test_nothing_the_run_reads_can_be_changed_while_it_runs(ui: Ui, root: Path) -> None:
+    config = root / "harness.config.yaml"
+    requirements = root / "requirements.md"
+    before = config.read_bytes(), requirements.read_bytes()
+    loaded = ui.client.get("/api/config").json()
+    documents = ui.client.get("/api/documents").json()["documents"]
+    change = {
+        "changes": [{"path": ["budget", "max_usd_per_run"], "value": 950}],
+        "documents": [
+            {"name": "requirements", "text": "other", "fingerprint": documents[0]["fingerprint"]}
+        ],
+        "fingerprint": loaded["fingerprint"],
+    }
+
+    def refused() -> None:
+        attempts: list[tuple[str, dict[str, Any]]] = [
+            ("/api/save", change),
+            ("/api/presets/save", {"name": "mine", "changes": []}),
+            ("/api/presets/delete", {"name": "mine"}),
+        ]
+        for address, body in attempts:
+            response = ui.post(address, **body)
+            assert response.status_code == 423, response.text
+        assert (config.read_bytes(), requirements.read_bytes()) == before
+
+    with project_lock(root, "harness run"):  # a run in a terminal
+        assert ui.client.get("/api/config").json()["locked"].startswith("harness run")
+        assert ui.post("/api/run/start").status_code == 409
+        refused()
+    ui.post("/api/run/start")
+    ui.wait(lambda s: s["request"])
+    assert ui.client.get("/api/config").json()["locked"] == "harness ui"
+    refused()
+
+    ui.post("/api/run/stop")
+    ui.wait(lambda s: not s["running"])
+    response = ui.post("/api/save", **change)
+    assert response.status_code == 200, response.text
+    assert requirements.read_text() == "other"
+
+
+def test_the_run_api_needs_the_token(ui: Ui) -> None:
+    for method, address in (
+        ("get", "/api/run"),
+        ("post", "/api/run/start"),
+        ("post", "/api/run/stop"),
+    ):
+        response = getattr(ui.client, method)(address, headers={"X-Harness-Token": "wrong"})
+        assert response.status_code == 401, address
+        response = getattr(ui.client, method)(address, headers={"Origin": "http://evil.test"})
+        assert response.status_code == 403, address
+
+
+def test_an_unknown_stage_is_not_rebuilt(ui: Ui) -> None:
+    assert ui.post("/api/run/start", from_stage="freeze").status_code == 409
+
+
+def test_a_project_with_uncommitted_work_is_told_before_anything_is_paid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("FAKE_WORKER")
+    config = INTERACTIVE + (
+        "\nimplementation:\n  parallel_implementation_enabled: true\n  max_parallel_sessions: 2\n"
+    )
+    root = project(tmp_path, config)
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
+    (root / "mine.py").write_text("X = 1\n", encoding="utf-8")
+    ui = Ui(root, tmp_path / "presets")
+
+    ui.post("/api/run/start")
+    state = ui.wait(lambda s: s["result"])
+
+    assert state["result"]["kind"] == "project_not_ready"
+    assert "mine.py" in state["result"]["messages"][0]
+    assert state["result"]["completed_stages"] == []
+    assert not (root / "spec").exists()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sends SIGINT")
+def test_ctrl_c_on_the_server_stops_the_run_and_says_so(root: Path) -> None:
+    server = subprocess.Popen(
+        [sys.executable, "-m", "tests.fakes.fake_ui", "ui", "--project", str(root)]
+        + ["--no-browser"],
+        stdout=subprocess.PIPE,
+        text=True,
+        cwd=ROOT,
+    )
+    try:
+        assert server.stdout is not None
+        found = re.search(r"(http://\S+)/#token=(\S+)", server.stdout.readline())
+        assert found
+        client = httpx.Client(
+            base_url=found[1], headers={"X-Harness-Token": found[2]}, trust_env=False
+        )
+        client.post("/api/run/start", json={}).raise_for_status()
+        deadline = time.monotonic() + WAIT_S
+        while not client.get("/api/run").json()["request"]:
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+
+        server.send_signal(signal.SIGINT)
+        output, _ = server.communicate(timeout=WAIT_S)
+
+        assert "The run was stopped" in output
+        assert active_run(root) is None
+    finally:
+        server.kill()
+        server.wait()

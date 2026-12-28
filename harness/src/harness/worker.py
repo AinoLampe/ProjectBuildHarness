@@ -33,6 +33,7 @@ from harness.outcome import RunOutcome, execute, outcome_of_error
 from harness.processes import stop_all, stop_on_signals
 from harness.protected import check_interrupted
 from harness.stages.concept import answers_problem
+from harness.workspace import ProjectNotReady
 
 # after a stop, a call that cannot be interrupted is not waited for longer
 _GRACE_S = 20.0
@@ -174,6 +175,12 @@ def _run(project: Path, from_stage: str | None, channel: Channel) -> RunOutcome:
         cli.preflight_backend(config)
         cli.preflight_sandbox(folder, config)
         cli.preflight_effort(folder, config)
+        try:
+            cli.preflight_parallel(folder, config)
+        except ProjectNotReady as problem:
+            return OrchestratorResult(
+                [], True, "setup_error", [str(problem)], problem="ProjectNotReady"
+            )
         orchestrator = cli.build_orchestrator(folder, config, SystemClock())
         orchestrator.ask_user = channel.ask_user
         orchestrator.gate_io = channel.gate

@@ -46,8 +46,13 @@ def serve(
         address = f"http://{HOST}:{port}/#token={token}"
         app = create_app(project, token=token, port=port)
         config = uvicorn.Config(app, log_level="warning", access_log=False)
-        echo(f"Settings page: {address}")
+        echo(f"Harness page: {address}")
         echo("Press Ctrl+C to stop.")
         if open_browser and not webbrowser.open(address):
             echo("No browser could be opened; open the address yourself.")
-        uvicorn.Server(config).run(sockets=[sock])
+        try:
+            uvicorn.Server(config).run(sockets=[sock])
+        finally:
+            # a run does not go on without this server
+            if app.state.runs.shutdown():
+                echo("The run was stopped. Finished stages and tickets are kept.")

@@ -1,0 +1,108 @@
+"""The run page in a real browser, with runs that use fake adapters (PBH-32)."""
+
+import os
+import re
+import subprocess
+import sys
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import Dialog, Page, expect
+
+from tests.unit.test_worker import INTERACTIVE, ROOT, project
+
+expect.set_options(timeout=30_000)
+
+
+@pytest.fixture
+def serve_fake(tmp_path: Path) -> Iterator[Callable[..., str]]:
+    """`harness ui` whose runs use the fake worker."""
+    running: list[subprocess.Popen[str]] = []
+
+    def start(root: Path, fake: str = "interview") -> str:
+        home = str(tmp_path / "home")
+        env = os.environ | {
+            "HOME": home,
+            "XDG_CONFIG_HOME": home,
+            "APPDATA": home,
+            "PYTHONPATH": str(ROOT),
+            "FAKE_WORKER": fake,
+        }
+        process = subprocess.Popen(
+            [sys.executable, "-m", "tests.fakes.fake_ui", "ui", "--project", str(root)]
+            + ["--no-browser"],
+            stdout=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            cwd=ROOT,
+        )
+        running.append(process)
+        assert process.stdout is not None
+        line = process.stdout.readline()
+        found = re.search(r"http://\S+", line)
+        assert found, line
+        return found.group()
+
+    yield start
+    for process in running:
+        process.terminate()
+        process.wait(timeout=30)
+
+
+def accept(dialog: Dialog) -> None:
+    dialog.accept()
+
+
+def test_an_empty_folder_says_what_to_set_up(
+    page: Page, tmp_path: Path, serve_fake: Callable[..., str]
+) -> None:
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    page.goto(serve_fake(empty))
+
+    expect(page.get_by_text("Before a run can start:")).to_be_visible()
+    expect(page.locator("#start")).to_have_count(0)
+    page.get_by_role("button", name="Write the requirements").click()
+    expect(page.locator("#doc-requirements")).to_be_visible()
+
+
+def test_start_stop_and_resume_with_settings_locked_meanwhile(
+    page: Page, tmp_path: Path, serve_fake: Callable[..., str]
+) -> None:
+    root = project(tmp_path, INTERACTIVE)
+    page.goto(serve_fake(root))
+    page.on("dialog", accept)
+
+    page.get_by_role("button", name="Start", exact=True).click()
+    expect(page.locator("#activity")).to_contain_text("Waiting for your answers")
+    expect(page.locator('#stages [data-stage="concept"]')).to_contain_text("waiting for you")
+    page.get_by_role("button", name="Settings", exact=True).click()
+    expect(page.locator("#lock-note")).to_contain_text("read-only")
+    assert page.locator("#main").evaluate("node => node.inert")
+
+    page.reload()  # the run goes on
+    page.get_by_role("button", name="Run", exact=True).click()
+    expect(page.locator("#activity")).to_contain_text("Waiting for your answers")
+    page.get_by_role("button", name="Stop").click()
+    expect(page.locator("#ending")).to_contain_text("Stopped. Finished stages")
+    expect(page.locator("#stop")).to_be_hidden()
+    page.get_by_role("button", name="Settings", exact=True).click()
+    expect(page.locator("#lock-note")).to_be_hidden()
+    assert not page.locator("#main").evaluate("node => node.inert")
+
+    page.get_by_role("button", name="Run", exact=True).click()
+    page.get_by_role("button", name="Resume").click()
+    expect(page.locator("#activity")).to_contain_text("Waiting for your answers")
+
+
+def test_a_server_that_is_gone_is_said_so(
+    page: Page, tmp_path: Path, serve_fake: Callable[..., str]
+) -> None:
+    root = project(tmp_path, INTERACTIVE)
+    page.goto(serve_fake(root))
+    expect(page.locator("#start")).to_be_visible()
+
+    page.route("**/api/run", lambda route: route.abort())
+    expect(page.locator("#connection")).to_contain_text("The server does not answer")

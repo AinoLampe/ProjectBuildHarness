@@ -8,6 +8,7 @@ concept-write, then self-review round(s)), so it renders its own sequence of
 named templates internally via `prompts.render_prompt()`.
 """
 
+import json
 import re
 from collections import Counter
 from collections.abc import Callable, Generator
@@ -278,6 +279,25 @@ def _apply_answers(
     return lines, promoted, out_of_force, transcript
 
 
+def saved_round(interview: InterviewRound, answers: InterviewAnswers) -> str:
+    """An answered round as `spec/interview.json` keeps it, so that it can be
+    shown again."""
+    return json.dumps(
+        {"asked": interview.model_dump(mode="json"), "answers": answers.model_dump(mode="json")}
+    )
+
+
+def load_round(text: str) -> tuple[InterviewRound, InterviewAnswers]:
+    saved: object = json.loads(text)
+    if not isinstance(saved, dict):
+        raise ValueError("not a saved round")
+    parts = cast("dict[str, object]", saved)
+    return (
+        InterviewRound.model_validate(parts.get("asked")),
+        InterviewAnswers.model_validate(parts.get("answers")),
+    )
+
+
 def answers_problem(interview: OpenQuestions, answers: InterviewAnswers) -> str | None:
     """Why the interview would refuse `answers`, or `None`."""
     try:
@@ -505,8 +525,8 @@ class ConceptStage:
                 "answers",
                 "round",
                 produce,
-                dump=InterviewAnswers.model_dump_json,
-                load=InterviewAnswers.model_validate_json,
+                dump=lambda answers: saved_round(interview, answers),
+                load=lambda text: load_round(text)[1],
                 # scripted answers are counted per round, also the saved ones
                 replayed=getattr(self.ask_user, "replayed", None),
             )

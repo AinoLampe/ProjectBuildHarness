@@ -33,9 +33,15 @@ def project(tmp_path: Path) -> Path:
     return folder
 
 
+def open_settings(page: Page) -> None:
+    """The page starts on the run area."""
+    page.get_by_role("button", name="Settings", exact=True).click()
+
+
 @pytest.fixture
 def settings(page: Page, project: Path, serve: Callable[[Path], str]) -> Page:
     page.goto(serve(project))
+    open_settings(page)
     expect(page.locator('[data-path="models.concept.model"]')).to_have_value("claude-opus-4-8")
     return page
 
@@ -159,6 +165,7 @@ def test_an_address_list_for_the_network_can_be_replaced(
     path = project / "harness.config.yaml"
     path.write_text(CONFIG + "sandbox:\n  network: [example.com]\n", encoding="utf-8")
     page.goto(serve(project))
+    open_settings(page)
     group(page, "Sandbox")
     expect(page.locator('[data-error="sandbox.network"]')).to_contain_text("no longer accepted")
 
@@ -190,6 +197,7 @@ def test_broken_yaml_shows_the_line(
 ) -> None:
     (project / "harness.config.yaml").write_text("models: [\n", encoding="utf-8")
     page.goto(serve(project))
+    open_settings(page)
 
     expect(page.locator("#banner")).to_contain_text("line 2")
     expect(page.get_by_role("button", name="Save", exact=True)).to_be_disabled()
@@ -254,6 +262,7 @@ def test_an_own_preset_is_applied_in_another_project_and_deleted(
     (other / "harness.config.yaml").write_text(CONFIG, encoding="utf-8")
     second = page.context.new_page()
     second.goto(serve(other))
+    open_settings(second)
 
     apply_preset(second, "Mine")
 
@@ -274,6 +283,7 @@ def test_a_broken_preset_file_is_named_and_blocks_nothing(
         presets.mkdir(parents=True)
         (presets / "bad.yaml").write_text("[", encoding="utf-8")
     page.goto(address)
+    open_settings(page)
 
     expect(page.locator("#banner")).to_contain_text("bad.yaml")
     apply_preset(page, "Subscription – balanced")
@@ -286,6 +296,7 @@ def test_a_new_project_is_set_up_with_the_page(
     folder = tmp_path / "new"
     folder.mkdir()
     page.goto(serve(folder))
+    open_settings(page)
 
     field(page, "project.name").fill("fresh")
     apply_preset(page, "API – low cost", "#setup-preset")
@@ -333,6 +344,7 @@ def test_a_new_increment_is_announced_before_saving(
     (project / "requirements.md").write_bytes(b"one\r\ntwo\r\n")
     start_increment(project, "one\ntwo\n")
     page.goto(serve(project))
+    open_settings(page)
     group(page, "Requirements")
     asked: list[str] = []
 
@@ -382,6 +394,7 @@ def test_an_empty_folder_is_made_ready_for_a_run(
     folder = tmp_path / "empty"
     folder.mkdir()
     page.goto(serve(folder))
+    open_settings(page)
     expect(page.locator('[data-empty="requirements"]').first).to_contain_text("empty")
 
     field(page, "project.name").fill("fresh")
@@ -399,6 +412,7 @@ def test_preset_values_can_be_reset_in_a_new_project(
     folder = tmp_path / "reset"
     folder.mkdir()
     page.goto(serve(folder))
+    open_settings(page)
     field(page, "project.name").fill("n")
     apply_preset(page, "Subscription – best quality", "#setup-preset")
     expect(field(page, "models.concept.effort")).to_have_value("xhigh")

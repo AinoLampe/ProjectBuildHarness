@@ -63,6 +63,7 @@ from harness.protected import check_interrupted
 from harness.sandbox import Sandbox
 from harness.stages.concept import check_phasing, sync_phasing
 from harness.state import GATE_STAGES, ProjectState, gate_artifacts, read_state
+from harness.workspace import Workspace
 
 app = typer.Typer(help="AI harness for project initialisation.")
 
@@ -299,6 +300,18 @@ def preflight_sandbox(folder: ProjectFolder, config: HarnessConfig) -> None:
     except SandboxSetupError as exc:
         typer.echo(f"Preflight failed: {exc}", err=True)
         raise typer.Exit(code=1) from exc
+
+
+def preflight_parallel(folder: ProjectFolder, config: HarnessConfig) -> None:
+    """For a run started in the UI: what parallel mode would refuse later,
+    found before the first paid call (PBH-59). Raises `ProjectNotReady`."""
+    if not config.implementation.parallel_active:
+        return
+    draft = config.project.concept_draft
+    Workspace(
+        folder.root,
+        input_files=(folder.resolve_project_path(draft),) if draft is not None else (),
+    ).check_ready()
 
 
 def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orchestrator:

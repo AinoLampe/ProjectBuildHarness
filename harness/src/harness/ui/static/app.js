@@ -22,6 +22,7 @@ const state = {
   texts: new Map(), // name -> edited text, while it differs from the file
   theirs: new Set(), // edited texts whose file changed on disk; the user decides
   saving: false,
+  locked: null, // who is running, while settings are read-only
 };
 let updates = []; // functions that bring one part of the page up to date
 let slots = []; // {path: "a.b", element, group} where an issue can be shown
@@ -258,7 +259,8 @@ function refresh() {
   const broken = Boolean(state.config.yaml_error) && state.pending.size > 0;
   $("discard").disabled = !count;
   $("review").disabled = !count || broken;
-  $("save").disabled = !count || errors || broken || state.theirs.size > 0 || state.saving;
+  $("save").disabled = !count || errors || broken || state.theirs.size > 0 || state.saving
+    || Boolean(state.locked);
 }
 
 // ---- controls -------------------------------------------------------------
@@ -859,6 +861,7 @@ async function load(keepEntries) {
   state.conflict = false;
   state.message = "";
   state.issues = state.config.issues;
+  setLocked(state.config.locked);
   await loadPresets();
   build();
   await validate();
@@ -910,9 +913,25 @@ const NEW_INCREMENT = "You changed the requirements. The next `harness run` star
   "increment: the current spec and progress are archived. Open escalations stop that run " +
   "until you resolve them. Save?";
 
+// Nothing can be changed while a save is on its way or while a run is active.
 function lock(on) {
   state.saving = on;
-  for (const node of document.querySelectorAll("header, nav, main, footer")) node.inert = on;
+  for (const node of document.querySelectorAll("header, #nav, footer")) node.inert = on;
+  $("main").inert = on || Boolean(state.locked);
+}
+
+function setLocked(holder) {
+  if (holder === state.locked) return;
+  state.locked = holder;
+  const note = $("lock-note");
+  note.textContent = holder
+    ? "A run is active: settings, presets and the requirements are read-only until it has ended."
+    : "";
+  note.dataset.on = holder ? "yes" : "";
+  showTab(currentTab);
+  $("header-actions").inert = Boolean(holder);
+  $("main").inert = Boolean(holder) || state.saving;
+  if (state.config) refresh();
 }
 
 async function save() {
@@ -945,7 +964,30 @@ async function write() {
   refresh();
 }
 
+// ---- the two areas -------------------------------------------------------
+
+let currentTab = sessionStorage.getItem("tab") || "run";
+
+function showTab(tab) {
+  currentTab = tab;
+  sessionStorage.setItem("tab", tab);
+  const settings = tab === "settings";
+  $("run-view").hidden = settings;
+  for (const node of document.querySelectorAll(".layout, footer, #header-actions, #banner")) {
+    node.hidden = !settings;
+  }
+  $("lock-note").hidden = !(settings && $("lock-note").dataset.on);
+  for (const button of $("tabs").children) {
+    if (button.dataset.tab === tab) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  }
+}
+
 async function start() {
+  for (const button of $("tabs").children) {
+    button.addEventListener("click", () => showTab(button.dataset.tab));
+  }
+  showTab(currentTab);
   try {
     [state.form, state.catalogue] = await Promise.all([api("/api/form"), api("/api/models")]);
   } catch (error) {

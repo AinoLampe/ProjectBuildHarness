@@ -25,4 +25,4 @@ def test_the_wheel_contains_the_page_and_the_presets(tmp_path: Path) -> None:
         for folder in ("harness/ui/static", "harness/builtin_presets")
         for path in (SOURCE / "src" / folder).iterdir()
     ]
-    assert len(expected) == 7 and set(expected) <= packed
+    assert len(expected) == 8 and set(expected) <= packed
