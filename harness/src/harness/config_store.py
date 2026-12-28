@@ -232,11 +232,10 @@ def _by_key(data: dict[str, object], change: Change) -> list[Change]:
     comments inside it stay."""
     old: object = data
     for key in change.path:
-        old = cast("dict[str, object]", old).get(key) if isinstance(old, dict) else None
-    new = change.value
-    if change.unset or not (isinstance(old, dict) and isinstance(new, dict) and new):
+        old = (_mapping(old) or {}).get(key)
+    before, new = _mapping(old), change.value
+    if change.unset or before is None or not (isinstance(new, dict) and new):
         return [change]
-    before = old
     after = _mapping(cast("object", new)) or {}
     result: list[Change] = []
     for key, value in after.items():
