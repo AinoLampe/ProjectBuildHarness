@@ -5,12 +5,12 @@ that a stage may only read its declared inputs and write its declared outputs.
 
 import hashlib
 import json
-import os
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from harness import shared_files
 from harness.core.errors import FolderError
 
 # hashes of what the harness wrote to the spec (PBH-78)
@@ -222,7 +222,7 @@ class ProjectFolder:
 
     def read_text(self, path: Path, *, required: bool = True) -> str | None:
         try:
-            return path.read_text(encoding="utf-8")
+            return shared_files.read_text(path)
         except OSError as exc:
             if required:
                 raise FolderError(f"required file is missing or unreadable: {path}") from exc
@@ -282,7 +282,7 @@ class ProjectFolder:
         path.parent.mkdir(parents=True, exist_ok=True)
         temp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
         temp_path.write_text(content, encoding="utf-8")
-        os.replace(temp_path, path)
+        shared_files.replace(temp_path, path)
 
     def write_json_atomic(self, path: Path, data: Any) -> None:
         """Write `data` to `path` via a same-directory temp file + atomic
@@ -291,7 +291,7 @@ class ProjectFolder:
         path.parent.mkdir(parents=True, exist_ok=True)
         temp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
         temp_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        os.replace(temp_path, path)
+        shared_files.replace(temp_path, path)
 
     def declared_io(self, *, inputs: list[Path], outputs: list[Path]) -> "DeclaredIOGuard":
         return DeclaredIOGuard(self, inputs=inputs, outputs=outputs)
