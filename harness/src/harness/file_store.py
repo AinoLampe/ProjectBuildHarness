@@ -8,6 +8,7 @@ import stat
 import uuid
 from pathlib import Path
 
+from harness import shared_files
 from harness.core.errors import HarnessError
 
 
@@ -51,7 +52,7 @@ def write_unchanged_since(path: Path, content: bytes, expected: str | None) -> N
             _create(temp, target, content)
         else:
             os.chmod(temp, stat.S_IMODE(target.stat().st_mode))
-            os.replace(temp, target)
+            shared_files.replace(temp, target)
     except FileExistsError:
         raise conflict from None
     except OSError as exc:
