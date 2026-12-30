@@ -11,7 +11,7 @@ from harness.core.errors import HarnessError
 from harness.drift import DRIFT
 from harness.folder import ProjectFolder
 from harness.interview_progress import load_progress
-from harness.journal import CLOSING_ACTIONS, EscalationRecord
+from harness.journal import CLOSING_ACTIONS, EscalationRecord, RunLogEntry
 from harness.phases import next_phase
 from harness.redact import redact
 from harness.stages.concept import load_round
@@ -80,6 +80,42 @@ def approved_results(project: Path) -> list[dict[str, Any]]:
     except (HarnessError, OSError, ValueError):
         return []  # the run state says what is wrong
     return results
+
+
+def run_log(project: Path) -> dict[str, Any]:
+    """The entries of `harness log`, newest first (PBH-91). A line that cannot
+    be read is counted and left out; the last line of a running run may not be
+    written completely yet."""
+    path = ProjectFolder(project).journal_run_log
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace") if path.exists() else ""
+    except OSError as exc:
+        return {"entries": [], "problem": redact(f"the run log cannot be read: {exc}")}
+    lines = [line for line in text.splitlines() if line.strip()]
+    entries: list[dict[str, Any]] = []
+    damaged = 0
+    for number, line in enumerate(lines, start=1):
+        try:
+            entry = RunLogEntry.model_validate_json(line)
+        except ValueError:
+            damaged += not (number == len(lines) and not text.endswith("\n"))
+            continue
+        entries.append(
+            _redacted(
+                {
+                    "time": entry.timestamp.isoformat(),
+                    "stage": entry.stage,
+                    "model": entry.model,
+                    "template": f"{entry.prompt_template}@{entry.prompt_version}",
+                    "input_tokens": entry.input_tokens,
+                    "output_tokens": entry.output_tokens,
+                    "cost_usd": entry.estimated_cost_usd,
+                    "session": entry.session,
+                }
+            )
+        )
+    problem = f"{damaged} line(s) of the run log are damaged and not shown" if damaged else None
+    return {"entries": entries[::-1], "problem": problem}
 
 
 def _branch_note(project: Path) -> str | None:

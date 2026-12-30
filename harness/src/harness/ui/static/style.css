@@ -85,6 +85,11 @@ pre.text { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--pan
   border-radius: 4px; padding: 0 .35rem; white-space: nowrap; }
 .offered { font-size: .9rem; overflow-wrap: anywhere; }
 .warning { color: var(--bad); }
+.options { list-style: none; padding: 0; }
+.options li { display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: baseline;
+  margin: .5rem 0; }
+.options .hint { flex: 1; min-width: 15rem; }
+.options code { flex-basis: 100%; font-size: .8rem; color: var(--muted); }
 @media (max-width: 40rem) {
   .layout { flex-direction: column; }
   footer .hint { display: none; }

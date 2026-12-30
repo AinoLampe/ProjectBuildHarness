@@ -496,6 +496,7 @@ _FAILED = {
     "rejected_twice": "the result was rejected a second time",
     "preflight_failed": "a check before the run failed",
     "invalid_config": "the config is not valid",
+    "unusable_answer": "Claude's answer could not be used; run it again to repeat that step",
     "harness_error": "the run failed",
     "unexpected_error": "an unexpected error",
 }

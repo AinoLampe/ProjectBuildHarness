@@ -12,6 +12,7 @@ from harness.core.errors import (
     GateRejected,
     HarnessError,
     PreflightFailed,
+    UnusableAnswer,
 )
 from harness.orchestrator import OrchestratorResult
 
@@ -26,6 +27,7 @@ Kind = Literal[
     "preflight_failed",
     "container_unavailable",
     "call_failed",
+    "unusable_answer",
     "project_not_ready",
     "files_changed",
     "invalid_config",
@@ -46,6 +48,7 @@ EXIT_CODES: dict[Kind, int] = {
     "preflight_failed": 1,
     "container_unavailable": 7,
     "call_failed": 8,
+    "unusable_answer": 1,
     "project_not_ready": 7,
     "files_changed": 7,
     "invalid_config": 1,
@@ -100,6 +103,8 @@ def outcome_of_error(error: Exception) -> RunOutcome:
             kind = "invalid_config"
         case AdapterError():
             kind = "call_failed"
+        case UnusableAnswer():
+            kind = "unusable_answer"
         case HarnessError():
             kind = "harness_error"
         case _:

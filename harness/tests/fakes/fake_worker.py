@@ -5,8 +5,10 @@ network, no Docker. `python -m tests.fakes.fake_worker --project X`.
 first model call, `escalate` makes the reviewer reject for ever, `interview`
 makes the concept stage ask a question (`survey`: with proposed answers),
 `twice` has a second concept for a
-rejected one, `usage` reaches a usage limit, `full` asks at every gate and can be
-stopped and resumed anywhere, `parallel` and `hang-parallel` build
+rejected one, `unusable` asks a question and, while the file `unusable-once` is
+beside the project, gives an unreadable answer after it, `usage` reaches a usage
+limit, `full` asks at every gate and can be stopped and resumed anywhere,
+`parallel` and `hang-parallel` build
 two tickets in parallel sessions (the second kind blocks in each).
 """
 
@@ -119,6 +121,13 @@ def _build(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orches
     if mode == "full":  # every gate asks; a resumed run skips what is done
         config_text = CONFIG_YAML.replace(": auto_approve", ": interactive")
         script = _left_to_do(folder, script)
+    if mode == "unusable":
+        script = _left_to_do(folder, script)
+        once = folder.root.parent / "unusable-once"
+        if once.is_file():  # asked twice, unreadable twice
+            once.unlink()
+            junk = GenerationResult("I cannot say.", TokenUsage(10, 10))
+            script[1:1] = [junk, junk]
     requirements = folder.requirements_md.read_text(encoding="utf-8")
     orchestrator, _folder, text, _coding = build_orchestrator(
         folder.root, config_text=config_text, text_script_override=script

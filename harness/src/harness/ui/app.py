@@ -52,7 +52,7 @@ from harness.presets import (
     preset_changes,
 )
 from harness.stages.concept import answers_problem
-from harness.ui import documents, render
+from harness.ui import documents, endings, render
 from harness.ui.form import form_definition
 from harness.ui.progress import (
     REBUILD,
@@ -60,6 +60,7 @@ from harness.ui.progress import (
     interview_history,
     missing_parts,
     project_progress,
+    run_log,
 )
 from harness.ui.runs import Command, RunManager, RunRefused
 
@@ -230,14 +231,30 @@ class _Api:
     def run_state(self) -> object:
         running = self.runs.snapshot()
         holder = self.runs.holder()
+        missing = missing_parts(self.project)
+        progress = project_progress(self.project)
+        if (result := running["result"]) is not None and not running["running"]:
+            ending = endings.describe(
+                str(result.get("kind")),
+                project=self.project,
+                stage=result.get("stage"),
+                messages=result.get("messages", []),
+                progress=progress,
+                missing=missing,
+                holder=holder,
+            )
+            running["result"] = {**result, **ending}
         return {
             **running,
             "project": str(self.project),
             "holder": holder,
-            "missing": missing_parts(self.project),
-            "progress": project_progress(self.project),
+            "missing": missing,
+            "progress": progress,
             "rebuild": REBUILD,
         }
+
+    def run_log(self) -> object:
+        return run_log(self.project)
 
     def start_run(self, body: StartBody) -> object:
         if body.from_stage is not None and body.from_stage not in REBUILD:
@@ -571,6 +588,7 @@ def create_app(
         Route("/api/run/start", _post(api.start_run, StartBody), methods=["POST"]),
         Route("/api/run/answers", _post(api.answer, AnswersBody), methods=["POST"]),
         Route("/api/run/interview", _get(api.interview)),
+        Route("/api/run/log", _get(api.run_log)),
         Route("/api/run/approval", _post(api.approval, RequestBody), methods=["POST"]),
         Route("/api/run/approval/diff", _post(api.approval_diff, DiffBody), methods=["POST"]),
         Route("/api/run/decision", _post(api.decide, DecisionBody), methods=["POST"]),
