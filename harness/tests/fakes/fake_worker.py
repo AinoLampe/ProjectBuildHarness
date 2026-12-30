@@ -7,7 +7,7 @@ makes the concept stage ask a question (`survey`: with proposed answers),
 `twice` has a second concept for a
 rejected one, `unusable` asks a question and, while the file `unusable-once` is
 beside the project, gives an unreadable answer after it, `usage` reaches a usage
-limit, `full` asks at every gate and can be stopped and resumed anywhere,
+limit, `full` asks with proposed answers and at every gate and can be resumed,
 `parallel` and `hang-parallel` build
 two tickets in parallel sessions (the second kind blocks in each).
 """
@@ -86,11 +86,11 @@ class StuckAgent(FakeCodingAgent):
 
 
 def _left_to_do(
-    folder: ProjectFolder, script: list[GenerationResult | Exception]
+    folder: ProjectFolder, script: list[GenerationResult | Exception], asked: str
 ) -> list[GenerationResult | Exception]:
     """The script without the answers an earlier run has used: the calls a
     resumed interview replays, and the stages whose results are there."""
-    brainstorm = [GenerationResult(WITH_BLOCKING_JSON, TokenUsage(10, 10)), *script[:4]]
+    brainstorm = [GenerationResult(asked, TokenUsage(10, 10)), *script[:4]]
     guidelines, tickets = script[4:6], script[6:]
     saved = load_progress(folder.read_text(folder.spec_interview_json, required=False))
     if folder.spec_concept_md.is_file():
@@ -102,6 +102,21 @@ def _left_to_do(
     if (folder.spec_tickets_dir / "000-overview.md").is_file():
         tickets = []
     return [*brainstorm, *guidelines, *tickets]
+
+
+def _unreadable_once(
+    folder: ProjectFolder, script: list[GenerationResult | Exception], asked: str
+) -> None:
+    """While `unusable-once` is beside the project, the first answer after the
+    question cannot be read, also when asked a second time."""
+    once = folder.root.parent / "unusable-once"
+    if not once.is_file():
+        return
+    once.unlink()
+    first = script[0]
+    at = 1 if isinstance(first, GenerationResult) and first.text == asked else 0
+    junk = GenerationResult("I cannot say.", TokenUsage(10, 10))
+    script[at:at] = [junk, junk]
 
 
 def _build(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orchestrator:
@@ -120,14 +135,11 @@ def _build(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orches
         script[0:0] = text_script()[:4]
     if mode == "full":  # every gate asks; a resumed run skips what is done
         config_text = CONFIG_YAML.replace(": auto_approve", ": interactive")
-        script = _left_to_do(folder, script)
+        script = _left_to_do(folder, script, SURVEY_JSON)
+        _unreadable_once(folder, script, SURVEY_JSON)
     if mode == "unusable":
-        script = _left_to_do(folder, script)
-        once = folder.root.parent / "unusable-once"
-        if once.is_file():  # asked twice, unreadable twice
-            once.unlink()
-            junk = GenerationResult("I cannot say.", TokenUsage(10, 10))
-            script[1:1] = [junk, junk]
+        script = _left_to_do(folder, script, WITH_BLOCKING_JSON)
+        _unreadable_once(folder, script, WITH_BLOCKING_JSON)
     requirements = folder.requirements_md.read_text(encoding="utf-8")
     orchestrator, _folder, text, _coding = build_orchestrator(
         folder.root, config_text=config_text, text_script_override=script
