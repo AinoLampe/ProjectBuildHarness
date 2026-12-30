@@ -43,7 +43,14 @@ from harness.lock import ProjectBusy, project_lock
 from harness.models_catalog import CLAUDE_CODE_ALIASES, MODELS
 from harness.phase_activation import activate_phase
 from harness.phases import next_phase
-from harness.presets import PresetError, PresetExists, PresetStore, preset_changes
+from harness.presets import (
+    BACKENDS,
+    PresetError,
+    PresetExists,
+    PresetStore,
+    balanced_models,
+    preset_changes,
+)
 from harness.stages.concept import answers_problem
 from harness.ui import documents, render
 from harness.ui.form import form_definition
@@ -96,10 +103,12 @@ class SaveBody(PreviewBody):
 
 
 class ApplyBody(ChangesBody):
+    # None: no preset, the balanced default models
+    name: str | None
+
+
+class SavePresetBody(ChangesBody):
     name: str
-
-
-class SavePresetBody(ApplyBody):
     description: str = ""
     overwrite: bool = False
 
@@ -368,6 +377,9 @@ class _Api:
                 for m in MODELS
             ],
             "aliases": list(CLAUDE_CODE_ALIASES),
+            "defaults": {
+                backend: balanced_models(backend).config["models"] for backend in BACKENDS
+            },
         }
 
     def config(self) -> object:
@@ -449,10 +461,16 @@ class _Api:
     def apply_preset(self, body: ApplyBody) -> object:
         """The page's changes after applying a preset: the preset replaces the
         sections it contains, pending changes elsewhere stay. Writes nothing."""
-        preset = self.presets.get(body.name)
+        if body.name is None:
+            runtime = self.values(self.sent(body)).get("runtime")
+            backend = cast("dict[str, object]", runtime if isinstance(runtime, dict) else {})
+            preset = balanced_models(str(backend.get("backend", "api")))
+        else:
+            preset = self.presets.get(body.name)
         kept = [c for c in self.sent(body) if c.path[0] not in preset.config]
         result = kept + preset_changes(preset, self.values([]))
         return {
+            "sections": list(preset.config),
             "changes": [
                 {"path": list(c.path), "unset": True}
                 if c.unset

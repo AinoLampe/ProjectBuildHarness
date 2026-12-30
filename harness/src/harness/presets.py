@@ -22,6 +22,9 @@ from harness.file_store import fingerprint, read_bytes, write_unchanged_since
 
 BUILTIN_DIR = Path(__file__).parent / "builtin_presets"
 MAX_NAME_LENGTH = 80
+# the built-in presets whose models a project without a preset starts with
+_BALANCED = {"api": "api-balanced.yaml", "claude_subscription": "subscription-balanced.yaml"}
+BACKENDS = tuple(_BALANCED)
 _SECTIONS = frozenset(HarnessConfig.model_fields) - {"project"}
 _TEXT_STAGE = {"provider": "anthropic", "model": "claude-sonnet-5-6"}
 _AGENT_STAGE = {"agent": "claude-code", "model": "claude-sonnet-5-6"}
@@ -80,6 +83,13 @@ def _read(path: Path, *, builtin: bool) -> Preset:
     except (TypeError, ValueError, InvalidChanges) as exc:
         raise ValueError(f"`config` holds a value that is no setting: {exc}") from exc
     return Preset(name, description, cast("dict[str, object]", config), builtin)
+
+
+def balanced_models(backend: str) -> Preset:
+    """The default models for this way to reach Claude, as a preset that holds
+    nothing else: what "No preset" applies (PBH-89)."""
+    balanced = _read(BUILTIN_DIR / _BALANCED.get(backend, _BALANCED["api"]), builtin=True)
+    return Preset("", "", {"models": balanced.config["models"]}, True)
 
 
 class PresetStore:

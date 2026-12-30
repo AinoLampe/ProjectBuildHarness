@@ -1,8 +1,10 @@
 name: Subscription – balanced
-description: Claude subscription; Opus for planning and review, Sonnet for guidelines and code.
+description: Claude subscription; Opus for planning and review, Sonnet for requirements, survey, guidelines and code.
 config:
   runtime: { backend: claude_subscription }
   models:
+    requirements: { model: sonnet }
+    survey: { agent: claude-code, model: sonnet, effort: medium }
     concept: { model: opus, effort: high }
     guidelines: { model: sonnet }
     tickets: { model: opus, effort: high }

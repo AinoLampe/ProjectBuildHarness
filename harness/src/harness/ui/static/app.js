@@ -12,6 +12,9 @@ const state = {
   catalogue: null,
   config: null,
   pending: new Map(), // key(path) -> {path, value} or {path, unset: true}
+  // a new project: the pending changes that are default models, not the user's
+  defaulted: new Set(),
+  touched: new Set(), // key(path) of what the user or a preset has set
   issues: [],
   conflict: false,
   message: "",
@@ -124,12 +127,43 @@ function forget(path) {
   }
 }
 
+// The user has decided about `path`: no default replaces it.
+function touch(path) {
+  state.touched.add(key(path));
+  state.defaulted.delete(key(path));
+}
+
+const touched = (path) => path.some((_, i) => state.touched.has(key(path.slice(0, i + 1))));
+
+// The default models of a new project, for the way Claude is reached. They
+// replace the earlier defaults, never what the user has set.
+function fillDefaults() {
+  for (const name of state.defaulted) state.pending.delete(name);
+  state.defaulted.clear();
+  if (state.config.exists) return;
+  for (const [stage, route] of Object.entries(state.catalogue.defaults[backend()] || {})) {
+    for (const [name, value] of Object.entries(route)) {
+      const path = ["models", stage, name];
+      // `provider` and `agent` follow from the backend: changes() adds them
+      if (["provider", "agent"].includes(name) || touched(path)) continue;
+      state.pending.set(key(path), { path, value });
+      state.defaulted.add(key(path));
+    }
+  }
+}
+
+// how many changes are the user's own, and would be lost
+const settingChanges = () => [...state.pending.keys()]
+  .filter((name) => !state.defaulted.has(name)).length;
+
 function set(path, value) {
+  touch(path);
   forget(path);
   if (!same(value, fileValue(path))) state.pending.set(key(path), { path, value });
 }
 
 function unset(path) {
+  touch(path);
   forget(path);
   if (fileValue(path) !== undefined) state.pending.set(key(path), { path, unset: true });
 }
@@ -161,10 +195,19 @@ function changes() {
   return result;
 }
 
-const dirty = () => state.pending.size > 0 || state.texts.size > 0;
+const dirty = () => settingChanges() > 0 || state.texts.size > 0;
 
 const editedDocuments = () => state.documents.filter((d) => state.texts.has(d.name))
   .map((d) => ({ name: d.name, text: state.texts.get(d.name), fingerprint: d.fingerprint }));
+
+// Back to what is on disk, after asking.
+function discard() {
+  const count = settingChanges() + state.texts.size;
+  const names = [...state.texts.keys()].map((name) => `${name}.md`).join(" and ");
+  const what = `${count} unsaved change${count === 1 ? "" : "s"}`
+    + (names ? `, including your text in ${names}` : "");
+  if (!count || confirm(`Discard ${what}? This cannot be undone.`)) load(false);
+}
 
 // ---- validation and status -------------------------------------------------
 
@@ -232,7 +275,7 @@ function banner(general) {
     items.push(el("div", {},
       "A file was changed elsewhere after this page loaded it. Nothing was saved. ",
       reload(true, "Reload the file and keep my entries"), " ",
-      reload(false, "Discard my entries")));
+      el("button", { type: "button", onclick: discard }, "Discard my entries")));
   }
   if (state.message) items.push(el("div", {}, state.message));
   for (const broken of state.brokenPresets) {
@@ -250,13 +293,13 @@ function banner(general) {
 function refresh() {
   for (const update of updates) update();
   banner(showIssues());
-  const count = state.pending.size + state.texts.size;
+  const count = settingChanges() + state.texts.size;
   // a text can be saved whatever is wrong with the settings
-  const errors = state.pending.size > 0 && state.issues.length > 0;
+  const errors = settingChanges() > 0 && state.issues.length > 0;
   $("status").textContent = count
     ? `${count} unsaved change${count === 1 ? "" : "s"}${errors ? " – correct the errors" : ""}`
     : "No unsaved changes";
-  const broken = Boolean(state.config.yaml_error) && state.pending.size > 0;
+  const broken = Boolean(state.config.yaml_error) && settingChanges() > 0;
   $("discard").disabled = !count;
   $("review").disabled = !count || broken;
   $("save").disabled = !count || errors || broken || state.theirs.size > 0 || state.saving
@@ -550,7 +593,7 @@ function modelsSection() {
   for (const [value, text] of [["claude_subscription", "Claude subscription"], ["api", "API key"]]) {
     const radio = el("input", { type: "radio", name: "backend", value,
       "data-path": "runtime.backend",
-      onchange: () => { set(["runtime", "backend"], value); changed(); } });
+      onchange: () => { set(["runtime", "backend"], value); fillDefaults(); changed(); } });
     updates.push(() => { radio.checked = backend() === value; });
     backendBox.append(el("label", {}, radio, ` ${text} `));
   }
@@ -602,10 +645,16 @@ async function loadPresets() {
   }
 }
 
+// no preset name has a control character, so this is none of them
+const NO_PRESET = "\u001f";
+const NO_PRESET_HELP = "Sets the balanced default models for the way you reach Claude. "
+  + "The budget and all other settings stay as they are.";
+
 // A preset menu with its Apply button; the choice only fills the form.
 function presetPicker(id) {
   const menu = el("select", { id, "aria-label": "Preset" });
-  menu.append(el("option", { value: "" }, "Choose a preset …"));
+  menu.append(el("option", { value: "" }, "Choose a preset …"),
+    el("option", { value: NO_PRESET }, "No preset (balanced defaults)"));
   for (const [label, builtin] of [["Built-in", true], ["Your own", false]]) {
     const presets = state.presets.filter((p) => p.builtin === builtin);
     if (presets.length) {
@@ -618,7 +667,8 @@ function presetPicker(id) {
     onclick: () => applyPreset(menu.value) }, "Apply");
   menu.addEventListener("change", () => {
     const preset = state.presets.find((p) => p.name === menu.value);
-    description.textContent = preset ? preset.description : "";
+    if (menu.value === NO_PRESET) description.textContent = NO_PRESET_HELP;
+    else description.textContent = preset ? preset.description : "";
     refresh();
   });
   updates.push(() => { apply.disabled = !menu.value || Boolean(state.config.yaml_error); });
@@ -626,6 +676,7 @@ function presetPicker(id) {
 }
 
 async function applyPreset(name) {
+  const none = name === NO_PRESET;
   if (state.config.exists && dirty() &&
       !confirm("Apply the preset? It replaces your unsaved changes in the settings it contains.")) {
     return;
@@ -633,15 +684,44 @@ async function applyPreset(name) {
   lock(true);
   try {
     const result = await api("/api/presets/apply",
-      { name, changes: [...state.pending.values()] });
-    state.pending = new Map(result.changes.map((c) => [key(c.path), c]));
+      { name: none ? null : name, changes: [...state.pending.values()] });
+    takePreset(new Map(result.changes.map((c) => [key(c.path), c])), result.sections, none);
   } catch (error) {
     fail(error);
     return;
   } finally {
     lock(false);
   }
+  const said = state.message;
   changed();
+  if (none) {
+    state.message = said;
+    refresh();
+  }
+}
+
+// The pending changes after a preset. In a new project, "No preset" brings the
+// defaults back; the models of a preset are a choice and stay.
+function takePreset(pending, sections, none) {
+  state.pending = pending;
+  if (none) {
+    state.touched = new Set([...state.touched].filter((name) => JSON.parse(name)[0] !== "models"));
+    if (!state.config.exists) {
+      for (const [name, change] of state.pending) {
+        if (change.path[0] === "models") state.pending.delete(name);
+      }
+    }
+    state.defaulted.clear();
+  } else if (sections.includes("models")) {
+    state.defaulted.clear();
+    state.touched.add(key(["models"]));
+  }
+  fillDefaults();
+  if (none) {
+    state.message = state.config.exists
+      ? "The models are the balanced defaults. The budget and other settings are unchanged."
+      : "";
+  }
 }
 
 function headerActions() {
@@ -713,8 +793,8 @@ function setup() {
   const { menu, apply, description } = presetPicker("setup-preset");
   return el("div", { id: "setup", class: "notice" },
     el("h2", {}, "Set up this project"),
-    el("p", {}, "This project is not set up yet. Enter a name, apply a preset, " +
-      "adjust what you like and save."),
+    el("p", {}, "This project is not set up yet. Enter a name, adjust what you like and save. " +
+      "The models are balanced defaults; a preset is optional."),
     fieldBlock(name, "setup"),
     el("div", { class: "row" }, menu, apply, description),
     documentBlock(state.documents.find((d) => d.name === "requirements"), "setup-requirements"));
@@ -845,6 +925,8 @@ async function load(keepEntries) {
     return;
   }
   if (!keepEntries) {
+    state.defaulted.clear();
+    state.touched.clear();
     state.pending.clear();
     state.texts.clear();
     state.theirs.clear();
@@ -858,6 +940,7 @@ async function load(keepEntries) {
     if (!state.texts.has(name)) state.theirs.delete(name);
     else if (before.get(name) !== fingerprint) state.theirs.add(name);
   }
+  fillDefaults();
   state.conflict = false;
   state.message = "";
   state.issues = state.config.issues;
@@ -886,7 +969,7 @@ const fail = (error) => {
 
 // what would be written; the settings only when some were changed
 const edits = () => ({
-  changes: state.pending.size ? changes() : [],
+  changes: settingChanges() ? changes() : [],
   documents: editedDocuments(),
 });
 
@@ -995,7 +1078,7 @@ async function start() {
     $("banner").replaceChildren(el("div", {}, error.message));
     return;
   }
-  $("discard").addEventListener("click", () => load(false));
+  $("discard").addEventListener("click", discard);
   $("review").addEventListener("click", review);
   $("save").addEventListener("click", save);
   $("copy").addEventListener("click", () =>
