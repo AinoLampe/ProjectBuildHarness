@@ -201,7 +201,9 @@ def test_an_edited_change_rewrites_the_guidelines(tmp_path: Path, edit: str, fro
 
 
 def test_a_proposal_with_unusable_phasing_is_not_taken(tmp_path: Path) -> None:
-    broken = REVISED.replace("No phasing is needed for this project.", "Later, maybe.")
+    broken = REVISED.replace(
+        "No phasing is needed for this project.", "```yaml\nphases: nonsense\n```"
+    )
     conflict = CONFLICT.replace(json.dumps(REVISED), json.dumps(broken))
     orchestrator, folder, text = _setup(tmp_path, "auto_approve", GUIDELINES_TEXT, NO_CONFLICT)
     text.keep_pending(5)

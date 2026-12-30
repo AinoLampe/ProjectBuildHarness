@@ -78,9 +78,10 @@ def test_extract_phasing_yaml_accepts_explicit_no_phasing_statement() -> None:
     assert "phases: []" in phasing
 
 
-def test_extract_phasing_yaml_raises_when_phasing_section_is_missing() -> None:
-    with pytest.raises(StageError):
-        extract_phasing_yaml("# Concept\n\nNo phasing section at all.")
+def test_a_missing_phasing_section_means_no_phases() -> None:
+    # PBH-86: it used to stop the run
+    phasing = extract_phasing_yaml("# Concept\n\nNo phasing section at all.")
+    assert phasing == "phases: []\nstop_after_active_phase: false\n"
 
 
 def test_extract_phasing_yaml_rejects_multiple_active_phases() -> None:
