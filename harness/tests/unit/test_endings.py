@@ -169,3 +169,21 @@ def test_a_damaged_run_log_does_not_break_the_page(tmp_path: Path) -> None:
     assert secret not in str(found)
     # the unfinished last line of a running run is not damage
     assert found["problem"] == "1 line(s) of the run log are damaged and not shown"
+
+
+def test_try_again_says_what_it_repeats_in_that_stage(tmp_path: Path) -> None:
+    root = project(tmp_path, INTERACTIVE)
+
+    assert "last step" in told(root, "unusable_answer", stage="concept")[0]["effect"]
+    assert "tickets stage again" in told(root, "unusable_answer", stage="tickets")[0]["effect"]
+
+
+@pytest.mark.parametrize(("ticket", "which"), [("T-010", " --ticket T-010 "), (None, None)])
+def test_the_resolve_command_names_a_ticket_only_if_there_is_one(
+    tmp_path: Path, ticket: str | None, which: str | None
+) -> None:
+    open_questions = PROGRESS | {"state": {"escalations": [{"ticket": ticket}]}}
+    option = told(project(tmp_path, INTERACTIVE), "escalation", progress=open_questions)[0]
+
+    command = option["command"]
+    assert which in command if which else "--ticket" not in command

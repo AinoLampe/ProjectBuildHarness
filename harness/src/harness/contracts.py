@@ -16,7 +16,14 @@ import re
 from collections.abc import Callable, Collection
 from typing import Literal, Protocol, Self, cast
 
-from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from harness.core.errors import DagReferenceError, UnusableAnswer
 from harness.dag import normalise_ticket_id
@@ -30,6 +37,13 @@ class ProposedAnswer(BaseModel):
     text: str
     consequence: str = ""
     recommended: bool = False
+
+    @field_validator("consequence", "recommended", mode="before")
+    @classmethod
+    def _null_is_unset(cls, value: object, info: ValidationInfo) -> object:
+        if value is None:
+            return False if info.field_name == "recommended" else ""
+        return value
 
     @field_validator("text")
     @classmethod

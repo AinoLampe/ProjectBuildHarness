@@ -41,12 +41,12 @@ from harness.stages.requirements import parse_ambiguity_lines
 
 # the heading may carry a number and simple formatting: `## 11. **Phasing**`
 _PHASING_SECTION_RE = re.compile(
-    r"^[ \t]*#{2,}[ \t]*(?:[*_`]+[ \t]*)?(?:\d+(?:\.\d+)*[.)]?[ \t]*)?(?:[*_`]+[ \t]*)?"
+    r"^[ \t]*#{2,}[ \t]*(?:[*_`]+[ \t]*)?(?:\d+(?:\.\d+)*[ \t]*[.):\-–—]?[ \t]*)?(?:[*_`]+[ \t]*)?"
     r"phasing(.*?)(?=\n##\s|\Z)",
     re.IGNORECASE | re.DOTALL | re.MULTILINE,
 )
 # a phase list that is not in a fenced YAML block: a block with a mistake
-_BARE_PHASES_RE = re.compile(r"^[ \t]*phases[ \t]*:", re.MULTILINE)
+_BARE_PHASES_RE = re.compile(r"^[ \t]*phases[ \t]*:(?![ \t]*\[[ \t]*\])", re.MULTILINE)
 _NO_PHASES_YAML = "phases: []\nstop_after_active_phase: false\n"
 _PHASING_NOTICE = (
     "the concept does not say whether the project is built in phases, so it is built in one go; "
@@ -109,12 +109,29 @@ def _validate_phasing_structure(value: object) -> None:
         raise StageError("phasing.yaml must set 'stop_after_active_phase' when phases are declared")
 
 
+def _is_phase_list(yaml_text: str) -> bool:
+    try:
+        loaded: object = yaml.safe_load(yaml_text)
+    except yaml.YAMLError:
+        return False
+    if not isinstance(loaded, dict):
+        return False
+    phases = cast("dict[str, object]", loaded).get("phases")
+    return isinstance(phases, list) and any(
+        isinstance(phase, dict) and "active" in phase for phase in cast("list[object]", phases)
+    )
+
+
 def _phasing_section(concept_md: str) -> str | None:
     """The text of the concept's Phasing section, the one with a YAML block
-    if there are several; `None` without such a section."""
+    if there are several. Without such a section, a phase list under some other
+    heading, so that declared phases are not dropped unnoticed; else `None`."""
     sections = [match.group(1) for match in _PHASING_SECTION_RE.finditer(concept_md)]
     with_block = [section for section in sections if _YAML_FENCE_RE.search(section)]
-    return next(iter(with_block or sections), None)
+    if with_block or sections:
+        return (with_block or sections)[0]
+    elsewhere = _YAML_FENCE_RE.finditer(concept_md)
+    return next((m.group(0) for m in elsewhere if _is_phase_list(m.group(1))), None)
 
 
 def _says_no_phasing(section: str) -> bool:
@@ -782,8 +799,9 @@ class ConceptStage:
         self, recorder: Recorder, adapter: TextStageAdapter, concept_text: str
     ) -> list[str]:
         check = self._readiness_check(recorder, adapter, concept_text)
-        # a single-phase project has nothing to decide about phasing (PBH-86)
-        if self.phasing_policy == "single":
+        # nothing to decide about phasing in a single-phase project, and a
+        # concept that leaves it open is built in one go (PBH-86)
+        if self.phasing_policy == "single" or phasing_notice(concept_text):
             check = check.model_copy(update={"phasing_decision": True})
         return check.missing_items()
 

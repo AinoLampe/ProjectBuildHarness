@@ -72,8 +72,8 @@ matching terminal command where there is one.
 | Show the run log, copy the technical details | Changes nothing |
 
 If Claude answers in a form the harness cannot read, it asks Claude once more by
-itself. Only if that fails too, the run stops and offers **Try again**, which
-repeats that last step. A sentence where the harness expects a structured
+itself. Only if that fails too, the run stops and offers **Try again**. In the
+concept stage this repeats only that last step; other stages are run again. A sentence where the harness expects a structured
 suggestion, assumption or question is accepted.
 
 ### Run log
@@ -115,8 +115,8 @@ A new project shows the models of the balanced preset for the chosen way of
 reaching Claude, so no preset is needed. Typing in a model field filters the
 list (`hai` shows the Haiku models). Below a name without a version (`opus`,
 `sonnet`, `haiku`) the page says which model it stands for: with a subscription,
-the current model of that family, as Claude Code picks it; with an API key a
-full name is needed, and the page offers it as a button.
+the current model of that family, as Claude Code picks it; with an API key the
+text stages need a full name, and the page offers it as a button.
 
 **Discard** asks for confirmation before it drops unsaved changes.
 

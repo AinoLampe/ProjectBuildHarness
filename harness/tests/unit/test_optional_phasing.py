@@ -112,3 +112,19 @@ def test_declared_phases_cannot_be_dropped_silently(concept: str, tmp_path: Path
 
     with pytest.raises(StageError, match="has lost its"):
         check_phasing(folder, concept, "concept_decides")
+
+
+@pytest.mark.parametrize("heading", ["## 11 - Phasing", "## 11: Phasing", "## Delivery phasing"])
+def test_declared_phases_are_not_dropped_under_another_heading(heading: str) -> None:
+    concept = (
+        f"# Concept\n\n{heading}\n\n```yaml\nphases:\n  - id: p1\n    name: One\n"
+        "    active: true\nstop_after_active_phase: true\n```\n"
+    )
+
+    assert "id: p1" in extract_phasing_yaml(concept)
+
+
+def test_an_empty_inline_phase_list_declares_no_phases() -> None:
+    concept = "# Concept\n\n## Phasing\n\nphases: []\n"
+
+    assert "phases: []" in extract_phasing_yaml(concept)

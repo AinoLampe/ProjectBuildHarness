@@ -249,6 +249,6 @@ Then follow [section 5](#5-running-from-the-ui); a preset is not needed.
 | Docker is not running or not reachable | Start Docker and run again. |
 | The default container image has not been built | Run the `docker build` command from [section 2](#2-first-time-installation). |
 | `Preflight failed (runtime.backend: claude_subscription)` | Run `claude login`, check with `claude auth status`. |
-| `Claude's answer could not be used` | Nothing to correct: run again (UI: **Try again**). Answered rounds are kept. If it happens again, rebuild from that stage or choose another model for it. |
+| `Claude's answer could not be used` | Nothing to correct: run again (UI: **Try again**). Finished work and answered rounds are kept. If it happens again, rebuild from that stage or choose another model for it. |
 | A run stopped and it is not clear why (UI) | Read the explanation on the Run page and open the **Run log**; on the CLI use `harness log`. |
 | The server does not answer (UI) | Start `harness ui` again and open the new address. |

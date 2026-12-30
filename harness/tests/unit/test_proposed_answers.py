@@ -12,6 +12,7 @@ from harness.contracts import (
     InterviewRound,
     ItemDecision,
     OpenQuestions,
+    QuestionItem,
     parse_structured,
     render_open_questions_md,
 )
@@ -186,3 +187,15 @@ def test_the_prompts_ask_for_proposed_answers(name: str) -> None:
 
     assert "2 to 4 proposed answers" in prompt
     assert '"recommended": true' in prompt
+
+
+def test_a_null_in_an_optional_field_keeps_the_proposals() -> None:
+    item = QuestionItem.model_validate(
+        {
+            "id": "Q-1",
+            "text": "Which?",
+            "options": [{"text": "a", "consequence": None}, {"text": "b", "recommended": None}],
+        }
+    )
+
+    assert [option.text for option in item.options] == ["a", "b"]

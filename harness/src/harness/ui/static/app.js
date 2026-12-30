@@ -592,13 +592,14 @@ function modelInput(id, label, attributes) {
 }
 
 // what a name stands for, when it is not the full name of a listed model
-function modelNote(input, name) {
+// `text`: the model is used by the API itself, which takes no short names
+function modelNote(input, name, text = true) {
   const note = el("div", { class: "hint model-note", id: `${input.id}-note` });
   input.setAttribute("aria-describedby", note.id);
   let shown = null;
   return { note, update: () => {
     const value = name() || "";
-    const api = backend() === "api";
+    const api = text && backend() === "api";
     if (shown === key([value, api])) return;
     shown = key([value, api]);
     const alias = state.catalogue.aliases.includes(value);
@@ -625,7 +626,8 @@ function stageRow(stage) {
     id: `model-${stage.id}`, "data-path": `models.${stage.id}.model`,
     "aria-label": `${stage.label}: model`,
     placeholder: fallback ? `as ${fallback.label}` : "required" });
-  const { note, update: updateNote } = modelNote(model, () => get(at("model")));
+  const { note, update: updateNote } = modelNote(model, () => get(at("model")),
+    stage.kind === "text");
   updates.push(updateNote);
   model.addEventListener("input", () => {
     if (model.value !== "") set(at("model"), model.value);

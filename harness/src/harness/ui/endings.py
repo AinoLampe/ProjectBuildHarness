@@ -51,7 +51,7 @@ _EXPLANATIONS: dict[str, str] = {
     "call_failed": "A call to Claude gave no answer. Check the API key or your Claude login and "
     "the reason below, then resume.",
     "unusable_answer": "Claude answered in a form the harness cannot read. There is nothing for "
-    "you to correct: try again, and only Claude's last step is repeated.",
+    "you to correct: try again. Finished work is kept.",
     "project_not_ready": "Something in the project is in the way. Do what is named below, for "
     "example commit your changes, then resume.",
     "files_changed": "Files of the harness were changed during a run that was killed. Look at "
@@ -77,9 +77,22 @@ _REBUILDS = {
     "implement": "implement",
 }
 _KEPT = (
-    "Finished stages, tickets and answered interview rounds are kept; only the step that did "
-    "not finish is done again."
+    "Finished stages, tickets and answered interview rounds are kept; what did not finish is "
+    "done again."
 )
+
+
+def _retried(stage: str | None) -> str:
+    """What "Try again" repeats after an unreadable answer: only the concept
+    stage records Claude's steps, every other stage starts over."""
+    if stage == "concept":
+        return (
+            "Repeats only Claude's last step. Answered interview rounds are kept and not "
+            "asked again."
+        )
+    if stage is None or stage == "implement":
+        return _KEPT
+    return f"Runs the {stage} stage again. Approved stages and answered rounds are kept."
 
 
 def settings_group(field: str) -> str:
@@ -173,13 +186,17 @@ class _Options:
 
     def answer(self) -> Option | None:
         state = cast("dict[str, Any]", self.progress.get("state") or {})
-        if not state.get("escalations"):
+        escalations = cast("list[dict[str, Any]]", state.get("escalations") or [])
+        if not escalations:
             return None
+        # a run-level escalation has no ticket
+        ticket = escalations[0].get("ticket")
+        which = f" --ticket {ticket}" if ticket else ""
         return Option(
             "answer",
             "Answer the open questions",
             "Your answers are used by the next run. Finished work is kept.",
-            command=_command(self.project, "resolve", " --ticket <id> --choose <number>"),
+            command=_command(self.project, "resolve", f'{which} --answer "..."'),
         )
 
     def phase(self) -> Option | None:
@@ -264,11 +281,7 @@ def _offered(kind: str, o: _Options) -> list[Option | None]:
             ]
         case "unusable_answer":
             return [
-                o.resume(
-                    "Try again",
-                    "Repeats only Claude's last step. Answered interview rounds are kept and "
-                    "not asked again.",
-                ),
+                o.resume("Try again", _retried(o.stage)),
                 o.rebuild(),
                 o.settings(
                     "models",
