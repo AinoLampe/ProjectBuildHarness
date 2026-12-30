@@ -2,7 +2,7 @@
 fake model emits, and `ask_user` doubles that answer an `InterviewRound`."""
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 from harness.contracts import InterviewAnswers, InterviewRound, ItemDecision
 
@@ -14,9 +14,18 @@ def questions_json(
     assumptions: tuple[Item, ...] = (),
     blocking: tuple[Item, ...] = (),
     suggestions: tuple[Item, ...] = (),
+    options: Mapping[str, list[dict[str, object]]] | None = None,
 ) -> str:
-    def dump(items: tuple[Item, ...]) -> list[dict[str, str]]:
-        return [{"id": i, "severity": sev, "text": text} for i, sev, text in items]
+    """`options` adds proposed answers to the items with those ids."""
+
+    def dump(items: tuple[Item, ...]) -> list[dict[str, object]]:
+        dumped: list[dict[str, object]] = []
+        for i, sev, text in items:
+            item: dict[str, object] = {"id": i, "severity": sev, "text": text}
+            if options and i in options:
+                item["options"] = options[i]
+            dumped.append(item)
+        return dumped
 
     return json.dumps(
         {
@@ -31,6 +40,19 @@ NO_BLOCKING_JSON = questions_json()
 WITH_BLOCKING_JSON = questions_json(
     assumptions=(("A-1", "low", "Single relational DB."),),
     blocking=(("Q-1", "high", "Auth: cookies or JWT?"),),
+)
+
+
+AUTH_OPTIONS: list[dict[str, object]] = [
+    {"text": "Session cookies", "consequence": "The server keeps state.", "recommended": False},
+    {"text": "JWT", "consequence": "No server state.", "recommended": True},
+    {"text": "No login", "consequence": "Anyone can use it.", "recommended": False},
+]
+# one question with proposed answers, one without
+SURVEY_JSON = questions_json(
+    assumptions=(("A-1", "low", "Single relational DB."),),
+    blocking=(("Q-1", "high", "Auth: cookies or JWT?"), ("Q-2", "med", "Who runs it?")),
+    options={"Q-1": AUTH_OPTIONS},
 )
 
 

@@ -24,6 +24,42 @@ from harness.dag import normalise_ticket_id
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*\n(.*?)```", re.DOTALL)
 
 
+class ProposedAnswer(BaseModel):
+    """One answer the model proposes for a blocking question (PBH-87)."""
+
+    text: str
+    consequence: str = ""
+    recommended: bool = False
+
+    @field_validator("text")
+    @classmethod
+    def _non_empty_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("a proposed answer needs a text")
+        return value.strip()
+
+
+def _usable_proposals(value: object) -> list[ProposedAnswer]:
+    """2 to 4 different answers, at most one recommended. Anything else gives
+    none: the question is then asked as free text, the run goes on."""
+    if not isinstance(value, list):
+        return []
+    proposals: list[ProposedAnswer] = []
+    for entry in cast("list[object]", value):
+        try:
+            proposals.append(
+                ProposedAnswer.model_validate({"text": entry} if isinstance(entry, str) else entry)
+            )
+        except ValidationError:
+            return []
+    usable = (
+        2 <= len(proposals) <= 4
+        and sum(p.recommended for p in proposals) <= 1
+        and len({p.text for p in proposals}) == len(proposals)
+    )
+    return proposals if usable else []
+
+
 class QuestionItem(BaseModel):
     """One interview item: an assumption (`A-1`), a blocking question
     (`Q-1`) or a suggested improvement (`S-1`); the id is assigned by the
@@ -32,6 +68,17 @@ class QuestionItem(BaseModel):
     id: str
     text: str
     severity: str = "med"
+    # proposed answers, only for blocking questions
+    options: list[ProposedAnswer] = []
+
+    @field_validator("options", mode="before")
+    @classmethod
+    def _only_usable_options(cls, value: object) -> list[ProposedAnswer]:
+        return _usable_proposals(value)
+
+    def ordered_options(self) -> list[ProposedAnswer]:
+        """The proposals as they are shown: the recommended one first."""
+        return sorted(self.options, key=lambda option: not option.recommended)
 
     @field_validator("id")
     @classmethod
@@ -90,6 +137,12 @@ class OpenQuestions(BaseModel):
         return lists
 
     @model_validator(mode="after")
+    def _options_only_for_blocking(self) -> Self:
+        for item in (*self.assumptions, *self.suggestions):
+            item.options = []
+        return self
+
+    @model_validator(mode="after")
     def _unique_ids(self) -> Self:
         ids = [i.id for i in (*self.assumptions, *self.blocking, *self.suggestions)]
         duplicates = sorted({i for i in ids if ids.count(i) > 1})
@@ -126,7 +179,12 @@ def render_open_questions_md(questions: OpenQuestions) -> str:
 
     def section(title: str, items: list[QuestionItem]) -> list[str]:
         lines = [f"## {title}", ""]
-        lines += [f"- [{i.id}] [{i.severity}] {i.text}" for i in items]
+        for i in items:
+            lines.append(f"- [{i.id}] [{i.severity}] {i.text}")
+            for option in i.ordered_options():
+                mark = " (recommended)" if option.recommended else ""
+                about = f": {option.consequence}" if option.consequence else ""
+                lines.append(f"  - Proposed answer{mark}: {option.text}{about}")
         return [*lines, ""]
 
     lines = ["# Open questions", ""]
