@@ -68,7 +68,7 @@ def test_applying_a_preset_replaces_only_its_sections(
     apply(path, preset)
 
     config = load_config(path)
-    assert config.models.survey is None  # not part of the preset's models
+    assert config.models.survey is not None and config.models.requirements is not None
     assert config.gates.concept == "auto_approve"
     assert config.project.name == "a"
     assert "# keep me" in path.read_text(encoding="utf-8")

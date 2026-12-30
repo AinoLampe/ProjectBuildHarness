@@ -14,14 +14,64 @@ on failure before giving up loudly.
 import json
 import re
 from collections.abc import Callable, Collection
-from typing import Literal, Protocol, Self
+from typing import Literal, Protocol, Self, cast
 
-from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
-from harness.core.errors import DagReferenceError, StageError
+from harness.core.errors import DagReferenceError, UnusableAnswer
 from harness.dag import normalise_ticket_id
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*\n(.*?)```", re.DOTALL)
+
+
+class ProposedAnswer(BaseModel):
+    """One answer the model proposes for a blocking question (PBH-87)."""
+
+    text: str
+    consequence: str = ""
+    recommended: bool = False
+
+    @field_validator("consequence", "recommended", mode="before")
+    @classmethod
+    def _null_is_unset(cls, value: object, info: ValidationInfo) -> object:
+        if value is None:
+            return False if info.field_name == "recommended" else ""
+        return value
+
+    @field_validator("text")
+    @classmethod
+    def _non_empty_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("a proposed answer needs a text")
+        return value.strip()
+
+
+def _usable_proposals(value: object) -> list[ProposedAnswer]:
+    """2 to 4 different answers, at most one recommended. Anything else gives
+    none: the question is then asked as free text, the run goes on."""
+    if not isinstance(value, list):
+        return []
+    proposals: list[ProposedAnswer] = []
+    for entry in cast("list[object]", value):
+        try:
+            proposals.append(
+                ProposedAnswer.model_validate({"text": entry} if isinstance(entry, str) else entry)
+            )
+        except ValidationError:
+            return []
+    usable = (
+        2 <= len(proposals) <= 4
+        and sum(p.recommended for p in proposals) <= 1
+        and len({p.text for p in proposals}) == len(proposals)
+    )
+    return proposals if usable else []
 
 
 class QuestionItem(BaseModel):
@@ -32,6 +82,17 @@ class QuestionItem(BaseModel):
     id: str
     text: str
     severity: str = "med"
+    # proposed answers, only for blocking questions
+    options: list[ProposedAnswer] = []
+
+    @field_validator("options", mode="before")
+    @classmethod
+    def _only_usable_options(cls, value: object) -> list[ProposedAnswer]:
+        return _usable_proposals(value)
+
+    def ordered_options(self) -> list[ProposedAnswer]:
+        """The proposals as they are shown: the recommended one first."""
+        return sorted(self.options, key=lambda option: not option.recommended)
 
     @field_validator("id")
     @classmethod
@@ -41,12 +102,59 @@ class QuestionItem(BaseModel):
         return value.strip()
 
 
+_ITEM_PREFIXES = {"assumptions": "A", "blocking": "Q", "suggestions": "S"}
+
+
+def _given_id(entry: object) -> str:
+    if isinstance(entry, QuestionItem):
+        return entry.id
+    if isinstance(entry, dict):
+        return str(cast("dict[str, object]", entry).get("id", "")).strip()
+    return ""
+
+
 class OpenQuestions(BaseModel):
     """Structured form of Stage 1a's brainstorm output (concept §6.1)."""
 
     assumptions: list[QuestionItem] = []
     blocking: list[QuestionItem] = []
     suggestions: list[QuestionItem] = []
+
+    @model_validator(mode="before")
+    @classmethod
+    def _sentences_become_items(cls, data: object) -> object:
+        """A model may send an entry as a plain sentence instead of an
+        object; it becomes an item with a free id (PBH-85)."""
+        if not isinstance(data, dict):
+            return data
+        lists = dict(cast("dict[str, object]", data))
+        entries = {
+            name: cast("list[object]", lists[name])
+            for name in _ITEM_PREFIXES
+            if isinstance(lists.get(name), list)
+        }
+        taken = {
+            _given_id(entry) for group in entries.values() for entry in group if entry is not None
+        }
+        for name, group in entries.items():
+            items: list[object] = []
+            number = 0
+            for entry in group:
+                if not isinstance(entry, str):
+                    items.append(entry)
+                elif entry.strip():
+                    number += 1
+                    while f"{_ITEM_PREFIXES[name]}-{number}" in taken:
+                        number += 1
+                    items.append({"id": f"{_ITEM_PREFIXES[name]}-{number}", "text": entry.strip()})
+            lists[name] = items
+        return lists
+
+    @model_validator(mode="after")
+    def _options_only_for_blocking(self) -> Self:
+        for item in (*self.assumptions, *self.suggestions):
+            item.options = []
+        return self
 
     @model_validator(mode="after")
     def _unique_ids(self) -> Self:
@@ -85,7 +193,12 @@ def render_open_questions_md(questions: OpenQuestions) -> str:
 
     def section(title: str, items: list[QuestionItem]) -> list[str]:
         lines = [f"## {title}", ""]
-        lines += [f"- [{i.id}] [{i.severity}] {i.text}" for i in items]
+        for i in items:
+            lines.append(f"- [{i.id}] [{i.severity}] {i.text}")
+            for option in i.ordered_options():
+                mark = " (recommended)" if option.recommended else ""
+                about = f": {option.consequence}" if option.consequence else ""
+                lines.append(f"  - Proposed answer{mark}: {option.text}{about}")
         return [*lines, ""]
 
     lines = ["# Open questions", ""]
@@ -592,26 +705,39 @@ def _try_parse[T: BaseModel](text: str, model_cls: type[T]) -> tuple[T | None, s
 
 
 def parse_structured[T: BaseModel](
-    text: str, model_cls: type[T], *, re_ask: Callable[[str], str] | None = None
+    text: str,
+    model_cls: type[T],
+    *,
+    re_ask: Callable[[str], str] | None = None,
+    task: str = "",
 ) -> T:
     """Parse and validate `text` against `model_cls`. If nothing in `text`
-    validates and `re_ask` is given, ask once more (with the validation
-    error appended) before raising `StageError` — one bounded retry, never
-    an unbounded loop."""
+    validates and `re_ask` is given, ask once more before raising
+    `UnusableAnswer` — one bounded retry, never an unbounded loop. The repeat
+    request is a call of its own that knows nothing of the first one, so it
+    carries the `task`, the expected format, the answer and the error."""
     parsed, error = _try_parse(text, model_cls)
     if parsed is not None:
         return parsed
 
     if re_ask is not None:
-        retry_text = re_ask(
-            f"{text}\n\nYour previous response could not be parsed as valid "
-            f"{model_cls.__name__} JSON ({error}). Respond again with exactly one JSON "
-            "object matching the required schema — no prose, no fencing."
-        )
+        schema = json.dumps(model_cls.model_json_schema())
+        parts = [
+            f"The original task:\n\n{task}" if task else "",
+            f"Your previous response:\n\n{text}",
+            f"Your previous response could not be parsed as valid {model_cls.__name__} "
+            f"JSON ({error}).",
+            f"The expected format, as a JSON schema:\n\n{schema}",
+            "Respond again with exactly one JSON object matching the required schema — "
+            "no prose, no fencing.",
+        ]
+        retry_text = re_ask("\n\n".join(part for part in parts if part))
         parsed, error = _try_parse(retry_text, model_cls)
         if parsed is not None:
             return parsed
 
-    raise StageError(
-        f"could not parse a valid {model_cls.__name__} from the model's response: {error}"
+    again = ", also after asking a second time" if re_ask is not None else ""
+    raise UnusableAnswer(
+        f"Claude's answer could not be read{again}. Details: could not parse a valid "
+        f"{model_cls.__name__} from the model's response: {error}"
     )

@@ -141,7 +141,9 @@ class RunManager:
                     if self.stopping and message.get("kind") == "unexpected_error":
                         # it had to be ended without a result: still a stop
                         message = {"type": "result", "kind": "stopped", "messages": []}
-                    self.result, self.request = {**message, "id": uuid4().hex}, None
+                    # the stage it ended in decides what can be done now
+                    ended = {**message, "id": uuid4().hex, "stage": self.stage}
+                    self.result, self.request = ended, None
                     self.stopping = False
                     self._doing("")
                 case _:

@@ -1,4 +1,5 @@
-"""From an empty folder to a finished project, using only the page (PBH-36)."""
+"""From an empty folder to a finished project, using only the page (PBH-36,
+PBH-92)."""
 
 import time
 from collections.abc import Callable
@@ -7,7 +8,6 @@ from pathlib import Path
 from playwright.sync_api import Locator, Page, expect
 
 from tests.browser.test_run_page import accept, serve_fake
-from tests.browser.test_settings_page import apply_preset
 from tests.unit.test_worker import INTERACTIVE, project
 
 __all__ = ["serve_fake"]  # the fixture
@@ -51,7 +51,8 @@ def set_up(page: Page) -> None:
     """The first-time setup of the settings page."""
     button(page, "Set up the settings").click()
     page.locator('[data-path="project.name"]').fill("demo")
-    apply_preset(page, "API – low cost", "#setup-preset")
+    # no preset: the balanced defaults are already there
+    expect(page.locator("#setup-preset")).to_have_value("")
     page.locator("#setup-requirements").fill("build an authenticated project API")
     button(page, "Save").click()
     expect(page.locator("#status")).to_have_text("No unsaved changes")
@@ -78,13 +79,21 @@ def test_an_empty_folder_becomes_a_finished_project(
 
     # the interview, stopped and resumed
     expect(heading(page, "First interview, round 1")).to_be_visible()
+    # read when the resumed run starts: Claude's answer after ours is unreadable
+    (root.parent / "unusable-once").write_text("", encoding="utf-8")
     stop_and_resume(page)
     expect(heading(page, "First interview, round 1")).to_be_visible()
-    page.get_by_role("textbox", name="Answer to Q-1").fill("JWT")
+    # one proposed answer, one of our own
+    page.locator('[data-item="Q-1"]').get_by_role("radio", name="JWT").check()
+    page.get_by_role("textbox", name="Answer to Q-2").fill("our team")
     button(page, "Send answers").click()
+
+    expect(page.locator('#ending[data-kind="unusable_answer"]')).to_be_visible()
+    button(page, "Try again").click()
 
     # an approval, stopped and resumed; a reload tells nothing twice
     expect(heading(page, "Approve: Concept")).to_be_visible()
+    expect(page.locator("#interview")).to_have_count(0)
     before = told(page)
     page.reload()
     expect(heading(page, "Approve: Concept")).to_be_visible()

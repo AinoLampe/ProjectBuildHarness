@@ -42,8 +42,10 @@ read-only.
 ## When you are needed
 
 - **Interview:** one page per round. Every blocking question needs an answer or
-  "Decide later". Text you have not sent is kept when you reload, and earlier
-  rounds can be read again.
+  "Decide later". A question can come with two to four proposed answers, the
+  recommended one first: choose one, write your own answer or decide later.
+  Nothing is chosen for you. Text you have not sent is kept when you reload, and
+  earlier rounds, with their proposals, can be read again.
 - **Approvals:** the formatted document with **Approve**, **Edit** (you see the
   difference before approving) and **Reject** (feedback required; the stage is
   generated once more, and a second rejection ends the run).
@@ -52,8 +54,34 @@ read-only.
   then resume.
 - **Next phase:** when the active phase is implemented, the page offers to
   activate the next one.
-- **When a run ends,** the page says why and what to do next, for example after
-  a usage limit, a reached budget or a failed call.
+- **When a run ends,** see below.
+
+### After a run has stopped
+
+The page says what happened and what to do, and offers the options that fit the
+way the run ended, the stage and the state of the project, the recommended one
+first. Each button says what it keeps and what is done again, and shows the
+matching terminal command where there is one.
+
+| Option | What it does |
+|---|---|
+| Continue the run / Try again | Resumes; finished stages, tickets and answered interview rounds are kept |
+| Rebuild from a stage | Asks first, moves that stage and everything after it to `spec/.invalidated/` and makes them again |
+| Open a settings group, edit the requirements or instructions | Goes to the Settings area |
+| Answer the open questions, activate the next phase | As described above |
+| Show the run log, copy the technical details | Changes nothing |
+
+If Claude answers in a form the harness cannot read, it asks Claude once more by
+itself. Only if that fails too, the run stops and offers **Try again**. In the
+concept stage this repeats only that last step; other stages are run again. A sentence where the harness expects a structured
+suggestion, assumption or question is accepted.
+
+### Run log
+
+**Run log**, at the bottom of the Run area, lists what `harness log` lists: time,
+stage, model, tokens, cost and session of each entry, newest first, with a filter
+by stage. It can be read while a run is going on. Lines it cannot read are
+counted and left out.
 
 ### Notifications
 
@@ -83,6 +111,15 @@ harness does not use), are not shown.
 When you switch how Claude is reached, the page adjusts `provider` of the text
 stages itself and marks the stages whose model needs a new choice.
 
+A new project shows the models of the balanced preset for the chosen way of
+reaching Claude, so no preset is needed. Typing in a model field filters the
+list (`hai` shows the Haiku models). Below a name without a version (`opus`,
+`sonnet`, `haiku`) the page says which model it stands for: with a subscription,
+the current model of that family, as Claude Code picks it; with an API key the
+text stages need a full name, and the page offers it as a button.
+
+**Discard** asks for confirmation before it drops unsaved changes.
+
 **Review changes** shows the difference that **Save** writes. Comments, the
 order of keys and settings you did not change are kept. A value the harness
 would not accept is shown at its field and cannot be saved. If the file was
@@ -90,7 +127,7 @@ changed elsewhere after the page loaded it, nothing is written; you can reload
 the file and keep your entries.
 
 In a project without `harness.config.yaml`, the page first asks for a project
-name, offers a preset and asks for your requirements.
+name, offers a preset (optional) and asks for your requirements.
 
 ### Requirements and instructions
 
@@ -109,6 +146,10 @@ approved stages again.
 A preset is a named set of settings. Applying it only fills the form: each
 section the preset contains (for example all stage models) replaces that section,
 others stay. Nothing is written until you save.
+
+Each built-in preset also sets the models for requirements and survey. After
+applying a preset, **No preset (balanced defaults)** puts the default models
+back; it does not restore models you had picked by hand before.
 
 The built-in presets are read-only. **Save as preset** stores the current
 settings, without the `project` section, so you can apply them in another

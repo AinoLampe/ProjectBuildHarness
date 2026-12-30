@@ -31,7 +31,7 @@ from harness.stages.base import StageResult, declared_io_for
 
 
 def parse_consolidation(
-    text: str, *, re_ask: Callable[[str], str] | None = None
+    text: str, *, re_ask: Callable[[str], str] | None = None, task: str = ""
 ) -> ConsolidationVerdict:
     """Parse the consolidation step's structured JSON verdict (T-500):
     `conflict_found` is a first-class boolean the model sets explicitly —
@@ -39,7 +39,7 @@ def parse_consolidation(
     conflict" phrase list (the historical bug: a model answering "No
     conflicts found." was recorded as a **conflict** because that exact
     phrase wasn't on the list)."""
-    return parse_structured(text, ConsolidationVerdict, re_ask=re_ask)
+    return parse_structured(text, ConsolidationVerdict, re_ask=re_ask, task=task)
 
 
 _YAML_FENCE_RE = re.compile(r"```ya?ml\s*\n(.*?)```", re.DOTALL)
@@ -194,7 +194,7 @@ class GuidelinesStage:
                 template_version=self.prompt_version,
             ).text
 
-        outcome = parse_consolidation(consolidation_text, re_ask=_re_ask)
+        outcome = parse_consolidation(consolidation_text, re_ask=_re_ask, task=consolidation_prompt)
 
         if outcome.conflict_found:
             record_decision(

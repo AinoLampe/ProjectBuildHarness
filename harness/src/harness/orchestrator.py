@@ -83,7 +83,12 @@ from harness.journal import (
 from harness.phases import later_phase_waits, left_over_warning
 from harness.protected import check_interrupted
 from harness.sandbox import Sandbox
-from harness.stages.concept import ConceptStage, check_phasing, sync_phasing
+from harness.stages.concept import (
+    ConceptStage,
+    check_phasing,
+    phasing_notice,
+    sync_phasing,
+)
 from harness.stages.guidelines import GuidelinesStage, sync_checks_yaml
 from harness.stages.implement import ImplementStage
 from harness.stages.requirements import RequirementsStage
@@ -1010,6 +1015,9 @@ class Orchestrator:
                 "part of the new result"
             )
             policy = "interactive"
+        phasing = self.config.implementation.phasing
+        if stage == "concept" and phasing != "single" and (unsaid := phasing_notice(text)):
+            self.on_notice(unsaid)
         try:
             approved = apply_gate(
                 self._approval_request(stage, path, text, edited, last_attempt),
@@ -1022,7 +1030,6 @@ class Orchestrator:
             )
             raise
 
-        phasing = self.config.implementation.phasing
         if stage == "concept":
             check_phasing(self.folder, approved, phasing)
         if approved != text:

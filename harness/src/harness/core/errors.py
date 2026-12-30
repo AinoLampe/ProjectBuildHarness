@@ -19,6 +19,12 @@ class StageError(HarnessError):
     """Raised when a stage fails to produce its declared outputs."""
 
 
+class UnusableAnswer(StageError):
+    """A text answer of the model that could not be read in the expected
+    format, also after the one repeat request. There is nothing for the user
+    to correct: running the stage again asks the model again (PBH-85)."""
+
+
 class PreflightFailed(HarnessError):
     """A check before the run found that it cannot work; nothing was paid."""
 

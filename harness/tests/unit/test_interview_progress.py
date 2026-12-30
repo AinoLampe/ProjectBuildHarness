@@ -199,8 +199,8 @@ def test_a_concept_the_stage_refuses_is_written_again_without_asking_again(
 ) -> None:
     folder = project(tmp_path)
     run = Run()
-    run.model[8] = "# Concept without the required section\n"
-    with pytest.raises(StageError, match="Phasing"):
+    run.model[8] = "# Concept\n\n## Phasing\n```yaml\nphases: nonsense\n```\n"
+    with pytest.raises(StageError, match="phases"):
         run.concept(folder)
     run.model = [NONE, CONCEPT, ALL_READY_JSON]  # what followed the last answer
     asked = len(run.asked)

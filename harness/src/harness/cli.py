@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sys
 import traceback
 from collections.abc import Callable, Generator, Mapping
@@ -29,7 +30,7 @@ from harness.adapters.text import DEFAULT_MAX_TOKENS, TextStageAdapter
 from harness.budget import RATE_TABLE, BudgetGuard, ModelRate
 from harness.completion import unfinished_stages
 from harness.config import HarnessConfig, ModelRoute, load_config
-from harness.contracts import InterviewAnswers, InterviewRound, ItemDecision
+from harness.contracts import InterviewAnswers, InterviewRound, ItemDecision, QuestionItem
 from harness.core.clock import Clock, SystemClock
 from harness.core.errors import (
     AdapterError,
@@ -116,13 +117,34 @@ _ITEM_CHOICES: dict[str, Literal["accept", "reject", "defer"]] = {
 }
 
 
-def _prompt_text(label: str) -> str:
-    """One reply; `!edit` opens the editor for multi-line text."""
-    reply = typer.prompt(label, default="", show_default=False)
-    if reply.strip() == "!edit":
-        edited = edit_text("")
-        return (edited or "").strip()
-    return reply.strip()
+def _blocking_reply(item: QuestionItem) -> str:
+    """The answer to one blocking question: a number chooses a proposed answer,
+    any other text is the user's own. Never empty, and an empty reply does not
+    choose the recommended one (PBH-87)."""
+    options = item.ordered_options()
+    for number, option in enumerate(options, start=1):
+        mark = " (recommended)" if option.recommended else ""
+        typer.echo(f"  {number}) {option.text}{mark}")
+        if option.consequence:
+            typer.echo(f"     {option.consequence}")
+    choose = "a number, your own answer" if options else "answer"
+    label = f"{choose} (!edit for multi-line, !defer to postpone)"
+    while True:
+        typed = typer.prompt(label, default="", show_default=False).strip()
+        number = int(typed) if options and re.fullmatch(r"[0-9]+", typed) else None
+        if number is not None:
+            if 1 <= number <= len(options):
+                return options[number - 1].text
+            typer.echo(
+                f"there is no proposed answer {number}: choose 1 to {len(options)}, "
+                "or write your own answer in words or with !edit"
+            )
+        else:
+            reply = (edit_text("") or "").strip() if typed == "!edit" else typed
+            if reply:
+                return reply
+            typer.echo("a blocking question needs an answer")
+        label = choose
 
 
 def interactive_ask_user(interview: InterviewRound) -> InterviewAnswers:
@@ -133,10 +155,7 @@ def interactive_ask_user(interview: InterviewRound) -> InterviewAnswers:
     typer.echo(f"--- interview round {interview.round} ---")
     for item in interview.blocking:
         typer.echo(f"[{item.id}] ({item.severity}) {item.text}")
-        reply = _prompt_text("answer (!edit for multi-line, !defer to postpone)")
-        while not reply:
-            typer.echo("a blocking question needs an answer")
-            reply = _prompt_text("answer")
+        reply = _blocking_reply(item)
         if reply == "!defer":
             items.append(ItemDecision(id=item.id, decision="defer"))
         else:
@@ -477,6 +496,7 @@ _FAILED = {
     "rejected_twice": "the result was rejected a second time",
     "preflight_failed": "a check before the run failed",
     "invalid_config": "the config is not valid",
+    "unusable_answer": "Claude's answer could not be used; run it again, finished work is kept",
     "harness_error": "the run failed",
     "unexpected_error": "an unexpected error",
 }

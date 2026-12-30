@@ -126,9 +126,52 @@ function draft(key) {
   }
 }
 
+// the proposed answers as they are shown: the recommended one first
+const proposals = (item) =>
+  [...(item.options || [])].sort((a, b) => Number(b.recommended) - Number(a.recommended));
+
+// the space keeps the two words apart for a screen reader
+const proposalName = (option) => [el("span", {}, option.text), option.recommended && " ",
+  option.recommended && el("strong", { class: "recommended" }, "Recommended")];
+
+// a blocking question with proposed answers: one of them, an own answer or later
+function survey(item, legend, saved, keep) {
+  const value = saved[item.id] || {};
+  // a draft of an earlier version has only `text` and `defer`
+  const pick = value.pick || (value.defer ? "defer" : value.text ? "own" : "");
+  const name = `answer-of-${item.id}`;
+  let chosen = value.option;
+  const store = () => {
+    const checked = field.querySelector("input[type=radio]:checked");
+    if (checked?.dataset.option !== undefined) chosen = checked.dataset.option;
+    keep(item.id, { pick: checked?.value || "", option: chosen, text: text.value });
+  };
+  const radio = (kind, checked, more = {}) =>
+    el("input", { type: "radio", name, value: kind, checked, onchange: store, ...more });
+  const own = radio("own", pick === "own");
+  const text = el("textarea", {
+    rows: "3", id: `answer-${item.id}`, "aria-label": `Own answer to ${item.id}`,
+    // typing is choosing the own answer
+    oninput: () => { own.checked = true; store(); },
+  });
+  text.value = value.text || "";
+  const field = el("fieldset", { class: "item", "data-item": item.id }, legend,
+    ...proposals(item).map((option) => el("label", { class: "option" },
+      radio("option", pick === "option" && value.option === option.text,
+        { "data-option": option.text }),
+      el("span", {}, ...proposalName(option),
+        option.consequence && el("span", { class: "hint" }, option.consequence)))),
+    el("label", { class: "option" }, own, el("span", {}, "Own answer")),
+    text,
+    el("label", { class: "option" }, radio("defer", pick === "defer"),
+      el("span", {}, "Decide later")));
+  return field;
+}
+
 function itemField(item, kind, saved, keep) {
   const value = saved[item.id] || {};
   const legend = el("legend", {}, `${item.id} (${item.severity}): ${item.text}`);
+  if (kind === "blocking" && proposals(item).length) return survey(item, legend, saved, keep);
   if (kind === "blocking") {
     const text = el("textarea", {
       rows: "4", id: `answer-${item.id}`, "aria-label": `Answer to ${item.id}`,
@@ -163,6 +206,15 @@ function answersOf(round, form) {
       const field = form.querySelector(`[data-item="${CSS.escape(item.id)}"]`);
       if (kind !== "blocking") {
         items.push({ id: item.id, decision: field.querySelector("input:checked").value });
+      } else if (proposals(item).length) {
+        const checked = field.querySelector("input:checked");
+        const text = checked?.value === "option"
+          ? checked.dataset.option : field.querySelector("textarea").value.trim();
+        if (checked?.value === "defer") items.push({ id: item.id, decision: "defer" });
+        else {
+          if (!checked || !text) missing.push(item.id);
+          items.push({ id: item.id, decision: "answer", text });
+        }
       } else if (field.querySelector("input").checked) {
         items.push({ id: item.id, decision: "defer" });
       } else {
@@ -191,7 +243,11 @@ function interview(request) {
       const { items, missing } = answersOf(round, form);
       if (missing.length) {
         problem.textContent = `Answer these or mark them "Decide later": ${missing.join(", ")}`;
-        form.querySelector(`#answer-${CSS.escape(missing[0])}`).focus();
+        const open = form.querySelector(`[data-item="${CSS.escape(missing[0])}"]`);
+        // the text field of an own answer, else the first choice
+        const own = open.querySelector('input[value="own"]:checked');
+        (own || !open.querySelector('input[type="radio"]')
+          ? open.querySelector("textarea") : open.querySelector("input")).focus();
         return;
       }
       await act("/api/run/answers", { id: request.id, answers: { items } });
@@ -217,6 +273,10 @@ function answered(rounds) {
       el("dl", {}, ...answers.items.flatMap((a) => [
         el("dt", {}, `${a.id}: ${items.get(a.id)?.text || ""}`),
         el("dd", {}, a.decision === "answer" ? a.text : a.decision),
+        items.get(a.id)?.options?.length && el("dd", { class: "offered" }, "Proposed answers:",
+          el("ul", {}, ...proposals(items.get(a.id)).map((option) => el("li", {},
+            ...proposalName(option),
+            option.consequence && el("span", { class: "hint" }, ` ${option.consequence}`))))),
       ])));
   });
 }
@@ -527,40 +587,65 @@ function notes(data) {
 
 // ---- how a run ended -------------------------------------------------------
 
-// headline and next step per way a run can end
+// the headline per way a run can end; what to do about it comes from the server
 const ENDINGS = {
-  finished: ["Finished.",
-    "The project is built. To change it, edit the requirements and start again."],
-  finished_with_warnings: ["Finished, with open points.", "Read the points below."],
-  escalation: ["Stopped: a decision of yours is needed.",
-    "Answer the questions below, then resume."],
-  phase_boundary: ["The active phase is implemented.", "Activate the next phase, then resume."],
-  usage_limit: ["Paused: the usage limit of the Claude subscription was reached.",
-    "Resume when the limit has reset. Finished work is kept."],
-  budget_reached: ["Stopped: the budget of this run is reached.",
-    "Raise the budget in the settings if you want, then resume."],
-  rejected_twice: ["Stopped: the result was rejected a second time.",
-    "Change the requirements or the instructions, then resume."],
-  preflight_failed: ["Stopped: a check before the run failed.",
-    "Fix what is named below, then resume. No paid call was made."],
-  container_unavailable: ["Stopped: Docker or the container image is not available.",
-    "Start Docker or build the image as named below, then resume."],
-  call_failed: ["Stopped: a call to Claude failed.",
-    "Check the API key or your Claude login and the reason below, then resume."],
-  project_not_ready: ["Stopped: the project is not ready.",
-    "Do what is named below, for example commit your changes, then resume."],
-  files_changed: ["Stopped: files of the harness were changed during a run that was killed.",
-    "Look at the files named below, then resume."],
-  invalid_config: ["Stopped: the settings are not valid.", "Correct the settings, then resume."],
-  harness_error: ["Stopped: the run failed.",
-    "Read the technical details, correct the cause, then resume."],
-  unexpected_error: ["Stopped: an unexpected error.",
-    "Finished work is kept. Resume to try again; if it happens again, report the details."],
-  project_busy: ["Not started: another run is working on this project.",
-    "Wait until it has ended, or stop it, then start again."],
-  stopped: ["Stopped. Finished stages and tickets are kept.", "Resume when you like."],
+  finished: "Finished.",
+  finished_with_warnings: "Finished, with open points.",
+  escalation: "Stopped: a decision of yours is needed.",
+  phase_boundary: "The active phase is implemented.",
+  usage_limit: "Paused: the usage limit of the Claude subscription was reached.",
+  budget_reached: "Stopped: the budget of this run is reached.",
+  rejected_twice: "Stopped: the result was rejected a second time.",
+  preflight_failed: "Stopped: a check before the run failed.",
+  container_unavailable: "Stopped: Docker or the container image is not available.",
+  call_failed: "Stopped: a call to Claude failed.",
+  unusable_answer: "Stopped: Claude's answer could not be used.",
+  project_not_ready: "Stopped: the project is not ready.",
+  files_changed: "Stopped: files of the harness were changed during a run that was killed.",
+  invalid_config: "Stopped: the settings are not valid.",
+  harness_error: "Stopped: the run failed.",
+  unexpected_error: "Stopped: an unexpected error.",
+  project_busy: "Not started: another run is working on this project.",
+  stopped: "Stopped. Finished stages and tickets are kept.",
 };
-const DETAILS = ["harness_error", "unexpected_error"];
+// endings whose messages are technical; the explanation says what happened
+const DETAILS = ["harness_error", "unexpected_error", "unusable_answer"];
+
+// what each option of the server does
+const ACTIONS = {
+  resume: () => startRun(null),
+  rebuild: (option) => {
+    const what = run.data.rebuild[option.target];
+    if (confirm(`Rebuild from ${option.target}? ${what} are moved to spec/.invalidated/ `
+      + "and made again.")) startRun(option.target);
+  },
+  settings: (option) => goToSettings(option.target)(),
+  document: (option) => {
+    goToSettings("requirements")();
+    $(`doc-${option.target}`)?.focus();
+  },
+  answer: () => {
+    $("run-questions").scrollIntoView();
+    $("run-questions").querySelector("textarea, input")?.focus();
+  },
+  phase: (option) => act("/api/run/phase", { phase: option.target }),
+  log: () => {
+    const section = $("log");
+    section.open = true;
+    section.scrollIntoView();
+    section.querySelector("summary").focus();
+  },
+  copy: () => navigator.clipboard.writeText(run.data.result.messages.join("\n")),
+};
+
+function choices(options) {
+  return el("ul", { class: "options" }, ...options.map((option, index) => el("li", {},
+    el("button", { type: "button", class: index === 0 ? "primary" : "",
+      "data-action": option.action, onclick: () => ACTIONS[option.action](option) },
+    option.label),
+    el("span", { class: "hint" }, `${index === 0 ? "Recommended. " : ""}${option.effect}`),
+    option.command && el("code", {}, option.command))));
+}
 
 function summary(data) {
   const state = data.progress.state;
@@ -578,17 +663,56 @@ function result(data) {
   part("run-result", [ending, data.progress.state?.escalations.length,
     data.progress.next_phase], () => {
     if (!ending) return [];
-    const [headline, next] = ENDINGS[ending.kind] || [ending.kind, ""];
     const messages = ending.messages.map((m) => el("p", {}, m));
     return [el("div", { class: "card", id: "ending", "data-kind": ending.kind },
-      el("h2", {}, headline),
+      el("h2", {}, ENDINGS[ending.kind] || ending.kind),
+      el("p", { class: "explanation" }, ending.explanation),
       ...(DETAILS.includes(ending.kind)
         ? [el("details", {}, el("summary", {}, "Technical details"), ...messages)] : messages),
-      el("p", {}, next),
-      ["budget_reached", "invalid_config"].includes(ending.kind) && el("button",
-        { type: "button", onclick: goToSettings("budget") }, "Open the budget settings"),
+      choices(ending.options || []),
       ending.kind.startsWith("finished") && summary(data))];
   });
+}
+
+// ---- the run log -------------------------------------------------------------
+
+async function fillLog() {
+  const section = $("log");
+  if (!section?.open) return;
+  let found;
+  try {
+    found = await api("/api/run/log");
+  } catch (error) {
+    found = { entries: [], problem: error.message };
+  }
+  const wanted = $("log-stage").value;
+  const from = JSON.stringify([found, wanted]);
+  if (section.dataset.from === from) return;
+  section.dataset.from = from;
+  const stages = [...new Set(found.entries.map((e) => e.stage))].sort();
+  if (wanted && !stages.includes(wanted)) stages.push(wanted);
+  $("log-stage").replaceChildren(el("option", { value: "" }, "all stages"),
+    ...stages.map((stage) => el("option", { value: stage }, stage)));
+  $("log-stage").value = wanted;
+  const shown = found.entries.filter((e) => !wanted || e.stage === wanted);
+  $("log-entries").replaceChildren(...[
+    found.problem && el("p", { class: "notice warning" }, found.problem),
+    table("Calls, newest first", ["Time", "Stage", "Model", "Tokens in / out", "Cost", "Session"],
+      shown.map((e) => [new Date(e.time).toLocaleString(), e.stage, e.model,
+        `${e.input_tokens} / ${e.output_tokens}`, `$${e.cost_usd.toFixed(4)}`, e.session || ""])),
+    !shown.length && el("p", {}, "No runs recorded."),
+  ].filter(Boolean));
+}
+
+function runLog() {
+  // built once, so it stays open while the run goes on
+  part("run-log", true, () => [el("details", { id: "log", ontoggle: fillLog },
+    el("summary", {}, "Run log"),
+    el("label", { class: "row" }, "Stage",
+      el("select", { id: "log-stage", onchange: fillLog },
+        el("option", { value: "" }, "all stages"))),
+    el("div", { id: "log-entries" }))]);
+  fillLog();
 }
 
 // ---- telling the user ------------------------------------------------------
@@ -610,7 +734,7 @@ function waiting(data) {
     });
   }
   if (!data.running && data.result) {
-    const [headline] = ENDINGS[data.result.kind] || [data.result.kind];
+    const headline = ENDINGS[data.result.kind] || data.result.kind;
     events.push({ id: data.result.id, mark: "(done)", text: `The run has ended. ${headline}` });
   }
   return events;
@@ -659,6 +783,7 @@ async function poll() {
   questions(data);
   result(data);
   history(data);
+  runLog();
   progress(data);
   notes(data);
   notify(data);

@@ -35,8 +35,17 @@ unique `id` (assumptions `A-1`, `A-2`, ...; blocking questions `Q-1`, ...; sugge
 ...), a `text`, and a `severity` of `low`, `med` or `high`:
 
 {"assumptions": [{"id": "A-1", "severity": "low", "text": "proceeding unless corrected"}],
- "blocking": [{"id": "Q-1", "severity": "high", "text": "a question that must be answered"}],
+ "blocking": [{"id": "Q-1", "severity": "high", "text": "a question that must be answered",
+               "options": [{"text": "one possible answer", "consequence": "what it means",
+                            "recommended": true},
+                           {"text": "another answer", "consequence": "what it means",
+                            "recommended": false}]}],
  "suggestions": [{"id": "S-1", "severity": "low", "text": "an optional improvement"}]}
+
+Give every blocking question 2 to 4 proposed answers in `options`, different from each other.
+Each has a short `text`, which is used as the user's answer as it stands, and one line about its
+`consequence`. Mark exactly one as `recommended`: the one that fits the requirements and the
+project best.
 
 Leave `blocking` empty once every blocking question from prior rounds has been resolved. An
 assumption the user rejected is carried into the next round by the harness as a blocking

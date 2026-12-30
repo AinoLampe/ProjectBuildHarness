@@ -287,7 +287,7 @@ class TicketsStage:
                 template_version=self.prompt_version,
             ).text
 
-        return parse_structured(call(prompt), model_cls, re_ask=call)
+        return parse_structured(call(prompt), model_cls, re_ask=call, task=prompt)
 
     def run(
         self, folder: ProjectFolder, adapter: TextStageAdapter, rendered_prompt: str

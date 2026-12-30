@@ -105,7 +105,8 @@ Options: `--port <number>` (default 8737, or the next free one) and `--no-browse
 
 1. Click **Set up the settings**.
 2. Enter a **Project name**.
-3. Choose a preset and click **Apply**. This step is required: it fills in the models.
+3. Optionally choose a preset and click **Apply**. Without one, the balanced default models
+   are used. **No preset (balanced defaults)** brings them back after a preset.
 
    | Preset | For |
    |---|---|
@@ -122,12 +123,15 @@ Options: `--port <number>` (default 8737, or the next free one) and `--no-browse
 1. Open **Run** and click **Start** (**Resume** if the project has been run before).
 2. Answer when you are asked. The tab title shows `(!)` while the harness waits for you and
    `(done)` when the run has ended.
-   * **Interview:** answer each question or choose **Decide later**.
+   * **Interview:** answer each question or choose **Decide later**. Where answers are
+     proposed, choose one or write your own.
    * **Approvals:** **Approve**, **Edit** or **Reject** with feedback. A second rejection ends
      the run.
    * **Open questions:** choose a proposal or write an answer, then resume.
    * **Next phase:** if the project is built in phases, the page offers to activate the next.
 3. **Stop** ends the run. Finished stages and tickets are kept.
+4. When a run has stopped, the page says why and offers the options that fit. The **Run log**
+   at the bottom lists every call with tokens and cost.
 
 **Rebuild from** generates a stage and everything after it again.
 
@@ -181,6 +185,10 @@ uv run harness run --project ~/my-project
 The run asks its interview questions and approvals in the terminal. Run the same command again
 to resume after a stop, an error or a usage limit.
 
+A question can show numbered answers, the first one recommended. Type a number to choose it, or
+type your own answer, `!defer` to decide later or `!edit` to write in your editor. A number
+that is not listed, or an empty line, asks again.
+
 ### Commands
 
 Every command takes `--project <folder>`. Use `uv run harness <command> --help` for details.
@@ -229,16 +237,18 @@ $env:FAKE_WORKER = "full"
 uv run python -m tests.fakes.fake_ui ui --project $HOME\harness-demo
 ```
 
-Then follow [section 5](#5-running-from-the-ui); any preset works.
+Then follow [section 5](#5-running-from-the-ui); a preset is not needed.
 
 ## 8. Troubleshooting
 
 | Message or symptom | What to do |
 |---|---|
-| `could not read config file ... harness.config.yaml` | The settings were never saved. In the UI: enter a name, **Apply** a preset, then **Save**. On the CLI: create the file ([section 6](#6-running-from-the-cli)). |
+| `could not read config file ... harness.config.yaml` | The settings were never saved. In the UI: enter a name, then **Save**. On the CLI: create the file ([section 6](#6-running-from-the-cli)). |
 | **Save** is greyed out | Nothing was changed, a field has an error (shown on the page), or a run is active. |
 | `requirements.md is empty` | Write your requirements and save. |
 | Docker is not running or not reachable | Start Docker and run again. |
 | The default container image has not been built | Run the `docker build` command from [section 2](#2-first-time-installation). |
 | `Preflight failed (runtime.backend: claude_subscription)` | Run `claude login`, check with `claude auth status`. |
+| `Claude's answer could not be used` | Nothing to correct: run again (UI: **Try again**). Finished work and answered rounds are kept. If it happens again, rebuild from that stage or choose another model for it. |
+| A run stopped and it is not clear why (UI) | Read the explanation on the Run page and open the **Run log**; on the CLI use `harness log`. |
 | The server does not answer (UI) | Start `harness ui` again and open the new address. |

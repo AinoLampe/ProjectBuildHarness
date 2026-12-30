@@ -3,6 +3,8 @@ description: Claude subscription; Opus everywhere at high effort. Reaches usage 
 config:
   runtime: { backend: claude_subscription }
   models:
+    requirements: { model: opus, effort: high, max_tokens: 32000 }
+    survey: { agent: claude-code, model: opus, effort: high }
     concept: { model: opus, effort: xhigh, max_tokens: 32000 }
     guidelines: { model: opus, effort: high, max_tokens: 32000 }
     tickets: { model: opus, effort: xhigh, max_tokens: 32000 }

@@ -3,9 +3,12 @@ network, no Docker. `python -m tests.fakes.fake_worker --project X`.
 
 `FAKE_WORKER` selects what happens: `hang-model` blocks in a command during the
 first model call, `escalate` makes the reviewer reject for ever, `interview`
-makes the concept stage ask a question, `twice` has a second concept for a
-rejected one, `usage` reaches a usage limit, `full` asks at every gate and can be
-stopped and resumed anywhere, `parallel` and `hang-parallel` build
+makes the concept stage ask a question (`survey`: with proposed answers),
+`twice` has a second concept for a
+rejected one, `unusable` asks a question and, while the file `unusable-once` is
+beside the project, gives an unreadable answer after it, `usage` reaches a usage
+limit, `full` asks with proposed answers and at every gate and can be resumed,
+`parallel` and `hang-parallel` build
 two tickets in parallel sessions (the second kind blocks in each).
 """
 
@@ -27,7 +30,7 @@ from harness.orchestrator import Orchestrator, OrchestratorResult
 from harness.processes import run_process
 from harness.sandbox import Sandbox
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
-from tests.fakes.fake_interview import WITH_BLOCKING_JSON
+from tests.fakes.fake_interview import SURVEY_JSON, WITH_BLOCKING_JSON
 from tests.fakes.fake_parallel import ParallelAgent, UnitReviewer
 from tests.test_e2e_pipeline import CONFIG_YAML, build_orchestrator, text_script
 from tests.unit.test_parallel import make_stage
@@ -83,11 +86,11 @@ class StuckAgent(FakeCodingAgent):
 
 
 def _left_to_do(
-    folder: ProjectFolder, script: list[GenerationResult | Exception]
+    folder: ProjectFolder, script: list[GenerationResult | Exception], asked: str
 ) -> list[GenerationResult | Exception]:
     """The script without the answers an earlier run has used: the calls a
     resumed interview replays, and the stages whose results are there."""
-    brainstorm = [GenerationResult(WITH_BLOCKING_JSON, TokenUsage(10, 10)), *script[:4]]
+    brainstorm = [GenerationResult(asked, TokenUsage(10, 10)), *script[:4]]
     guidelines, tickets = script[4:6], script[6:]
     saved = load_progress(folder.read_text(folder.spec_interview_json, required=False))
     if folder.spec_concept_md.is_file():
@@ -101,6 +104,21 @@ def _left_to_do(
     return [*brainstorm, *guidelines, *tickets]
 
 
+def _unreadable_once(
+    folder: ProjectFolder, script: list[GenerationResult | Exception], asked: str
+) -> None:
+    """While `unusable-once` is beside the project, the first answer after the
+    question cannot be read, also when asked a second time."""
+    once = folder.root.parent / "unusable-once"
+    if not once.is_file():
+        return
+    once.unlink()
+    first = script[0]
+    at = 1 if isinstance(first, GenerationResult) and first.text == asked else 0
+    junk = GenerationResult("I cannot say.", TokenUsage(10, 10))
+    script[at:at] = [junk, junk]
+
+
 def _build(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orchestrator:
     del config, clock
     mode = os.environ.get("FAKE_WORKER", "")
@@ -108,15 +126,20 @@ def _build(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orches
         return cast("Orchestrator", ParallelBuild(folder, hang=mode == "hang-parallel"))
     config_text = folder.harness_config_yaml.read_text(encoding="utf-8")
     script = text_script()
-    if mode == "interview":
+    if mode in ("interview", "survey"):
         first = script[0]
         assert isinstance(first, GenerationResult)
-        script[0:1] = [GenerationResult(WITH_BLOCKING_JSON, first.usage), first]
+        asked = SURVEY_JSON if mode == "survey" else WITH_BLOCKING_JSON
+        script[0:1] = [GenerationResult(asked, first.usage), first]
     if mode == "twice":  # a second concept, after a rejection
         script[0:0] = text_script()[:4]
     if mode == "full":  # every gate asks; a resumed run skips what is done
         config_text = CONFIG_YAML.replace(": auto_approve", ": interactive")
-        script = _left_to_do(folder, script)
+        script = _left_to_do(folder, script, SURVEY_JSON)
+        _unreadable_once(folder, script, SURVEY_JSON)
+    if mode == "unusable":
+        script = _left_to_do(folder, script, WITH_BLOCKING_JSON)
+        _unreadable_once(folder, script, WITH_BLOCKING_JSON)
     requirements = folder.requirements_md.read_text(encoding="utf-8")
     orchestrator, _folder, text, _coding = build_orchestrator(
         folder.root, config_text=config_text, text_script_override=script

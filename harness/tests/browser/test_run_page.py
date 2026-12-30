@@ -11,6 +11,7 @@ import pytest
 from playwright.sync_api import Dialog, Page, Route, expect
 
 from harness.outcome import EXIT_CODES
+from harness.ui import endings
 from tests.unit.test_worker import INTERACTIVE, ROOT, project
 
 expect.set_options(timeout=30_000)
@@ -189,6 +190,7 @@ ENDINGS = {
     "preflight_failed": "a check before the run failed",
     "container_unavailable": "Docker or the container image",
     "call_failed": "a call to Claude failed",
+    "unusable_answer": "answer could not be used",
     "project_not_ready": "the project is not ready",
     "files_changed": "files of the harness were changed",
     "invalid_config": "the settings are not valid",
@@ -209,7 +211,17 @@ def test_every_way_a_run_ends_has_its_own_words_and_next_step(
     def answer(route: Route) -> None:
         response = route.fetch()
         data = response.json()
-        data["result"] = {"kind": ending["kind"], "messages": ["why <b>it</b> ended"]}
+        messages = ["why <b>it</b> ended"]
+        told = endings.describe(
+            ending["kind"],
+            project=root,
+            stage="concept",
+            messages=messages,
+            progress=data["progress"],
+            missing=[],
+            holder=None,
+        )
+        data["result"] = {"kind": ending["kind"], "messages": messages, **told}
         route.fulfill(response=response, json=data)
 
     page.route("**/api/run", answer)
@@ -220,7 +232,8 @@ def test_every_way_a_run_ends_has_its_own_words_and_next_step(
         card = page.locator(f'#ending[data-kind="{kind}"]')
         expect(card.get_by_role("heading")).to_contain_text(headline)
         expect(card).to_contain_text("why <b>it</b> ended")
-        seen.add(card.locator(":scope > p").last.inner_text())
+        seen.add(card.locator("p.explanation").inner_text())
+        expect(card.locator(".options button").first).to_be_visible()
     assert len(seen) > 10  # the next steps differ
     page.unroute("**/api/run")
 

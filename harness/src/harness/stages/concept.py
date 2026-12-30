@@ -39,7 +39,19 @@ from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.stages.base import StageResult, declared_io_for
 from harness.stages.requirements import parse_ambiguity_lines
 
-_PHASING_SECTION_RE = re.compile(r"##\s*phasing(.*?)(?=\n##\s|\Z)", re.IGNORECASE | re.DOTALL)
+# the heading may carry a number and simple formatting: `## 11. **Phasing**`
+_PHASING_SECTION_RE = re.compile(
+    r"^[ \t]*#{2,}[ \t]*(?:[*_`]+[ \t]*)?(?:\d+(?:\.\d+)*[ \t]*[.):\-–—]?[ \t]*)?(?:[*_`]+[ \t]*)?"
+    r"phasing(.*?)(?=\n##\s|\Z)",
+    re.IGNORECASE | re.DOTALL | re.MULTILINE,
+)
+# a phase list that is not in a fenced YAML block: a block with a mistake
+_BARE_PHASES_RE = re.compile(r"^[ \t]*phases[ \t]*:(?![ \t]*\[[ \t]*\])", re.MULTILINE)
+_NO_PHASES_YAML = "phases: []\nstop_after_active_phase: false\n"
+_PHASING_NOTICE = (
+    "the concept does not say whether the project is built in phases, so it is built in one go; "
+    "if you want phases, reject the concept and say so"
+)
 _YAML_FENCE_RE = re.compile(r"```ya?ml\s*\n(.*?)```", re.DOTALL)
 _NO_PHASING_PHRASES = ("no phasing", "none needed", "phasing is not")
 
@@ -97,37 +109,73 @@ def _validate_phasing_structure(value: object) -> None:
         raise StageError("phasing.yaml must set 'stop_after_active_phase' when phases are declared")
 
 
-def extract_phasing_yaml(concept_md: str) -> str:
-    """Extract the `phasing.yaml` content from the concept's '## Phasing'
-    section: either a fenced YAML block, or an explicit "no phasing needed"
-    statement (concept §6.3)."""
-    match = _PHASING_SECTION_RE.search(concept_md)
-    if match is None:
-        raise StageError("concept.md has no '## Phasing' section (concept §6.4 readiness)")
+def _is_phase_list(yaml_text: str) -> bool:
+    try:
+        loaded: object = yaml.safe_load(yaml_text)
+    except yaml.YAMLError:
+        return False
+    if not isinstance(loaded, dict):
+        return False
+    phases = cast("dict[str, object]", loaded).get("phases")
+    return isinstance(phases, list) and any(
+        isinstance(phase, dict) and "active" in phase for phase in cast("list[object]", phases)
+    )
 
-    section = match.group(1)
+
+def _phasing_section(concept_md: str) -> str | None:
+    """The text of the concept's Phasing section, the one with a YAML block
+    if there are several. Without such a section, a phase list under some other
+    heading, so that declared phases are not dropped unnoticed; else `None`."""
+    sections = [match.group(1) for match in _PHASING_SECTION_RE.finditer(concept_md)]
+    with_block = [section for section in sections if _YAML_FENCE_RE.search(section)]
+    if with_block or sections:
+        return (with_block or sections)[0]
+    elsewhere = _YAML_FENCE_RE.finditer(concept_md)
+    return next((m.group(0) for m in elsewhere if _is_phase_list(m.group(1))), None)
+
+
+def _says_no_phasing(section: str) -> bool:
+    return any(phrase in section.lower() for phrase in _NO_PHASING_PHRASES)
+
+
+def extract_phasing_yaml(concept_md: str) -> str:
+    """The `phasing.yaml` content of the concept's Phasing section (concept
+    §6.3): its fenced YAML block. A concept without the section, or whose
+    section declares no phases, has no phases (PBH-86)."""
+    section = _phasing_section(concept_md)
+    if section is None:
+        return _NO_PHASES_YAML
+
     fence_match = _YAML_FENCE_RE.search(section)
     if fence_match is not None:
         yaml_text = fence_match.group(1).strip() + "\n"
         _validate_phasing_structure(yaml.safe_load(yaml_text))
         return yaml_text
 
-    if any(phrase in section.lower() for phrase in _NO_PHASING_PHRASES):
-        return "phases: []\nstop_after_active_phase: false\n"
+    if not _says_no_phasing(section) and _BARE_PHASES_RE.search(section):
+        raise StageError("concept.md's Phasing section lists phases outside a fenced ```yaml block")
+    return _NO_PHASES_YAML
 
-    raise StageError(
-        "concept.md's Phasing section is neither a phasing.yaml block nor an "
-        "explicit 'no phasing needed' statement"
-    )
+
+def phasing_notice(concept_md: str) -> str | None:
+    """What to tell the user about a concept that leaves phasing open."""
+    section = _phasing_section(concept_md)
+    if section is not None and (_YAML_FENCE_RE.search(section) or _says_no_phasing(section)):
+        return None
+    return _PHASING_NOTICE
 
 
 def check_phasing(folder: ProjectFolder, concept: str, policy: str) -> str | None:
     """The `phasing.yaml` content that `concept` asks for, checked before the
     concept is written; `None` when it says nothing and nothing is phased."""
-    if _PHASING_SECTION_RE.search(concept) is None:
+    section = _phasing_section(concept)
+    silent = section is None or not (_YAML_FENCE_RE.search(section) or _says_no_phasing(section))
+    if silent:
         current = folder.read_text(folder.spec_phasing_yaml, required=False) or ""
         if _declares_phases(current):
-            raise StageError("the concept has lost its '## Phasing' section (concept §6.3)")
+            lost = "'## Phasing' section" if section is None else "phasing.yaml block"
+            raise StageError(f"the concept has lost its {lost} (concept §6.3)")
+    if section is None:
         return None
     try:
         derived = extract_phasing_yaml(concept)
@@ -548,7 +596,7 @@ class ConceptStage:
             return recorder.step(
                 "model",
                 template,
-                lambda: parse_structured(call(prompt), OpenQuestions, re_ask=call),
+                lambda: parse_structured(call(prompt), OpenQuestions, re_ask=call, task=prompt),
                 dump=OpenQuestions.model_dump_json,
                 load=OpenQuestions.model_validate_json,
             )
@@ -742,10 +790,20 @@ class ConceptStage:
         return recorder.step(
             "model",
             "concept_readiness",
-            lambda: parse_structured(call(prompt), ReadinessSelfCheck, re_ask=call),
+            lambda: parse_structured(call(prompt), ReadinessSelfCheck, re_ask=call, task=prompt),
             dump=ReadinessSelfCheck.model_dump_json,
             load=ReadinessSelfCheck.model_validate_json,
         )
+
+    def _missing_items(
+        self, recorder: Recorder, adapter: TextStageAdapter, concept_text: str
+    ) -> list[str]:
+        check = self._readiness_check(recorder, adapter, concept_text)
+        # nothing to decide about phasing in a single-phase project, and a
+        # concept that leaves it open is built in one go (PBH-86)
+        if self.phasing_policy == "single" or phasing_notice(concept_text):
+            check = check.model_copy(update={"phasing_decision": True})
+        return check.missing_items()
 
     def _ensure_ready(
         self,
@@ -765,7 +823,7 @@ class ConceptStage:
         bounded interview — the round cap is shared, not reset — followed by
         a revision and one final check; still missing raises. At most two
         readiness calls per run."""
-        missing = self._readiness_check(recorder, adapter, concept_text).missing_items()
+        missing = self._missing_items(recorder, adapter, concept_text)
         if not missing:
             return concept_text
         if rounds_left <= 0:
@@ -804,7 +862,7 @@ class ConceptStage:
             ),
         )
         concept_text = self._revise(recorder, adapter, concept_text, loop.resolutions, draft_text)
-        still_missing = self._readiness_check(recorder, adapter, concept_text).missing_items()
+        still_missing = self._missing_items(recorder, adapter, concept_text)
         if still_missing:
             recorder.forget_model_calls_since_last_answer()
             raise StageError(f"concept is not ready: missing {still_missing}")

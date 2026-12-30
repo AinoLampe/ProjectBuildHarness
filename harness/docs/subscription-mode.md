@@ -28,6 +28,12 @@ identical; only the transport and the billing change.
      ...
    ```
 
+   A name without a version (`opus`, `sonnet`, `haiku`) is passed to Claude Code
+   as it is, which uses its current model of that family, so it can change when
+   Claude Code or your subscription does. The API does not take these names:
+   with `runtime.backend: api` give the full name, for example
+   `claude-sonnet-5-6`.
+
    Per-stage models (`models.<stage>.model`, including the `survey` → review and
    `requirements` → concept fallbacks) behave exactly as in api mode.
 5. **Run** `harness run --project <dir>`. At start the harness runs a *preflight*

@@ -316,6 +316,11 @@ rather than free-form chatter. Each item is categorised and severity-tagged:
 - [med] Add rate limiting at the gateway; cheap insurance for a public API.
 ```
 
+A blocking question can carry two to four proposed answers, each with its
+consequence and one marked as recommended; the user chooses one, writes an own
+answer or defers. An item that Claude sends as a plain sentence is accepted and
+given an id.
+
 Every item carries an id (`A-n`, `Q-n`, `S-n`). The session is **interactive** and
 decided **per item**: the user can *answer*, *accept*, *reject* or *defer* it. Accepted
 suggestions and rejected assumptions are recorded as decisions; a rejected assumption
@@ -349,8 +354,9 @@ proceeds (`proceed_with_documented_assumptions`). This guarantees termination.
 
 Requirements are **immediate**: everything in them is in scope for the increment. The
 default `implementation.phasing: single` forbids the concept author from deferring
-scope — the concept's `## Phasing` section states that no phasing is needed, and a
-concept that declares phases is sent back once for folding and then rejected.
+scope. The concept's `## Phasing` section is optional (its heading may be
+numbered): a concept without it has no phases, and a concept that declares phases
+is sent back once for folding and then rejected.
 
 Phasing remains available, dormant, under `implementation.phasing: concept_decides`.
 Then the concept author may declare phases and write `spec/phasing.yaml`:
@@ -380,7 +386,9 @@ The concept is approvable only if it specifies: the component breakdown and thei
 responsibilities; the data model / key entities; external interfaces and
 integrations; the technology stack; the major data and control flows; non-
 functional constraints (performance, security, scale) where the requirements
-imply them; and an explicit phasing decision (in `single` mode: the statement that none is needed).
+imply them; and, under `concept_decides`, a phasing decision. Where a concept
+leaves phasing open there, the gate says so and nothing is phased; a concept
+that loses phases already declared is refused.
 
 ---
 

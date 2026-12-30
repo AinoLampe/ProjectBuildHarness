@@ -227,7 +227,7 @@ class GapTickets:
                 text, files, template_name="epic_tickets", template_version=self.prompt_version
             ).text
 
-        tickets = parse_structured(call(prompt), TicketSet, re_ask=call).tickets
+        tickets = parse_structured(call(prompt), TicketSet, re_ask=call, task=prompt).tickets
         existing = {f"{n:03d}" for n in numbers}
         validate_epic_tickets(epic, tickets, set(existing))
         _check_order(tickets, existing)
