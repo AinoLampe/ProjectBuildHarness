@@ -50,6 +50,18 @@ MODELS: tuple[CatalogModel, ...] = (
 # API price, and which effort levels they accept depends on the installed CLI.
 CLAUDE_CODE_ALIASES: tuple[str, ...] = ("opus", "sonnet", "haiku")
 
+
+def newest_model(family: str, models: tuple[CatalogModel, ...] = MODELS) -> CatalogModel | None:
+    """The model of `family` (`opus`, `sonnet`, ...) with the highest version,
+    wherever it stands in the list (PBH-90)."""
+    found: list[tuple[tuple[int, ...], CatalogModel]] = []
+    for model in models:
+        _, name, *version = model.id.split("-")
+        if name == family:
+            found.append((tuple(int(part) for part in version), model))
+    return max(found, key=lambda entry: entry[0])[1] if found else None
+
+
 _BY_ID = {model.id: model for model in MODELS}
 
 

@@ -40,7 +40,7 @@ from harness.journal import (
     resolve_escalation,
 )
 from harness.lock import ProjectBusy, project_lock
-from harness.models_catalog import CLAUDE_CODE_ALIASES, MODELS
+from harness.models_catalog import CLAUDE_CODE_ALIASES, MODELS, newest_model
 from harness.phase_activation import activate_phase
 from harness.phases import next_phase
 from harness.presets import (
@@ -377,6 +377,12 @@ class _Api:
                 for m in MODELS
             ],
             "aliases": list(CLAUDE_CODE_ALIASES),
+            # the full name to offer for a name without a version
+            "newest": {
+                alias: model.id
+                for alias in CLAUDE_CODE_ALIASES
+                if (model := newest_model(alias)) is not None
+            },
             "defaults": {
                 backend: balanced_models(backend).config["models"] for backend in BACKENDS
             },
@@ -476,7 +482,7 @@ class _Api:
                 if c.unset
                 else {"path": list(c.path), "value": c.value}
                 for c in result
-            ]
+            ],
         }
 
     def save_preset(self, body: SavePresetBody) -> object:

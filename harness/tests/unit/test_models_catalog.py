@@ -10,7 +10,9 @@ from harness.models_catalog import (
     CLAUDE_CODE_ALIASES,
     EFFORT_LEVELS,
     MODELS,
+    CatalogModel,
     find_model,
+    newest_model,
     unsupported_effort,
 )
 
@@ -76,3 +78,31 @@ def test_find_model() -> None:
     model = find_model("claude-opus-5-6")
     assert model is not None and model.name == "Claude Opus 5.6"
     assert find_model("opus") is None
+
+
+@pytest.mark.parametrize(
+    ("family", "newest"),
+    [
+        ("fable", "claude-fable-5-2"),
+        ("opus", "claude-opus-5-6"),
+        ("sonnet", "claude-sonnet-5-6"),
+        ("haiku", "claude-haiku-5-5"),
+    ],
+)
+def test_the_newest_model_of_a_family(family: str, newest: str) -> None:
+    model = newest_model(family)
+
+    assert model is not None and model.id == newest
+    assert newest_model(family, tuple(reversed(MODELS))) == model
+
+
+def test_a_model_added_to_the_catalogue_is_found_wherever_it_stands() -> None:
+    added = tuple(
+        CatalogModel(model_id, model_id, 1, 1)
+        for model_id in ("claude-opus-5-10", "claude-opus-6", "claude-haiku-5-5-20270101")
+    )
+
+    assert newest_model("opus", MODELS + added[:1]) == added[0]  # 5.10 is above 5.6
+    assert newest_model("opus", MODELS + added) == added[1]
+    assert newest_model("haiku", added + MODELS) == added[2]
+    assert newest_model("unknown") is None
