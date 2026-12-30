@@ -70,6 +70,12 @@ pre.text { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--pan
 .document { max-height: 60vh; overflow: auto; border: 1px solid var(--line); padding: 0 1rem; }
 .item { margin: 0 0 1rem; border: 0; padding: 0; }
 .item legend { font-weight: 600; }
+.option { display: flex; gap: .5rem; align-items: baseline; margin: .35rem 0;
+  overflow-wrap: anywhere; }
+.option .hint { display: block; }
+.recommended { margin-left: .5rem; font-size: .8rem; border: 1px solid var(--mark);
+  border-radius: 4px; padding: 0 .35rem; white-space: nowrap; }
+.offered { font-size: .9rem; overflow-wrap: anywhere; }
 .warning { color: var(--bad); }
 @media (max-width: 40rem) {
   .layout { flex-direction: column; }

@@ -126,9 +126,52 @@ function draft(key) {
   }
 }
 
+// the proposed answers as they are shown: the recommended one first
+const proposals = (item) =>
+  [...(item.options || [])].sort((a, b) => Number(b.recommended) - Number(a.recommended));
+
+// the space keeps the two words apart for a screen reader
+const proposalName = (option) => [el("span", {}, option.text), option.recommended && " ",
+  option.recommended && el("strong", { class: "recommended" }, "Recommended")];
+
+// a blocking question with proposed answers: one of them, an own answer or later
+function survey(item, legend, saved, keep) {
+  const value = saved[item.id] || {};
+  // a draft of an earlier version has only `text` and `defer`
+  const pick = value.pick || (value.defer ? "defer" : value.text ? "own" : "");
+  const name = `answer-of-${item.id}`;
+  let chosen = value.option;
+  const store = () => {
+    const checked = field.querySelector("input[type=radio]:checked");
+    if (checked?.dataset.option !== undefined) chosen = checked.dataset.option;
+    keep(item.id, { pick: checked?.value || "", option: chosen, text: text.value });
+  };
+  const radio = (kind, checked, more = {}) =>
+    el("input", { type: "radio", name, value: kind, checked, onchange: store, ...more });
+  const own = radio("own", pick === "own");
+  const text = el("textarea", {
+    rows: "3", id: `answer-${item.id}`, "aria-label": `Own answer to ${item.id}`,
+    // typing is choosing the own answer
+    oninput: () => { own.checked = true; store(); },
+  });
+  text.value = value.text || "";
+  const field = el("fieldset", { class: "item", "data-item": item.id }, legend,
+    ...proposals(item).map((option) => el("label", { class: "option" },
+      radio("option", pick === "option" && value.option === option.text,
+        { "data-option": option.text }),
+      el("span", {}, ...proposalName(option),
+        option.consequence && el("span", { class: "hint" }, option.consequence)))),
+    el("label", { class: "option" }, own, el("span", {}, "Own answer")),
+    text,
+    el("label", { class: "option" }, radio("defer", pick === "defer"),
+      el("span", {}, "Decide later")));
+  return field;
+}
+
 function itemField(item, kind, saved, keep) {
   const value = saved[item.id] || {};
   const legend = el("legend", {}, `${item.id} (${item.severity}): ${item.text}`);
+  if (kind === "blocking" && proposals(item).length) return survey(item, legend, saved, keep);
   if (kind === "blocking") {
     const text = el("textarea", {
       rows: "4", id: `answer-${item.id}`, "aria-label": `Answer to ${item.id}`,
@@ -163,6 +206,15 @@ function answersOf(round, form) {
       const field = form.querySelector(`[data-item="${CSS.escape(item.id)}"]`);
       if (kind !== "blocking") {
         items.push({ id: item.id, decision: field.querySelector("input:checked").value });
+      } else if (proposals(item).length) {
+        const checked = field.querySelector("input:checked");
+        const text = checked?.value === "option"
+          ? checked.dataset.option : field.querySelector("textarea").value.trim();
+        if (checked?.value === "defer") items.push({ id: item.id, decision: "defer" });
+        else {
+          if (!checked || !text) missing.push(item.id);
+          items.push({ id: item.id, decision: "answer", text });
+        }
       } else if (field.querySelector("input").checked) {
         items.push({ id: item.id, decision: "defer" });
       } else {
@@ -191,7 +243,11 @@ function interview(request) {
       const { items, missing } = answersOf(round, form);
       if (missing.length) {
         problem.textContent = `Answer these or mark them "Decide later": ${missing.join(", ")}`;
-        form.querySelector(`#answer-${CSS.escape(missing[0])}`).focus();
+        const open = form.querySelector(`[data-item="${CSS.escape(missing[0])}"]`);
+        // the text field of an own answer, else the first choice
+        const own = open.querySelector('input[value="own"]:checked');
+        (own || !open.querySelector('input[type="radio"]')
+          ? open.querySelector("textarea") : open.querySelector("input")).focus();
         return;
       }
       await act("/api/run/answers", { id: request.id, answers: { items } });
@@ -217,6 +273,10 @@ function answered(rounds) {
       el("dl", {}, ...answers.items.flatMap((a) => [
         el("dt", {}, `${a.id}: ${items.get(a.id)?.text || ""}`),
         el("dd", {}, a.decision === "answer" ? a.text : a.decision),
+        items.get(a.id)?.options?.length && el("dd", { class: "offered" }, "Proposed answers:",
+          el("ul", {}, ...proposals(items.get(a.id)).map((option) => el("li", {},
+            ...proposalName(option),
+            option.consequence && el("span", { class: "hint" }, ` ${option.consequence}`))))),
       ])));
   });
 }

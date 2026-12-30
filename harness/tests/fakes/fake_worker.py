@@ -3,7 +3,8 @@ network, no Docker. `python -m tests.fakes.fake_worker --project X`.
 
 `FAKE_WORKER` selects what happens: `hang-model` blocks in a command during the
 first model call, `escalate` makes the reviewer reject for ever, `interview`
-makes the concept stage ask a question, `twice` has a second concept for a
+makes the concept stage ask a question (`survey`: with proposed answers),
+`twice` has a second concept for a
 rejected one, `usage` reaches a usage limit, `full` asks at every gate and can be
 stopped and resumed anywhere, `parallel` and `hang-parallel` build
 two tickets in parallel sessions (the second kind blocks in each).
@@ -27,7 +28,7 @@ from harness.orchestrator import Orchestrator, OrchestratorResult
 from harness.processes import run_process
 from harness.sandbox import Sandbox
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
-from tests.fakes.fake_interview import WITH_BLOCKING_JSON
+from tests.fakes.fake_interview import SURVEY_JSON, WITH_BLOCKING_JSON
 from tests.fakes.fake_parallel import ParallelAgent, UnitReviewer
 from tests.test_e2e_pipeline import CONFIG_YAML, build_orchestrator, text_script
 from tests.unit.test_parallel import make_stage
@@ -108,10 +109,11 @@ def _build(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orches
         return cast("Orchestrator", ParallelBuild(folder, hang=mode == "hang-parallel"))
     config_text = folder.harness_config_yaml.read_text(encoding="utf-8")
     script = text_script()
-    if mode == "interview":
+    if mode in ("interview", "survey"):
         first = script[0]
         assert isinstance(first, GenerationResult)
-        script[0:1] = [GenerationResult(WITH_BLOCKING_JSON, first.usage), first]
+        asked = SURVEY_JSON if mode == "survey" else WITH_BLOCKING_JSON
+        script[0:1] = [GenerationResult(asked, first.usage), first]
     if mode == "twice":  # a second concept, after a rejection
         script[0:0] = text_script()[:4]
     if mode == "full":  # every gate asks; a resumed run skips what is done
