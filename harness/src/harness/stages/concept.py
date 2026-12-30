@@ -548,7 +548,7 @@ class ConceptStage:
             return recorder.step(
                 "model",
                 template,
-                lambda: parse_structured(call(prompt), OpenQuestions, re_ask=call),
+                lambda: parse_structured(call(prompt), OpenQuestions, re_ask=call, task=prompt),
                 dump=OpenQuestions.model_dump_json,
                 load=OpenQuestions.model_validate_json,
             )
@@ -742,7 +742,7 @@ class ConceptStage:
         return recorder.step(
             "model",
             "concept_readiness",
-            lambda: parse_structured(call(prompt), ReadinessSelfCheck, re_ask=call),
+            lambda: parse_structured(call(prompt), ReadinessSelfCheck, re_ask=call, task=prompt),
             dump=ReadinessSelfCheck.model_dump_json,
             load=ReadinessSelfCheck.model_validate_json,
         )

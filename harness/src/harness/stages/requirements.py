@@ -343,7 +343,7 @@ class RequirementsStage:
     ) -> NormalisedRequirements:
         call = self._call(adapter, original, instructions, draft)
         prompt = self._prompt(original, instructions, draft)
-        return parse_structured(call(prompt), NormalisedRequirements, re_ask=call)
+        return parse_structured(call(prompt), NormalisedRequirements, re_ask=call, task=prompt)
 
     def _repair_once(
         self,
@@ -365,7 +365,9 @@ class RequirementsStage:
             f"{self._prompt(original, instructions, draft)}\n\n{render_coverage_feedback(report)}"
         )
         try:
-            repaired = parse_structured(call(prompt), NormalisedRequirements, re_ask=call)
+            repaired = parse_structured(
+                call(prompt), NormalisedRequirements, re_ask=call, task=prompt
+            )
         except StageError:
             return model, report
         return repaired, check_coverage(

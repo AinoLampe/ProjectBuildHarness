@@ -15,10 +15,12 @@ them: do not re-ask a question that has already been answered.
 {{qa_transcript}}
 
 List any *new* blocking questions discovered. Respond with exactly one JSON object, no
-prose, no fencing, in the same schema as the brainstorm stage (each item with a unique `id`
-such as `Q-1`, a `severity` of `low`, `med` or `high`, and a `text`):
+prose, no fencing, with three lists. Every entry of every list is an object, never a plain
+sentence, with a unique `id` (assumptions `A-1`, `A-2`, ...; blocking questions `Q-1`, ...;
+suggestions `S-1`, ...), a `text`, and a `severity` of `low`, `med` or `high`:
 
-{"assumptions": [], "blocking": [{"id": "Q-1", "severity": "high", "text": "..."}],
- "suggestions": []}
+{"assumptions": [{"id": "A-1", "severity": "low", "text": "proceeding unless corrected"}],
+ "blocking": [{"id": "Q-1", "severity": "high", "text": "a question that must be answered"}],
+ "suggestions": [{"id": "S-1", "severity": "low", "text": "an optional improvement"}]}
 
-If there are none, leave `blocking` empty — that means the concept is ready.
+If there are no blocking questions, leave `blocking` empty — that means the concept is ready.
