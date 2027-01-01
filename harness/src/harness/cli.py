@@ -4,7 +4,6 @@ orchestrator (T-220) and config (T-030); `status` reads the journal (T-050);
 """
 
 import contextlib
-import hashlib
 import io
 import json
 import os
@@ -31,7 +30,7 @@ from harness.budget import RATE_TABLE, BudgetGuard, ModelRate
 from harness.completion import unfinished_stages
 from harness.config import HarnessConfig, ModelRoute, load_config
 from harness.contracts import InterviewAnswers, InterviewRound, ItemDecision, QuestionItem
-from harness.core.clock import Clock, SystemClock
+from harness.core.clock import Clock, SystemClock, archive_stamp
 from harness.core.errors import (
     AdapterError,
     ConfigError,
@@ -41,6 +40,7 @@ from harness.core.errors import (
     SandboxSetupError,
     StageError,
 )
+from harness.core.hashing import sha256_text
 from harness.editor import edit_text
 from harness.folder import ProjectFolder
 from harness.gates import ApprovalRequest, GateResponse, apply_gate
@@ -450,7 +450,7 @@ def _project_locked(project: Path, holder: str) -> Generator[None]:
 def _run_project(project: Path, from_stage: str | None, answers_file: Path | None) -> None:
     folder = ProjectFolder(project)
     # before the config is loaded or `--from` moves anything (PBH-70)
-    stamp = SystemClock().now().strftime("%Y%m%dT%H%M%SZ")
+    stamp = archive_stamp(SystemClock().now())
     if project.is_dir() and (changed := check_interrupted(project, stamp)):
         typer.echo(changed, err=True)
         raise typer.Exit(code=7)
@@ -914,7 +914,7 @@ def gate(
                 timestamp=SystemClock().now(),
                 stage=stage,
                 decision="reject",
-                artifact_hash=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                artifact_hash=sha256_text(text),
                 feedback=str(exc),
                 rejected_text=text,
             ),
@@ -941,7 +941,7 @@ def gate(
             timestamp=SystemClock().now(),
             stage=stage,
             decision="edit" if approved != text else "approve",
-            artifact_hash=hashlib.sha256(approved.encode("utf-8")).hexdigest(),
+            artifact_hash=sha256_text(approved),
             feedback=None,
         ),
     )

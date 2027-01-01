@@ -45,7 +45,7 @@ def test_independent_tickets_run_concurrently_up_to_the_limit(tmp_path: Path) ->
     )
     agent.after = dict.fromkeys(("T-010", "T-020", "T-030"), lambda: agent.max_active >= 2)
     stage = make_stage(folder, version, max_sessions=2)
-    result = stage.run(folder, agent, rendered_prompt="")
+    result = stage.run(folder, agent)
     assert result.blocking_questions == []
     assert agent.max_active == 2  # three ready tickets, two slots
     assert {"src/a.py", "src/b.py", "src/c.py"} <= merged_files(folder)
@@ -70,7 +70,7 @@ def test_dependencies_are_respected_and_see_merged_work(tmp_path: Path) -> None:
         }
     )
     stage = make_stage(folder, version, max_sessions=4)
-    stage.run(folder, agent, rendered_prompt="")
+    stage.run(folder, agent)
     assert agent.max_active == 1
     order = [c[1] for c in agent.calls if c[0] == "implement"]
     assert order == ["T-010", "T-020"]
@@ -82,7 +82,7 @@ def test_dependencies_are_respected_and_see_merged_work(tmp_path: Path) -> None:
 def test_agent_works_in_its_own_worktree_with_rewritten_prompt_paths(tmp_path: Path) -> None:
     folder, version = make_project(tmp_path, {10: []})
     agent = ParallelAgent({("implement", "T-010"): [{"src/a.py": "A\n"}]})
-    make_stage(folder, version).run(folder, agent, rendered_prompt="")
+    make_stage(folder, version).run(folder, agent)
     _kind, _unit, workdir, prompt = agent.calls[0]
     assert workdir != folder.root
     assert str(folder.root) not in prompt
@@ -98,7 +98,7 @@ def test_escalated_unit_blocks_only_its_dependents(tmp_path: Path) -> None:
         }
     )
     stage = make_stage(folder, version, reviewer=UnitReviewer(failing={"T-010"}))
-    result = stage.run(folder, agent, rendered_prompt="")
+    result = stage.run(folder, agent)
     assert progress_tickets(folder) == ["T-030"]
     assert "src/c.py" in merged_files(folder)
     assert "T-020" not in {c[1] for c in agent.calls}
@@ -114,7 +114,7 @@ def test_later_epics_depending_on_a_blocked_epic_are_not_started(tmp_path: Path)
     folder.write_text(folder.spec_tickets_dir / "020-t.md", ticket_md(20, [], epic="E02"))
     agent = ParallelAgent({("implement", "T-010"): [{"src/a.py": "A\n"}]})
     stage = make_stage(folder, version, reviewer=UnitReviewer(failing={"T-010"}))
-    result = stage.run(folder, agent, rendered_prompt="")
+    result = stage.run(folder, agent)
     assert "T-020" not in {c[1] for c in agent.calls}
     assert any("E02 was not started" in q for q in result.blocking_questions)
 
@@ -129,7 +129,7 @@ def test_resume_skips_merged_units_and_cleans_stale_worktrees(tmp_path: Path) ->
         ProgressEntry(timestamp=FIXED, ticket="T-010", summary="done", frozen_version=version),
     )
     agent = ParallelAgent({("implement", "T-020"): [{"src/b.py": "B\n"}]})
-    make_stage(folder, version).run(folder, agent, rendered_prompt="")
+    make_stage(folder, version).run(folder, agent)
     assert {c[1] for c in agent.calls} == {"T-020"}
     assert not stale.path.exists()
 
@@ -141,7 +141,7 @@ def test_unexpected_agent_error_is_raised_after_running_sessions_finish(tmp_path
         fail={"T-010": AdapterError("boom")},
     )
     with pytest.raises(AdapterError, match="boom"):
-        make_stage(folder, version).run(folder, agent, rendered_prompt="")
+        make_stage(folder, version).run(folder, agent)
     assert "src/b.py" in merged_files(folder)  # the healthy session still got merged
 
 
@@ -154,7 +154,7 @@ def test_budget_reservations_serialise_sessions_instead_of_overshooting(tmp_path
         guard=guard,
     )
     stage = make_stage(folder, version, max_sessions=3, budget=guard, reserve=3.0)
-    stage.run(folder, agent, rendered_prompt="")
+    stage.run(folder, agent)
     assert agent.max_active == 1  # 2 * 3.0 reserved would not fit under 5.0
     assert guard.total_spent_usd == pytest.approx(3.0)
     assert guard.reserved_usd == 0.0
@@ -166,7 +166,7 @@ def test_exhausted_budget_stops_the_run_before_starting_sessions(tmp_path: Path)
     agent = ParallelAgent({})
     stage = make_stage(folder, version, budget=guard, reserve=3.0)
     with pytest.raises(BudgetExceeded, match="budget is exhausted"):
-        stage.run(folder, agent, rendered_prompt="")
+        stage.run(folder, agent)
     assert agent.calls == []
 
 
@@ -176,7 +176,7 @@ def test_budget_exceeded_inside_a_session_halts_new_work(tmp_path: Path) -> None
     agent = ParallelAgent({("implement", "T-010"): [{"src/a.py": "A\n"}]}, cost=5.0, guard=guard)
     stage = make_stage(folder, version, budget=guard, reserve=0.1)
     with pytest.raises(BudgetExceeded):
-        stage.run(folder, agent, rendered_prompt="")
+        stage.run(folder, agent)
     assert "T-020" not in {c[1] for c in agent.calls}
 
 
@@ -189,7 +189,7 @@ def test_conflict_is_resolved_by_the_resolver_agent(tmp_path: Path) -> None:
         CONFLICT_FILES | {("resolve", "T-020"): [{"src/shared.py": "VALUE = 'both'\n"}]},
         after=shared_first(folder),
     )
-    result = make_stage(folder, version).run(folder, agent, rendered_prompt="")
+    result = make_stage(folder, version).run(folder, agent)
     assert result.blocking_questions == []
     assert (folder.root / "src" / "shared.py").read_text(encoding="utf-8") == "VALUE = 'both'\n"
     statuses = {m.unit: m.status for m in read_merges(folder)}
@@ -223,7 +223,7 @@ def test_resolver_leaving_markers_falls_back_to_reimplementation(
         delay=delay,
         after=shared_first(folder),
     )
-    result = make_stage(folder, version).run(folder, agent, rendered_prompt="")
+    result = make_stage(folder, version).run(folder, agent)
     assert result.blocking_questions == []
     assert {m.unit: m.status for m in read_merges(folder)}["T-020"] == "reimplemented"
     assert "src/other.py" in merged_files(folder)
@@ -248,7 +248,7 @@ def test_failed_resolver_review_is_superseded_by_reimplementation(tmp_path: Path
         after=shared_first(folder),
     )
     stage = make_stage(folder, version, reviewer=UnitReviewer(failing={"T-020::merge"}))
-    result = stage.run(folder, agent, rendered_prompt="")
+    result = stage.run(folder, agent)
     assert result.blocking_questions == []
     assert {m.unit: m.status for m in read_merges(folder)}["T-020"] == "reimplemented"
     assert open_escalations(folder) == []  # the resolver's escalation was superseded
@@ -267,7 +267,7 @@ def test_unmergeable_reimplementation_escalates_the_merge_conflict(tmp_path: Pat
         | {("resolve", "T-020"): [{}], ("implement", "T-030"): [{"src/z.py": "Z\n"}]},
         after=shared_first(folder),
     )
-    result = make_stage(folder, version, red=red).run(folder, agent, rendered_prompt="")
+    result = make_stage(folder, version, red=red).run(folder, agent)
     escalation = latest_escalation_for(folder, "T-020")
     assert escalation is not None and escalation.kind == "merge_conflict"
     assert escalation.resolution is None
@@ -351,7 +351,7 @@ def test_reimplementation_failing_review_keeps_and_names_both_attempts(tmp_path:
     )
 
     stage = make_stage(folder, version, reviewer=FailsFromSecondReview())  # type: ignore[arg-type]
-    result = stage.run(folder, agent, rendered_prompt="")
+    result = stage.run(folder, agent)
 
     assert read_merges(folder)[-1].status == "escalated"
     [escalation] = open_escalations(folder)  # the review escalation, not a second one
@@ -380,13 +380,13 @@ def test_accepting_a_failed_reimplementation_merges_its_code(tmp_path: Path) -> 
         after=shared_first(folder),
     )
     stage = make_stage(folder, version, reviewer=FailsFromSecondReview())  # type: ignore[arg-type]
-    stage.run(folder, agent, rendered_prompt="")
+    stage.run(folder, agent)
     [escalation] = open_escalations(folder)
     accept = next(p for p in escalation.proposals if p.action in CLOSING_ACTIONS)
     choose_proposal(folder, "T-020", accept.id, FIXED)
 
     later = ParallelAgent({})
-    result = make_stage(folder, version).run(folder, later, rendered_prompt="")
+    result = make_stage(folder, version).run(folder, later)
 
     assert result.blocking_questions == []
     assert "src/second.py" in merged_files(folder)
@@ -406,11 +406,11 @@ def test_an_unanswered_failed_reimplementation_stays_named_on_the_next_run(tmp_p
         after=shared_first(folder),
     )
     stage = make_stage(folder, version, reviewer=FailsFromSecondReview())  # type: ignore[arg-type]
-    stage.run(folder, agent, rendered_prompt="")
+    stage.run(folder, agent)
     [before] = open_escalations(folder)
     branches = _escalated_branches(folder)
 
-    result = make_stage(folder, version).run(folder, ParallelAgent({}), rendered_prompt="")
+    result = make_stage(folder, version).run(folder, ParallelAgent({}))
 
     assert _escalated_branches(folder) == branches
     assert [e.context for e in open_escalations(folder)] == [before.context]
@@ -429,7 +429,7 @@ def test_reimplementation_without_changes_names_the_first_attempt_only(tmp_path:
     )
 
     stage = make_stage(folder, version, reviewer=FailsFromSecondReview())  # type: ignore[arg-type]
-    stage.run(folder, agent, rendered_prompt="")
+    stage.run(folder, agent)
 
     [escalation] = open_escalations(folder)
     assert _escalated_branches(folder) == {"harness/escalated-T-020"}
@@ -451,7 +451,7 @@ def test_regression_on_the_merged_tree_is_attributed_and_reimplemented(tmp_path:
         after={"T-020": once_merged(folder, "src/a.py")},
     )
     stage = make_stage(folder, version, red=red)
-    result = stage.run(folder, agent, rendered_prompt="")
+    result = stage.run(folder, agent)
     merges = {m.unit: m for m in read_merges(folder)}
     assert merges["T-010"].status == "clean"
     assert merges["T-020"].status == "reimplemented"
@@ -471,7 +471,7 @@ def test_unanswered_merge_escalation_keeps_the_unit_blocked(tmp_path: Path) -> N
         ),
     )
     agent = ParallelAgent({("implement", "T-010"): [{"src/a.py": "A\n"}]})
-    result = make_stage(folder, version).run(folder, agent, rendered_prompt="")
+    result = make_stage(folder, version).run(folder, agent)
     assert "T-010" not in progress_tickets(folder)
     assert any("T-010::merge" in q for q in result.blocking_questions)
 
@@ -485,7 +485,7 @@ def test_resume_restarts_units_whose_worktree_was_lost(tmp_path: Path) -> None:
     record_round(folder, "T-010", 1, None, ReviewFindings(round=1, verdict="pass"))
     record_round(folder, "T-010::merge", 1, None, ReviewFindings(round=1, verdict="pass"))
     agent = ParallelAgent({("implement", "T-010"): [{"src/a.py": "A\n"}]})
-    make_stage(folder, version).run(folder, agent, rendered_prompt="")
+    make_stage(folder, version).run(folder, agent)
     assert [c[1] for c in agent.calls] == ["T-010"]  # the agent really ran again
     assert "src/a.py" in merged_files(folder)
     assert [r.round for r in read_rounds(folder, "T-010::merge")] == []
@@ -517,7 +517,7 @@ def test_git_failure_while_integrating_escalates_only_that_unit(
             ("implement", "T-020"): [{"src/b.py": "B\n"}],
         }
     )
-    result = make_stage(folder, version).run(folder, agent, rendered_prompt="")
+    result = make_stage(folder, version).run(folder, agent)
     # Which ticket reaches the merge queue first depends on thread timing; exactly one
     # of the two must have been integrated and the other escalated.
     assert len(progress_tickets(folder)) == 1

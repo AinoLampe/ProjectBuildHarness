@@ -52,7 +52,7 @@ def test_the_next_run_reports_what_a_killed_call_changed(tmp_path: Path) -> None
     folder.write_text(folder.spec_concept_md, "# Concept\n")
     image = tmp_path / "killed"
 
-    stage.run(folder, TampersAndDies(folder.root, image), "")
+    stage.run(folder, TampersAndDies(folder.root, image))
 
     assert not list(guard_dir(folder.root).glob("*.json")), "a finished call leaves no record"
     killed = image / folder.root.name
@@ -80,7 +80,7 @@ def test_an_unchanged_project_is_not_reported(tmp_path: Path) -> None:
             )
             return super().run(workdir, prompt, sandbox)
 
-    stage.run(folder, Dies([ScriptedRun(agent_ok(f"r{n}")) for n in range(9)]), "")
+    stage.run(folder, Dies([ScriptedRun(agent_ok(f"r{n}")) for n in range(9)]))
 
     assert check_interrupted(tmp_path / "killed" / folder.root.name, _STAMP) is None
 
@@ -120,7 +120,7 @@ def test_a_parallel_session_cannot_change_the_projects_harness_files(
 
     stage = make_stage_parallel(folder, version, reviewer=UnitReviewer(), rounds=2)
 
-    stage.run(folder, Escapes({}), "")
+    stage.run(folder, Escapes({}))
 
     after = target.read_text(encoding="utf-8") if target.exists() else None
     assert after == before
@@ -160,7 +160,7 @@ def test_the_guard_leaves_the_harness_own_acceptance_tests_alone(tmp_path: Path)
         notify=notices.append,
     )
 
-    result = stage.run(folder, WritesAcceptance({}), "")
+    result = stage.run(folder, WritesAcceptance({}))
 
     assert not result.blocking_questions, result.blocking_questions
     assert not [n for n in notices if "undone" in n]

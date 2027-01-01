@@ -70,7 +70,7 @@ class ParallelBuild:
             agent.pids = self.folder.root.parent
         version = latest_version(self.folder)
         assert version is not None
-        make_stage(self.folder, version).run(self.folder, agent, rendered_prompt="")
+        make_stage(self.folder, version).run(self.folder, agent)
         return OrchestratorResult(["implement"], halted=False, halt_reason=None)
 
 

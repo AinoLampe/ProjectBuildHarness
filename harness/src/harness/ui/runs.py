@@ -23,7 +23,7 @@ _KEPT_NOTES = 200
 _WAITING = {"interview": "Waiting for your answers", "approval": "Waiting for your approval"}
 
 
-class RunRefused(HarnessError):  # noqa: N818 -- reads as what happened
+class RunRefused(HarnessError):  # reads as what happened
     """The request does not fit the state of the run."""
 
 

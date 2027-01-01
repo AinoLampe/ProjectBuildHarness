@@ -36,7 +36,7 @@ def _interrupted(tmp_path: Path, severity: Severity = "major") -> ImplementStage
     stage, _folder = make_stage(tmp_path, reviewer)
     crashing = FakeCodingAgent([ScriptedRun(agent_ok("r1")), RuntimeError("crash in round 2")])
     with pytest.raises(Exception, match="crash in round 2"):
-        stage.run(stage.folder, crashing, "")
+        stage.run(stage.folder, crashing)
     return replace(stage, require_llm_review=False, reviewer=ScriptedReviewer([]))
 
 
@@ -46,7 +46,7 @@ def test_open_findings_stop_the_unit_until_the_user_closes_them(tmp_path: Path) 
     agent = coding()
 
     with pytest.raises(EscalationRequired, match="require_llm_review"):
-        stage.run(folder, agent, "")
+        stage.run(folder, agent)
 
     assert agent.calls == []  # nothing nobody could verify is paid for
     [escalation] = open_escalations(folder)
@@ -55,7 +55,7 @@ def test_open_findings_stop_the_unit_until_the_user_closes_them(tmp_path: Path) 
     assert {p.action for p in escalation.proposals} == {"accept_argument", "waive"}
 
     choose_proposal(folder, "T-010", 2, FIXED)
-    stage.run(folder, coding(), "")
+    stage.run(folder, coding())
 
     [record] = read_rounds(folder, "T-010")
     assert record.findings.verdict == "pass"
@@ -66,12 +66,12 @@ def test_an_answer_that_closes_nothing_leaves_the_findings_open(tmp_path: Path) 
     stage = _interrupted(tmp_path)
     folder = stage.folder
     with pytest.raises(EscalationRequired):
-        stage.run(folder, coding(), "")
+        stage.run(folder, coding())
     resolve_escalation(folder, "T-010", "try harder", FIXED)
     agent = coding()
 
     with pytest.raises(EscalationRequired, match="require_llm_review"):
-        stage.run(folder, agent, "")
+        stage.run(folder, agent)
 
     assert agent.calls == []
     assert [f.id for f in open_escalations(folder)[0].ledger] == ["F-001"]
@@ -81,14 +81,14 @@ def test_switching_the_review_on_again_reviews_the_unit(tmp_path: Path) -> None:
     stage = _interrupted(tmp_path)
     folder = stage.folder
     with pytest.raises(EscalationRequired):
-        stage.run(folder, coding(), "")
+        stage.run(folder, coding())
     resolve_escalation(folder, "T-010", "review is on again", FIXED)
     fixed = finding("F-001", "major", "leaks-marker", status="resolved")
     reviewer = ScriptedReviewer([result_of(fixed)])
 
     agent = coding()
 
-    replace(stage, require_llm_review=True, reviewer=reviewer).run(folder, agent, "")
+    replace(stage, require_llm_review=True, reviewer=reviewer).run(folder, agent)
 
     # the finding goes on: the implementer and the reviewer are shown it
     assert "leaks-marker" in agent.calls[0][1]
@@ -100,7 +100,7 @@ def test_a_unit_without_open_findings_passes_as_before(tmp_path: Path) -> None:
     stage, folder = make_stage(tmp_path, ScriptedReviewer([]))
     stage = replace(stage, require_llm_review=False)
 
-    stage.run(folder, coding(), "")
+    stage.run(folder, coding())
 
     assert open_escalations(folder) == []
     assert read_rounds(folder, "T-010")[-1].findings.verdict == "pass"
@@ -110,7 +110,7 @@ def test_open_findings_that_do_not_block_stay_in_the_ledger(tmp_path: Path) -> N
     stage = _interrupted(tmp_path, "minor")
     folder = stage.folder
 
-    stage.run(folder, coding(), "")
+    stage.run(folder, coding())
 
     assert open_escalations(folder) == []
     last = read_rounds(folder, "T-010")[-1].findings
@@ -131,10 +131,10 @@ def test_a_parallel_run_keeps_the_findings_of_an_interrupted_unit(tmp_path: Path
         project, version, reviewer=UnitReviewer(failing={"T-010"}), rounds=3
     )
     with pytest.raises(RuntimeError, match="crash in round 2"):
-        interrupted.run(project, CrashesInRoundTwo({}), "")
+        interrupted.run(project, CrashesInRoundTwo({}))
 
     agent = ParallelAgent({})
-    result = replace(interrupted, require_llm_review=False).run(project, agent, "")
+    result = replace(interrupted, require_llm_review=False).run(project, agent)
 
     assert agent.calls == []
     [escalation] = open_escalations(project)
@@ -154,12 +154,12 @@ def test_findings_survive_a_question_of_the_implementer(tmp_path: Path) -> None:
         ]
     )
     with pytest.raises(EscalationRequired, match="open question"):
-        stage.run(folder, asking, "")
+        stage.run(folder, asking)
     resolve_escalation(folder, "T-010", "SQLite", FIXED)
     off = replace(stage, require_llm_review=False, reviewer=ScriptedReviewer([]))
 
     with pytest.raises(EscalationRequired, match="require_llm_review"):
-        off.run(folder, coding(), "")
+        off.run(folder, coding())
 
     assert [f.id for f in open_escalations(folder)[0].ledger] == ["F-001"]
 
@@ -168,15 +168,15 @@ def test_an_old_escalation_is_not_revived_after_a_later_round_passed(tmp_path: P
     reviewer = ScriptedReviewer([result_of(finding("F-001", "major", "x"))])
     stage, folder = make_stage(tmp_path, reviewer, max_rounds=1)
     with pytest.raises(EscalationRequired):
-        stage.run(folder, coding(), "")
+        stage.run(folder, coding())
     resolve_escalation(folder, "T-010", "change the approach", FIXED)
-    replace(stage, reviewer=ScriptedReviewer([])).run(folder, coding(), "")
+    replace(stage, reviewer=ScriptedReviewer([])).run(folder, coding())
     # as after a parallel run that stopped before the merge: rounds archived,
     # the unit not recorded as done
     archive_rounds(folder, "T-010")
     folder.write_json_atomic(folder.journal_progress_json, [])
 
-    replace(stage, require_llm_review=False).run(folder, coding(), "")
+    replace(stage, require_llm_review=False).run(folder, coding())
 
     assert open_escalations(folder) == []
 
@@ -185,15 +185,15 @@ def test_a_question_after_an_answered_escalation_keeps_its_findings(tmp_path: Pa
     reviewer = ScriptedReviewer([result_of(finding("F-001", "major", "leaks-marker"))])
     stage, folder = make_stage(tmp_path, reviewer, max_rounds=1)
     with pytest.raises(EscalationRequired):
-        stage.run(folder, coding(), "")
+        stage.run(folder, coding())
     resolve_escalation(folder, "T-010", "change the approach", FIXED)
     asking = FakeCodingAgent([ScriptedRun(agent_ok("blocked", open_questions=["which?"]))])
     with pytest.raises(EscalationRequired, match="open question"):
-        stage.run(folder, asking, "")
+        stage.run(folder, asking)
     resolve_escalation(folder, "T-010", "SQLite", FIXED)
 
     with pytest.raises(EscalationRequired, match="require_llm_review"):
-        replace(stage, require_llm_review=False).run(folder, coding(), "")
+        replace(stage, require_llm_review=False).run(folder, coding())
 
 
 def test_the_epic_gate_shows_carried_findings_to_the_reviewer(tmp_path: Path) -> None:
@@ -214,6 +214,6 @@ def test_the_epic_gate_shows_carried_findings_to_the_reviewer(tmp_path: Path) ->
     reviewer = ScriptedReviewer([result_of(), result_of(fixed)])
     stage = replace(make_stage_parallel(folder, version), reviewer=reviewer)
 
-    stage.run(folder, ParallelAgent({}), "")
+    stage.run(folder, ParallelAgent({}))
 
     assert "leaks-marker" in reviewer.prompts[reviewer.tickets.index("E01::close")]

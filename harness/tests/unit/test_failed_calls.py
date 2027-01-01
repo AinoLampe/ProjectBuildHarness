@@ -146,12 +146,12 @@ def test_a_failed_implementer_call_uses_no_round_and_the_run_resumes(tmp_path: P
     agent = FakeCodingAgent([ScriptedRun(failed)])
 
     with pytest.raises(AgentCallFailed, match="Invalid API key"):
-        stage.run(folder, agent, "")
+        stage.run(folder, agent)
 
     assert len(agent.calls) == 1
     assert reviewer.calls == []
     assert read_rounds(folder, "T-010") == []
-    stage.run(folder, _agent(), "")
+    stage.run(folder, _agent())
     assert len(read_rounds(folder, "T-010")) == 1
 
 
@@ -162,7 +162,7 @@ def test_a_failed_reviewer_call_uses_no_round(tmp_path: Path) -> None:
     agent = _agent()
 
     with pytest.raises(AgentCallFailed, match="Invalid API key"):
-        stage.run(folder, agent, "")
+        stage.run(folder, agent)
 
     assert len(agent.calls) == 1
     assert read_rounds(folder, "T-010") == []
@@ -174,12 +174,12 @@ def test_a_failed_final_check_is_not_done_and_runs_again(tmp_path: Path) -> None
     stage.reviewer = FailingReviewer(FINAL_ACCEPTANCE_MARKER)
 
     with pytest.raises(AgentCallFailed):
-        stage.run(folder, _agent(), "")
+        stage.run(folder, _agent())
 
     assert FINAL_ACCEPTANCE_MARKER not in {e.ticket for e in read_progress(folder)}
     reviewer = FakeReviewerAdapter(verdicts=[PASS])
     stage.reviewer = reviewer
-    stage.run(folder, _agent(), "")
+    stage.run(folder, _agent())
     assert reviewer.calls == [FINAL_ACCEPTANCE_MARKER]
 
 
@@ -255,11 +255,11 @@ def test_the_reviewer_still_sees_the_changes_after_a_failed_review(tmp_path: Pat
     stage.reviewer = FailingReviewer("T-010")
     first = FakeCodingAgent([ScriptedRun(agent_ok(), writes={"src/a.py": "x = 1\n"})])
     with pytest.raises(AgentCallFailed):
-        stage.run(folder, first, "")
+        stage.run(folder, first)
 
     reviewer = FakeReviewerAdapter(verdicts=[PASS])
     stage.reviewer = reviewer
-    stage.run(folder, _agent(), "")  # the resumed implementer changes nothing
+    stage.run(folder, _agent())  # the resumed implementer changes nothing
 
     assert reviewer.diff_paths_calls[0] == [folder.root / "src" / "a.py"]
     assert reviewer.diff_paths_calls[1] == []
@@ -279,7 +279,7 @@ def test_failed_proposals_call_still_records_the_escalation(tmp_path: Path) -> N
     )
 
     with pytest.raises(EscalationRequired):
-        stage.run(folder, _agent(), "")
+        stage.run(folder, _agent())
 
     escalation = latest_escalation_for(folder, "T-010")
     assert escalation is not None and escalation.proposals[0].action == "accept_argument"

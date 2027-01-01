@@ -41,7 +41,7 @@ def test_a_sequential_run_stops_instead_of_implementing_held_back_work_again(
     agent = ParallelAgent({})
 
     with pytest.raises(ProjectNotReady) as stopped:
-        sequential.run(folder, agent, rendered_prompt="")
+        sequential.run(folder, agent)
 
     message = str(stopped.value)
     assert f"T-010 (branch {BRANCH})" in message
@@ -52,7 +52,7 @@ def test_a_sequential_run_stops_instead_of_implementing_held_back_work_again(
 
     # the first way out: parallel mode again merges it without implementing it
     again = ParallelAgent({})
-    make_stage(folder, version).run(folder, again, rendered_prompt="")
+    make_stage(folder, version).run(folder, again)
     assert "T-010" not in {call[1] for call in again.calls}
     assert "src/a.py" in merged_files(folder)
 
@@ -64,9 +64,7 @@ def test_renaming_the_branch_lets_a_sequential_run_implement_the_unit_again(
     make_workspace(folder).git("branch", "-m", BRANCH, "held-back-T-010")
     agent = ParallelAgent({})
 
-    replace(make_stage(folder, version), parallel_implementation_enabled=False).run(
-        folder, agent, rendered_prompt=""
-    )
+    replace(make_stage(folder, version), parallel_implementation_enabled=False).run(folder, agent)
 
     assert "T-010" in {call[1] for call in agent.calls}
     assert "T-010" in progress_tickets(folder)
@@ -84,7 +82,7 @@ def test_held_back_work_of_an_edited_ticket_is_kept_and_announced(
 
     replace(
         make_stage(folder, version), parallel_implementation_enabled=False, notify=told.append
-    ).run(folder, agent, rendered_prompt="")
+    ).run(folder, agent)
 
     kept = "harness/held-back-T-010"
     assert "T-010" in {call[1] for call in agent.calls}
@@ -94,7 +92,7 @@ def test_held_back_work_of_an_edited_ticket_is_kept_and_announced(
 
     # no later parallel run touches it, also not one that merges the ticket
     folder.write_text(ticket, (folder.read_text(ticket) or "") + "changed again\n")
-    make_stage(folder, version).run(folder, ParallelAgent({}), rendered_prompt="")
+    make_stage(folder, version).run(folder, ParallelAgent({}))
     assert kept in _branches(folder)
 
 
@@ -107,7 +105,7 @@ def test_a_parallel_run_keeps_the_held_back_work_of_an_edited_ticket(
     told: list[str] = []
 
     agent = ParallelAgent({})
-    replace(make_stage(folder, version), notify=told.append).run(folder, agent, rendered_prompt="")
+    replace(make_stage(folder, version), notify=told.append).run(folder, agent)
 
     assert "T-010" in {call[1] for call in agent.calls}
     assert "harness/held-back-T-010" in _branches(folder)
@@ -127,7 +125,7 @@ def test_git_failing_is_not_taken_for_a_removed_branch(
 
     with pytest.raises(ProjectNotReady, match="git cannot tell.*dubious ownership"):
         replace(make_stage(folder, version), parallel_implementation_enabled=False).run(
-            folder, agent, rendered_prompt=""
+            folder, agent
         )
 
     assert agent.calls == []
@@ -172,7 +170,7 @@ def test_a_git_error_while_merging_keeps_the_finished_work(
     monkeypatch.setattr(Integrator, "_attempt", attempt)
     agent = ParallelAgent({("implement", "T-010"): [{"src/a.py": "A\n"}]})
 
-    make_stage(folder, version).run(folder, agent, rendered_prompt="")
+    make_stage(folder, version).run(folder, agent)
 
     [escalation] = open_escalations(folder)
     assert "kept on harness/held-back-T-010" in escalation.context

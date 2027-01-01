@@ -1,12 +1,12 @@
 """The two text files the page edits (PBH-27). The page names them; it never
 sends a path, so no other file can be read or written here."""
 
-import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, get_args
 
 from harness.core.errors import HarnessError
+from harness.core.hashing import sha256_text
 from harness.file_store import EditConflict, diff_text, fingerprint, read_bytes
 from harness.folder import ProjectFolder
 from harness.journal import read_increment
@@ -95,5 +95,5 @@ def starts_new_increment(project: Path, edit: Edit) -> bool:
     if content is None or current is None:
         return False
     # hashed as the run reads it (orchestrator `_ensure_increment`)
-    digest = hashlib.sha256(_unix(content.decode("utf-8")).encode("utf-8")).hexdigest()
+    digest = sha256_text(_unix(content.decode("utf-8")))
     return digest != current.requirements_sha256

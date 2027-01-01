@@ -22,6 +22,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import cast
 
+from harness.core.hashing import sha256_text
 from harness.folder import ProjectFolder
 from harness.journal import (
     GateOutcome,
@@ -71,7 +72,7 @@ def _text_changed(path: Path, outcome: GateOutcome) -> bool:
     # text, not bytes: newlines are translated on write, and the recorded hash
     # is of the text in memory
     text = path.read_text(encoding="utf-8")
-    return hashlib.sha256(text.encode("utf-8")).hexdigest() != outcome.artifact_hash
+    return sha256_text(text) != outcome.artifact_hash
 
 
 def edited_since(folder: ProjectFolder, stage: str, path: Path, outcome: GateOutcome) -> bool:

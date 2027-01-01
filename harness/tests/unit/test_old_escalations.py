@@ -36,7 +36,7 @@ def _escalated(tmp_path: Path, choose: int | None) -> tuple[ImplementStage, Proj
     reviewer = ScriptedReviewer([result_of(finding("F-001", "major", "leaks-marker"))])
     stage, folder = make_stage(tmp_path, reviewer, max_rounds=1)
     with pytest.raises(EscalationRequired):
-        stage.run(folder, coding(), "")
+        stage.run(folder, coding())
     if choose is not None:
         choose_proposal(folder, "T-010", choose, FIXED)
     _old_journal(folder)
@@ -49,7 +49,7 @@ def test_an_old_answer_is_asked_again_instead_of_applied(tmp_path: Path) -> None
     agent = coding()
 
     with pytest.raises(EscalationRequired):
-        stage.run(folder, agent, "")
+        stage.run(folder, agent)
 
     assert agent.calls == []
     [escalation] = open_escalations(folder)
@@ -63,10 +63,10 @@ def test_an_old_answer_is_asked_again_instead_of_applied(tmp_path: Path) -> None
 def test_the_new_answer_applies(tmp_path: Path) -> None:
     stage, folder = _escalated(tmp_path, choose=2)
     with pytest.raises(EscalationRequired):
-        stage.run(folder, coding(), "")
+        stage.run(folder, coding())
     choose_proposal(folder, "T-010", 2, FIXED)
 
-    stage.run(folder, coding(), "")
+    stage.run(folder, coding())
 
     assert open_escalations(folder) == []
     answered = latest_escalation_for(folder, "T-010")
@@ -78,7 +78,7 @@ def test_an_old_open_escalation_gets_the_warning_once(tmp_path: Path) -> None:
 
     for _ in range(2):
         with pytest.raises(EscalationRequired):
-            stage.run(folder, coding(), "")
+            stage.run(folder, coding())
 
     assert len(read_escalations(folder)) == 2
     [escalation] = open_escalations(folder)
@@ -89,7 +89,7 @@ def test_the_new_answer_is_tied_to_the_present_ticket_text(tmp_path: Path) -> No
     stage, folder = _escalated(tmp_path, choose=2)
 
     with pytest.raises(EscalationRequired):
-        stage.run(folder, coding(), "")
+        stage.run(folder, coding())
 
     assert open_escalations(folder)[0].basis is not None
 
@@ -114,7 +114,7 @@ def test_old_records_that_never_counted_are_left_alone(
     )
     _old_journal(folder)
 
-    stage.run(folder, coding(), "")
+    stage.run(folder, coding())
 
     assert len(read_escalations(folder)) == 1
 
@@ -123,13 +123,13 @@ def test_an_old_answer_for_a_finished_ticket_is_left_alone(tmp_path: Path) -> No
     reviewer = ScriptedReviewer([result_of(finding("F-001", "major", "x"))])
     stage, folder = make_stage(tmp_path, reviewer, max_rounds=1)
     with pytest.raises(EscalationRequired):
-        stage.run(folder, coding(), "")
+        stage.run(folder, coding())
     choose_proposal(folder, "T-010", 2, FIXED)
-    replace(stage, reviewer=ScriptedReviewer([])).run(folder, coding(), "")
+    replace(stage, reviewer=ScriptedReviewer([])).run(folder, coding())
     _old_journal(folder)
     count = len(read_escalations(folder))
 
-    replace(stage, reviewer=ScriptedReviewer([])).run(folder, coding(), "")
+    replace(stage, reviewer=ScriptedReviewer([])).run(folder, coding())
 
     assert len(read_escalations(folder)) == count
     assert open_escalations(folder) == []
@@ -151,7 +151,7 @@ def test_accepted_differences_from_before_are_asked_again(tmp_path: Path) -> Non
     _old_journal(folder)
 
     with contextlib.suppress(EscalationRequired):
-        stage.run(folder, coding(), "")
+        stage.run(folder, coding())
 
     asked = read_escalations(folder)[1]
     assert asked.kind == "drift" and asked.resolution is None and asked.closed == []

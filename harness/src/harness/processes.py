@@ -30,7 +30,7 @@ _WAIT_SLICE_S = 0.5
 _CALL_MARKER = "HARNESS_CALL_ID"
 
 
-class ProcessStopped(OSError):  # noqa: N818 -- it was stopped, nothing failed
+class ProcessStopped(OSError):  # it was stopped, nothing failed
     """`stop_all()` ended the command, or forbids starting one."""
 
 
@@ -122,7 +122,7 @@ def _marked(call_id: str) -> list[int]:
 
 def _kill_tree(process: "subprocess.Popen[str]", call_id: str) -> None:
     if sys.platform == "win32":
-        subprocess.run(  # noqa: S603, S607 -- fixed argv
+        subprocess.run(  # fixed argv
             ["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True, check=False
         )
     else:
@@ -138,7 +138,7 @@ def _kill_tree(process: "subprocess.Popen[str]", call_id: str) -> None:
 
 def _remove_container(name: str) -> None:
     with contextlib.suppress(OSError, subprocess.TimeoutExpired):
-        subprocess.run(  # noqa: S603, S607 -- fixed argv
+        subprocess.run(  # fixed argv
             ["docker", "rm", "-f", name], capture_output=True, check=False, timeout=60
         )
 
@@ -193,7 +193,7 @@ def _finish(running: _Running) -> tuple[str, str]:
 def _communicate(
     process: "subprocess.Popen[str]",
     input: str | None,
-    timeout: float,  # noqa: A002
+    timeout: float,
 ) -> tuple[str, str]:
     """`process.communicate`, which on Windows would not let a Ctrl-C through
     until the command ends."""
@@ -215,7 +215,7 @@ def run_process(
     *,
     timeout: float,
     cwd: Path | None = None,
-    input: str | None = None,  # noqa: A002 -- the name `subprocess.run` uses
+    input: str | None = None,  # the name `subprocess.run` uses
     env: Mapping[str, str] | None = None,
 ) -> "subprocess.CompletedProcess[str]":
     """Like `subprocess.run` with captured text output. Raises
@@ -229,7 +229,7 @@ def run_process(
         with _signal_deferred(), _lock:
             if _stopping.is_set():
                 raise ProcessStopped("the run is being stopped")
-            process = subprocess.Popen(  # noqa: S603 -- argv is built, never a shell string
+            process = subprocess.Popen(  # argv is built, never a shell string
                 resolved(command),
                 cwd=cwd,
                 env=environment,

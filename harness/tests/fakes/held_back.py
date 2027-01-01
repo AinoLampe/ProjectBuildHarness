@@ -28,6 +28,6 @@ def hold_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[ProjectF
         patch.setattr(Integrator, "_attempt", attempt)
         agent = ParallelAgent({("implement", "T-010"): [{"src/a.py": "A\n"}]})
         with pytest.raises(UsageLimitReached):
-            make_stage(folder, version, max_sessions=2).run(folder, agent, rendered_prompt="")
+            make_stage(folder, version, max_sessions=2).run(folder, agent)
     assert (folder.journal_unit_dir("T-010") / "pending-merge.json").is_file()
     return folder, version

@@ -38,7 +38,7 @@ class Change:
     unset: bool = False
 
 
-class InvalidChanges(ConfigError):  # noqa: N818 -- reads as what happened
+class InvalidChanges(ConfigError):  # reads as what happened
     """The changes would make a config the harness does not accept."""
 
     def __init__(self, issues: list[ConfigIssue]) -> None:

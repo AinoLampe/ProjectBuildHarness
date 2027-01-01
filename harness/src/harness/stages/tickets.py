@@ -289,9 +289,7 @@ class TicketsStage:
 
         return parse_structured(call(prompt), model_cls, re_ask=call, task=prompt)
 
-    def run(
-        self, folder: ProjectFolder, adapter: TextStageAdapter, rendered_prompt: str
-    ) -> StageResult:
+    def run(self, folder: ProjectFolder, adapter: TextStageAdapter) -> StageResult:
         guard = declared_io_for(self, folder)
         if is_stale(folder, self.frozen_version):
             raise StageError(

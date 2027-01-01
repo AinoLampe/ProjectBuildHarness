@@ -30,3 +30,9 @@ class FrozenClock:
 
     def advance(self, delta: timedelta) -> None:
         self._current = self._current + delta
+
+
+def archive_stamp(moment: datetime, *, microseconds: bool = False) -> str:
+    """`20260101T120000Z`, for the names of archives and versions; with
+    `microseconds`, names of the same second differ."""
+    return moment.strftime("%Y%m%dT%H%M%S%fZ" if microseconds else "%Y%m%dT%H%M%SZ")

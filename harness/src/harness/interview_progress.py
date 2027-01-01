@@ -7,7 +7,6 @@ the first missing step. A question that was asked but not answered has its
 saved questions and no saved answer, so it is asked again unchanged.
 """
 
-import hashlib
 import json
 from collections.abc import Callable
 from datetime import datetime
@@ -16,6 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ValidationError
 
+from harness.core.hashing import sha256_text
 from harness.folder import DeclaredIOGuard
 
 
@@ -41,7 +41,7 @@ class InterviewProgress(BaseModel):
 
 def fingerprint(inputs: dict[str, str]) -> str:
     text = json.dumps(inputs, sort_keys=True, ensure_ascii=False)
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return sha256_text(text)
 
 
 def load_progress(text: str | None) -> InterviewProgress | None:

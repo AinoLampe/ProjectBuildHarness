@@ -79,7 +79,7 @@ def test_a_concept_without_the_word_component_passes_when_the_self_check_is_all_
         ]
     )
 
-    stage.run(folder, adapter, "")
+    stage.run(folder, adapter)
 
     assert "component" not in PROSE_CONCEPT.lower()
     assert folder.spec_concept_md.read_text(encoding="utf-8") == PROSE_CONCEPT
@@ -104,7 +104,7 @@ def test_an_undecided_stack_re_enters_the_interview_once_and_passes_after_revisi
         ]
     )
 
-    stage.run(folder, adapter, "")
+    stage.run(folder, adapter)
 
     assert len(asked) == 1  # exactly one more ask_user call
     assert [q.id for q in asked[0].blocking] == ["Q-READY-1"]
@@ -138,7 +138,7 @@ def test_the_readiness_derived_question_is_shown_in_open_questions_md(tmp_path: 
         ]
     )
 
-    stage.run(folder, adapter, "")
+    stage.run(folder, adapter)
 
     text = folder.spec_open_questions_md.read_text(encoding="utf-8")
     assert "[Q-READY-1]" in text and "technology stack" in text
@@ -162,7 +162,7 @@ def test_still_missing_after_the_revision_raises_naming_the_items_with_two_readi
     )
 
     with pytest.raises(StageError, match="technology stack") as excinfo:
-        stage.run(folder, adapter, "")
+        stage.run(folder, adapter)
 
     assert "data model" in str(excinfo.value)
     assert [t for t, _ in adapter.templates].count("concept_readiness") == 2  # never a third
@@ -183,7 +183,7 @@ def test_the_interview_cap_is_shared_with_the_self_review_not_reset(tmp_path: Pa
     )
 
     with pytest.raises(StageError, match="round cap"):
-        stage.run(folder, adapter, "")
+        stage.run(folder, adapter)
 
     assert len(asked) == 1  # the readiness gap got no extra round
     assert [t for t, _ in adapter.templates].count("concept_readiness") == 1
@@ -201,7 +201,7 @@ def test_readiness_unparseable_output_gets_one_bounded_re_ask(tmp_path: Path) ->
         ]
     )
 
-    stage.run(folder, adapter, "")
+    stage.run(folder, adapter)
 
     assert [t for t, _ in adapter.templates][-2:] == ["concept_readiness", "concept_readiness"]
 
@@ -225,7 +225,7 @@ def test_the_phasing_decision_item_is_judged_against_the_policy(tmp_path: Path) 
         ]
     )
 
-    stage.run(folder, adapter, "")
+    stage.run(folder, adapter)
 
     readiness_prompt = adapter.calls[3][0]
     assert "Declare **no** phasing" in readiness_prompt  # the single-phase policy text

@@ -43,14 +43,14 @@ def test_finished_work_survives_an_error_while_merging(
         }
     )
     with pytest.raises(type(error)):
-        make_stage(folder, version).run(folder, agent, rendered_prompt="")
+        make_stage(folder, version).run(folder, agent)
 
     assert progress_tickets(folder) == ["T-020"] and "src/b.py" in merged_files(folder)
     assert {s.state for s in read_sessions(folder)} == {"failed", "merged"}
     assert "T-030" not in {call[1] for call in agent.calls}
 
     again = ParallelAgent({("implement", "T-030"): [{"src/c.py": "C\n"}]})
-    make_stage(folder, version).run(folder, again, rendered_prompt="")
+    make_stage(folder, version).run(folder, again)
 
     assert {call[1] for call in again.calls} == {"T-030"}  # not implemented a second time
     assert {"src/a.py", "src/b.py", "src/c.py"} <= merged_files(folder)
@@ -79,9 +79,9 @@ def test_an_error_while_reimplementing_keeps_the_first_attempt(
     monkeypatch.setattr(Integrator, "_reimplement", reimplement)
     agent = ParallelAgent({("implement", "T-010"): [{"src/a.py": "A\n"}]})
     with pytest.raises(AdapterError):
-        make_stage(folder, version).run(folder, agent, rendered_prompt="")
+        make_stage(folder, version).run(folder, agent)
 
     again = ParallelAgent({})
-    make_stage(folder, version).run(folder, again, rendered_prompt="")
+    make_stage(folder, version).run(folder, again)
 
     assert not again.calls and "src/a.py" in merged_files(folder)

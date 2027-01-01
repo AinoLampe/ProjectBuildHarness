@@ -55,7 +55,7 @@ def test_none_of_them_stops_the_stage(concept: str, policy: str, tmp_path: Path)
     )
 
     ConceptStage(folder=folder, max_rounds=3, ask_user=auto_answers, phasing_policy=policy).run(
-        folder, adapter, ""
+        folder, adapter
     )
 
     assert len(adapter.calls) == 4  # no interview round about phasing, no revision

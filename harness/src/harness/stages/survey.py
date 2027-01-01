@@ -233,9 +233,7 @@ class SurveyStage:
             ),
         )
 
-    def run(
-        self, folder: ProjectFolder, adapter: InspectorAdapter, rendered_prompt: str
-    ) -> StageResult:
+    def run(self, folder: ProjectFolder, adapter: InspectorAdapter) -> StageResult:
         guard = declared_io_for(self, folder)
         if has_own_spec_folder(folder.root):
             self.warn(

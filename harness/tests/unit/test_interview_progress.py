@@ -100,7 +100,7 @@ class Run:
             on_warning=self.warnings.append,
             **settings,  # type: ignore[arg-type]
         )
-        stage.run(folder, self, rendered_prompt="")
+        stage.run(folder, self)
 
 
 def project(root: Path) -> ProjectFolder:
@@ -228,7 +228,7 @@ def test_a_refused_answer_is_not_saved(tmp_path: Path) -> None:
     run = Run()
     stage = ConceptStage(folder=folder, max_rounds=3, ask_user=lambda _: InterviewAnswers())
     with pytest.raises(StageError, match="no valid answer"):
-        stage.run(folder, run, rendered_prompt="")
+        stage.run(folder, run)
     run.concept(folder)
 
     assert run.model == []
@@ -248,7 +248,7 @@ def test_an_answers_file_is_counted_per_round_of_the_interview(tmp_path: Path) -
 
     def concept(run: Run) -> None:
         stage = ConceptStage(folder=folder, max_rounds=3, ask_user=AnswersFile(path))
-        stage.run(folder, run, rendered_prompt="")
+        stage.run(folder, run)
 
     run = Run(fuse=6)  # after the second round's questions, while revising
     with pytest.raises(Interrupted):

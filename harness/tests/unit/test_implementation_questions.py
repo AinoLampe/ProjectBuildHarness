@@ -40,7 +40,7 @@ def _asked(tmp_path: Path, *questions: object):  # noqa: ANN202
     stage, folder = make_stage(tmp_path, ScriptedReviewer([]))
     agent = coding(ScriptedRun(agent_ok("blocked", open_questions=list(questions))))
     with pytest.raises(EscalationRequired) as raised:
-        stage.run(folder, agent, "")
+        stage.run(folder, agent)
     return stage, folder, str(raised.value)
 
 
@@ -84,7 +84,7 @@ def test_chosen_and_own_answers_reach_the_next_session_with_their_questions(
 
     answer_questions(folder, "T-010", [1, " 8080 "], FIXED)
     agent = FakeCodingAgent([ScriptedRun(agent_ok("done")) for _ in range(4)])
-    stage.run(folder, agent, "")
+    stage.run(folder, agent)
 
     expected = (
         "Question: Which store?\nAnswer: Postgres — a server\nQuestion: Which port?\nAnswer: 8080"
@@ -152,7 +152,7 @@ def test_only_one_proposal_can_be_chosen(tmp_path: Path) -> None:
     reviewer = ScriptedReviewer([result_of(finding("F-001", "major", "x"))])
     stage, folder = make_stage(tmp_path, reviewer, max_rounds=1)
     with pytest.raises(EscalationRequired):
-        stage.run(folder, coding(ScriptedRun(agent_ok("r1"))), "")
+        stage.run(folder, coding(ScriptedRun(agent_ok("r1"))))
     folder.write_text(folder.harness_config_yaml, CONFIG_YAML)
     project = ["--project", str(folder.root)]
     runner = CliRunner()

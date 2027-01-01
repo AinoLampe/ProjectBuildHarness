@@ -39,15 +39,15 @@ def test_an_open_merge_escalation_costs_no_new_implementation(
         agent = ParallelAgent(CONFLICT_FILES, after=shared_first(folder))
         stage = make_stage(folder, version, reviewer=UnitReviewer(failing={"T-020::merge"}))
         with pytest.raises(KeyboardInterrupt):
-            stage.run(folder, agent, rendered_prompt="")
+            stage.run(folder, agent)
 
     waiting = ParallelAgent(CONFLICT_FILES)
-    result = make_stage(folder, version).run(folder, waiting, rendered_prompt="")
+    result = make_stage(folder, version).run(folder, waiting)
     assert any("T-020::merge" in q for q in result.blocking_questions)
     assert waiting.calls == []
 
     resolve_escalation(folder, "T-020::merge", "keep both values", FIXED)
-    make_stage(folder, version).run(folder, ParallelAgent(CONFLICT_FILES), rendered_prompt="")
+    make_stage(folder, version).run(folder, ParallelAgent(CONFLICT_FILES))
     assert "T-020" in progress_tickets(folder)
 
 
@@ -63,7 +63,7 @@ def test_an_open_merge_escalation_keeps_the_held_back_work(
     )
     agent = ParallelAgent({})
 
-    make_stage(folder, version).run(folder, agent, rendered_prompt="")
+    make_stage(folder, version).run(folder, agent)
 
     assert "T-010" not in {call[1] for call in agent.calls}
     assert Workspace(folder.root).has_branch("harness/pending-T-010")

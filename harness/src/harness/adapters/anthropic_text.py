@@ -182,7 +182,7 @@ class AnthropicTextAdapter:
                 if message.stop_reason is None:
                     raise _StreamCut("the answer's stream ended before the answer was complete")
                 return message
-            except Exception as exc:  # noqa: BLE001 -- adapter boundary: translate any
+            except Exception as exc:  # adapter boundary: translate any
                 # SDK failure into the harness's typed AdapterError (guidelines §3).
                 if not _is_transient(exc):
                     raise AdapterError(f"Anthropic API call failed: {exc}") from exc

@@ -1,11 +1,10 @@
 """Stage 1a — architectural concept (concept §6): bounded, structured
 brainstorming; write the concept; self-review; declare phasing.
 
-`run()` ignores the orchestrator-supplied `rendered_prompt` for the bulk of
-its work — unlike the single-call stages (guidelines, tickets), Stage 1a is
-an inherently multi-step interactive process (brainstorm round(s), then
-concept-write, then self-review round(s)), so it renders its own sequence of
-named templates internally via `prompts.render_prompt()`.
+Unlike the single-call stages (guidelines, tickets), Stage 1a is an inherently
+multi-step interactive process (brainstorm round(s), then concept-write, then
+self-review round(s)), so `run()` renders its own sequence of named templates
+via `prompts.render_prompt()`.
 """
 
 import json
@@ -30,7 +29,7 @@ from harness.contracts import (
     parse_structured,
     render_open_questions_md,
 )
-from harness.core.clock import Clock, SystemClock
+from harness.core.clock import Clock, SystemClock, archive_stamp
 from harness.core.errors import StageError
 from harness.folder import DeclaredIOGuard, ProjectFolder
 from harness.interview_progress import InterviewProgress, Recorder, fingerprint, load_progress
@@ -526,15 +525,13 @@ class ConceptStage:
         return Recorder(guard, path, progress)
 
     def _set_progress_aside(self, path: Path, clock: Clock) -> str:
-        version = f"interview-{clock.now().strftime('%Y%m%dT%H%M%S%fZ')}"
+        version = f"interview-{archive_stamp(clock.now(), microseconds=True)}"
         target = self.folder.spec_invalidated_dir / version / path.name
         target.parent.mkdir(parents=True, exist_ok=True)
         path.replace(target)
         return target.relative_to(self.folder.root).as_posix()
 
-    def run(
-        self, folder: ProjectFolder, adapter: TextStageAdapter, rendered_prompt: str
-    ) -> StageResult:
+    def run(self, folder: ProjectFolder, adapter: TextStageAdapter) -> StageResult:
         guard = declared_io_for(self, folder)
         original_requirements = guard.read_text(folder.requirements_md) or ""
         # the normalised form (T-680) feeds the prompts; a project without one

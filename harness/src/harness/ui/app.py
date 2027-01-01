@@ -156,21 +156,21 @@ class PhaseBody(_Body):
     phase: str
 
 
-class Locked(HarnessError):  # noqa: N818 -- reads as what happened
+class Locked(HarnessError):  # reads as what happened
     """Settings and input files are read-only while a run is active."""
 
 
-class NotReady(HarnessError):  # noqa: N818
+class NotReady(HarnessError):
     def __init__(self, missing: list[str]) -> None:
         super().__init__(f"before a run can start, set up: {', '.join(missing)}")
         self.missing = missing
 
 
-class Incomplete(HarnessError):  # noqa: N818
+class Incomplete(HarnessError):
     """A reply the run would refuse; the request stays open."""
 
 
-class PartialSave(HarnessError):  # noqa: N818 -- reads as what happened
+class PartialSave(HarnessError):  # reads as what happened
     pass
 
 

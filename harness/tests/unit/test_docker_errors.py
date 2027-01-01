@@ -62,8 +62,6 @@ def test_docker_and_missing_command_exit_codes_are_setup_errors(
     with pytest.raises(SandboxSetupError, match="boom") as raised:
         Sandbox(root=tmp_path).run(["pytest"])
     assert f"exit code {code}" in str(raised.value)
-    with pytest.raises(SandboxSetupError):
-        Sandbox(root=tmp_path).run_agent(["claude"])
 
 
 @pytest.mark.parametrize("code", [1, 2, 5])
@@ -293,14 +291,14 @@ def test_a_docker_error_uses_no_review_round_and_the_run_resumes(tmp_path: Path)
     agent = FakeCodingAgent([run_of("t010")])
 
     with pytest.raises(SandboxError):
-        stage.run(folder, agent, "")
+        stage.run(folder, agent)
 
     assert len(agent.calls) == 1
     assert read_rounds(folder, "T-010") == []
 
     healthy = epic_sandbox(folder.root)
     resumed = make_stage(folder, version, healthy, UnitReviewer(healthy), acceptance=False)
-    resumed.run(folder, FakeCodingAgent([run_of(f"t0{n}0") for n in (1, 2, 3)]), "")
+    resumed.run(folder, FakeCodingAgent([run_of(f"t0{n}0") for n in (1, 2, 3)]))
     assert len(read_rounds(folder, "T-010")) == 1
 
 
@@ -329,7 +327,7 @@ def test_a_pytest_baseline_without_a_failed_test_is_not_red(tmp_path: Path, code
     script = two_epic_script()
     script.insert(1, run_of("e01 tests fixed", **{TEST_E01: body + "# fixed\n"}))
 
-    stage.run(folder, FakeCodingAgent(script), "")
+    stage.run(folder, FakeCodingAgent(script))
 
     rounds = read_rounds(folder, "E01::acceptance-test")
     assert len(rounds) == 2

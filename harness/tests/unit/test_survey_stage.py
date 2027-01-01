@@ -88,7 +88,7 @@ def test_greenfield_run_writes_both_files_and_makes_no_adapter_call(tmp_path: Pa
     inspector = FakeInspector()
     stage = SurveyStage(folder=folder, clock=FrozenClock(FIXED))
 
-    stage.run(folder, inspector, rendered_prompt="")
+    stage.run(folder, inspector)
 
     assert inspector.prompts == []
     assert read_survey_mode(folder) == "greenfield"
@@ -102,7 +102,7 @@ def test_existing_run_makes_exactly_one_inspect_call_and_renders_the_summary(
     seed_existing_project(tmp_path)
     inspector = FakeInspector([inspect_result()])
 
-    SurveyStage(folder=folder, clock=FrozenClock(FIXED)).run(folder, inspector, "")
+    SurveyStage(folder=folder, clock=FrozenClock(FIXED)).run(folder, inspector)
 
     assert len(inspector.prompts) == 1
     assert "pyproject.toml" in inspector.prompts[0]  # the inventory is in the prompt
@@ -116,9 +116,9 @@ def test_the_survey_json_is_byte_identical_for_identical_input(tmp_path: Path) -
     seed_existing_project(tmp_path)
     stage = SurveyStage(folder=folder, clock=FrozenClock(FIXED))
 
-    stage.run(folder, FakeInspector([inspect_result()]), "")
+    stage.run(folder, FakeInspector([inspect_result()]))
     first = folder.spec_project_state_json.read_bytes()
-    stage.run(folder, FakeInspector([inspect_result()]), "")
+    stage.run(folder, FakeInspector([inspect_result()]))
 
     assert folder.spec_project_state_json.read_bytes() == first
     parsed = ProjectSurvey.model_validate(json.loads(first))
@@ -130,7 +130,7 @@ def test_an_invalid_summary_becomes_an_empty_summary_and_a_decision(tmp_path: Pa
     seed_existing_project(tmp_path)
     inspector = FakeInspector([inspect_result("not json at all")])
 
-    SurveyStage(folder=folder, clock=FrozenClock(FIXED)).run(folder, inspector, "")
+    SurveyStage(folder=folder, clock=FrozenClock(FIXED)).run(folder, inspector)
 
     assert len(inspector.prompts) == 1  # no re-ask process for agent output
     assert read_survey_mode(folder) == "existing"
@@ -143,7 +143,7 @@ def test_mode_existing_on_a_greenfield_folder_forces_the_model_call(tmp_path: Pa
     folder = make_folder(tmp_path)
     inspector = FakeInspector([inspect_result()])
 
-    SurveyStage(folder=folder, clock=FrozenClock(FIXED), mode="existing").run(folder, inspector, "")
+    SurveyStage(folder=folder, clock=FrozenClock(FIXED), mode="existing").run(folder, inspector)
 
     assert len(inspector.prompts) == 1
     assert len(read_decisions(folder)) == 1
@@ -156,9 +156,7 @@ def test_mode_greenfield_on_a_non_empty_folder_skips_the_call_and_records_a_deci
     seed_existing_project(tmp_path)
     inspector = FakeInspector()
 
-    SurveyStage(folder=folder, clock=FrozenClock(FIXED), mode="greenfield").run(
-        folder, inspector, ""
-    )
+    SurveyStage(folder=folder, clock=FrozenClock(FIXED), mode="greenfield").run(folder, inspector)
 
     assert inspector.prompts == []
     assert read_survey_mode(folder) == "greenfield"
@@ -168,7 +166,7 @@ def test_mode_greenfield_on_a_non_empty_folder_skips_the_call_and_records_a_deci
 def test_matching_explicit_mode_records_no_decision(tmp_path: Path) -> None:
     folder = make_folder(tmp_path)
     SurveyStage(folder=folder, clock=FrozenClock(FIXED), mode="greenfield").run(
-        folder, FakeInspector(), ""
+        folder, FakeInspector()
     )
     assert read_decisions(folder) == []
 

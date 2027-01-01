@@ -24,7 +24,7 @@ import typer
 from harness import cli
 from harness.config import load_config
 from harness.contracts import InterviewAnswers, InterviewRound
-from harness.core.clock import SystemClock
+from harness.core.clock import SystemClock, archive_stamp
 from harness.folder import ProjectFolder
 from harness.gates import ApprovalRequest, GateResponse
 from harness.lock import LockFailed, ProjectBusy, project_lock
@@ -202,7 +202,7 @@ def _run(project: Path, from_stage: str | None, channel: Channel) -> RunOutcome:
 
     try:
         with project_lock(project, "harness ui"):
-            stamp = SystemClock().now().strftime("%Y%m%dT%H%M%SZ")
+            stamp = archive_stamp(SystemClock().now())
             if changed := check_interrupted(project, stamp):
                 return RunOutcome("files_changed", [changed])
             try:

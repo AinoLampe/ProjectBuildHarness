@@ -51,7 +51,7 @@ def test_write_then_read_round_trips(tmp_path: Path) -> None:
 
 def test_json_round_trip(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
-    folder.write_json(folder.journal_progress_json, {"a": 1, "b": [1, 2]})
+    folder.write_json_atomic(folder.journal_progress_json, {"a": 1, "b": [1, 2]})
     assert folder.read_json(folder.journal_progress_json) == {"a": 1, "b": [1, 2]}
 
 

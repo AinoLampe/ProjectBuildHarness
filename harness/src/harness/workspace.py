@@ -124,7 +124,7 @@ class Workspace:
     def git(
         self, *args: str, cwd: Path | None = None, check: bool = True, strip: bool = True
     ) -> str:
-        completed = subprocess.run(  # noqa: S603 -- fixed argv, never a shell string
+        completed = subprocess.run(  # fixed argv, never a shell string
             ["git", *_GIT_IDENTITY, *args],
             cwd=cwd or self.root,
             capture_output=True,
@@ -143,7 +143,7 @@ class Workspace:
 
     def _git_ok(self, *args: str, cwd: Path | None = None) -> bool:
         return (
-            subprocess.run(  # noqa: S603
+            subprocess.run(
                 ["git", *_GIT_IDENTITY, *args],
                 cwd=cwd or self.root,
                 capture_output=True,
@@ -558,7 +558,7 @@ class Workspace:
         """Merge `unit_branch` into the (integration-based) merge worktree
         without committing; returns the conflicted paths (empty = clean). The
         project root and the integration branch are not touched."""
-        completed = subprocess.run(  # noqa: S603
+        completed = subprocess.run(
             [
                 "git",
                 *_GIT_IDENTITY,

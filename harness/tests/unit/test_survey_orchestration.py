@@ -129,16 +129,14 @@ def test_spec_stages_raise_folder_error_without_the_survey(tmp_path: Path, stage
     adapter = FakeTextAdapter(script=[GenerationResult("x", TokenUsage(1, 1))])
     with pytest.raises(FolderError):
         if stage_name == "concept":
-            ConceptStage(folder=folder, max_rounds=1, ask_user=auto_answers).run(
-                folder, adapter, ""
-            )
+            ConceptStage(folder=folder, max_rounds=1, ask_user=auto_answers).run(folder, adapter)
         elif stage_name == "guidelines":
-            GuidelinesStage(folder=folder, clock=FrozenClock(FIXED)).run(folder, adapter, "")
+            GuidelinesStage(folder=folder, clock=FrozenClock(FIXED)).run(folder, adapter)
         else:
             frozen = freeze_spec(folder, FrozenClock(FIXED))  # no survey -> not frozen
             TicketsStage(
                 folder=folder, frozen_version=frozen.version, clock=FrozenClock(FIXED)
-            ).run(folder, adapter, "")
+            ).run(folder, adapter)
 
 
 def test_survey_command_moves_the_previous_survey_aside_and_prints_it(

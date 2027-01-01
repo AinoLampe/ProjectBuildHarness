@@ -83,12 +83,12 @@ def test_a_spec_folder_of_the_project_is_warned_about(tmp_path: Path) -> None:
     folder, _version = make_project(tmp_path, {10: []})
     told: list[str] = []
     stage = SurveyStage(folder=folder, clock=FrozenClock(FIXED), warn=told.append)
-    stage.run(folder, FakeInspector([inspect_result()]), "")
+    stage.run(folder, FakeInspector([inspect_result()]))
     assert told == []  # only the harness's own entries
 
     (folder.spec_dir / "models").mkdir()
     (folder.spec_dir / "models" / "user_spec.rb").write_text("x", encoding="utf-8")
     assert not is_greenfield(folder.root)
-    stage.run(folder, FakeInspector([inspect_result()]), "")
+    stage.run(folder, FakeInspector([inspect_result()]))
 
     assert len(told) == 1 and "spec" in told[0]

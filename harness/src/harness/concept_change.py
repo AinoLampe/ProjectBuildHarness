@@ -2,13 +2,13 @@
 (PBH-47). It is kept in `journal/concept-change.json` until the user has
 answered; `spec/concept.md` is only changed with their approval."""
 
-import difflib
-import hashlib
 import re
 from pathlib import Path
 
 from pydantic import BaseModel
 
+from harness.core.hashing import sha256_text
+from harness.file_store import unified
 from harness.folder import ProjectFolder
 
 _FILE = "concept-change.json"
@@ -29,7 +29,7 @@ class ConceptChange(BaseModel):
 
 
 def concept_hash(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return sha256_text(text)
 
 
 def change_path(folder: ProjectFolder) -> Path:
@@ -51,15 +51,7 @@ def drop_change(folder: ProjectFolder) -> None:
 
 def approval_text(concept: str, change: ConceptChange) -> str:
     """What the user is shown: why and what, then the changed concept."""
-    diff = "\n".join(
-        difflib.unified_diff(
-            concept.splitlines(),
-            change.revised_concept.splitlines(),
-            "approved concept",
-            "changed concept",
-            lineterm="",
-        )
-    )
+    diff = unified(concept, change.revised_concept, "approved concept", "changed concept")
     header = (
         "The guidelines stage proposes to change the approved concept.\n"
         f"Conflict: {change.conflict}\nResolution: {change.resolution}\n\n{diff}"

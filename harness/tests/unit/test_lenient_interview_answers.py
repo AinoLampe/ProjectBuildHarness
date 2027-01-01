@@ -86,7 +86,7 @@ def test_the_answer_of_the_ticket_continues_the_interview(tmp_path: Path) -> Non
     )
     stage: TextStageAdapter = adapter
 
-    make_stage(folder, scripted_answers()).run(folder, stage, "")
+    make_stage(folder, scripted_answers()).run(folder, stage)
 
     assert len(adapter.calls) == 4  # no repeat request
     assert folder.spec_concept_md.exists()
@@ -113,7 +113,7 @@ def test_the_interview_repeats_its_task(tmp_path: Path) -> None:
     adapter = FakeTextAdapter(script=[gen("prose"), gen("more prose")])
 
     with pytest.raises(UnusableAnswer) as failure:
-        make_stage(folder, scripted_answers()).run(folder, adapter, "")
+        make_stage(folder, scripted_answers()).run(folder, adapter)
 
     assert len(adapter.calls) == 2
     assert adapter.calls[0][0] in adapter.calls[1][0]
@@ -156,7 +156,7 @@ def test_resuming_after_an_unusable_answer_keeps_the_answered_round(tmp_path: Pa
     adapter = FakeTextAdapter(script=[gen(question), gen("prose"), gen("prose")])
     answered = [ItemDecision(id="Q-1", decision="answer", text="JWT")]
     with pytest.raises(UnusableAnswer):
-        make_stage(folder, scripted_answers(answered)).run(folder, adapter, "")
+        make_stage(folder, scripted_answers(answered)).run(folder, adapter)
 
     adapter = FakeTextAdapter(
         script=[
@@ -167,7 +167,7 @@ def test_resuming_after_an_unusable_answer_keeps_the_answered_round(tmp_path: Pa
         ]
     )
     notices: list[str] = []
-    make_stage(folder, scripted_answers(), on_notice=notices.append).run(folder, adapter, "")
+    make_stage(folder, scripted_answers(), on_notice=notices.append).run(folder, adapter)
 
     assert any("continuing the saved interview (1 round(s) answered)" in n for n in notices)
     assert "JWT" in adapter.calls[0][0]
