@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 from harness.protected import Protected
-from harness.stages.implement import diff_changed_paths, snapshot_tree
 from harness.stages.review import render_changed_files
+from harness.tree import diff_changed_paths, snapshot_tree
 
 
 def test_a_deleted_file_is_reported_and_marked(tmp_path: Path) -> None:

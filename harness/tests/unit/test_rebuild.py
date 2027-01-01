@@ -110,10 +110,10 @@ def test_a_green_acceptance_baseline_is_a_finding_only_in_a_first_build(
         sandbox=RootSandbox(tmp_path),  # every command is green
         reviewer=AlwaysPassReviewer(),
     )
-    stage._rebuilt = {"E01::acceptance-test"} if rebuild else set()  # pyright: ignore[reportPrivateUsage]
+    stage.rebuilt = {"E01::acceptance-test"} if rebuild else set()
     epic = EpicSpec(id="E01", path=tmp_path, depends_on_epics=[], ticket_ids=[], scenarios=[])
 
-    _objective, findings = stage._acceptance_objective(epic)  # pyright: ignore[reportPrivateUsage]
+    _objective, findings = stage.epics.acceptance_objective(epic)
 
     assert [f.id for f in findings] == ([] if rebuild else ["F-OBJ-B1"])
 

@@ -7,7 +7,7 @@ import pytest
 
 from harness.build_plan import EpicSpec, parse_ticket_file, plan_build_order
 from harness.core.errors import DagCycleError, StageError
-from harness.stages.implement import diff_changed_paths, snapshot_tree
+from harness.tree import diff_changed_paths, snapshot_tree
 
 TICKET_010 = """# T-010 — Scaffolding
 
