@@ -194,9 +194,11 @@ A question can show numbered answers, the first one recommended. Type a number t
 type your own answer, `!defer` to decide later or `!edit` to write in your editor. A number
 that is not listed, or an empty line, asks again.
 
-When the implementer or reviewer needs you, the run stops with an escalation that offers
-choices, one of them recommended. The run page shows them as buttons to pick from; you can
-always answer in your own words instead. In the terminal, `status` lists them:
+When the implementer or reviewer needs you, the run stops with an escalation. It offers
+choices with a recommendation, where there is a safe one: findings that nothing can verify have
+none, and a question the implementer asked without proposing answers is answered in your own
+words. The run page shows the choices to pick from; you can always answer in your own words
+instead. In the terminal, `status` lists them:
 
 * **Proposals** (a review that did not pass, a merge conflict, the final check): `--choose <n>`.
 * **Questions of the implementer**: one `--choose <n>` for each question, in their order, for
@@ -211,7 +213,7 @@ Every command takes `--project <folder>`. Use `uv run harness <command> --help` 
 | `run` | Runs or resumes the pipeline | `--from <stage>` generates again from `requirements`, `concept`, `guidelines`, `tickets` or `implement`; `--answers-file <file>` for scripted interviews |
 | `status` | Shows progress, spend and open escalations | |
 | `log` | Shows the model calls with tokens and cost | `--tail <n>`, `--stage <name>`, `--session <id>` |
-| `resolve` | Answers an open escalation; then run again | `--ticket <id>` (omit for a run-level one) with either `--answer "..."` or `--choose <n>` |
+| `resolve` | Answers an open escalation; then run again | `--ticket <id>` (omit for a run-level one) with either `--answer "..."` or `--choose <n>` (once per question of the implementer) |
 | `gate` | Approves, edits or rejects a stage result | `--stage <name>` with one of `--approve`, `--edit <file>`, `--reject "..."` |
 | `phase` | Activates the next phase | `--next` or `--activate <id>` |
 | `survey` | Surveys an existing project again | |

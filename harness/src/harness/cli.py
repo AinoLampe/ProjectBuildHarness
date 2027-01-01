@@ -539,7 +539,7 @@ def _report(folder: ProjectFolder, project: Path, outcome: RunOutcome) -> None:
         typer.echo(
             "Run `harness status --project <dir>` to see open escalations, then "
             "`harness resolve --project <dir> --ticket <id> --answer ...` (or `--choose N` "
-            "to pick a numbered proposal) to answer one."
+            "to pick a numbered proposal, or once per question) to answer one."
         )
         return
 

@@ -509,9 +509,18 @@ def record_escalation(
     if record.closed:
         extras += "Closed by the user:\n" + "".join(f"- {f.render()}\n" for f in record.closed)
         extras += "\n"
+    if record.questions:
+        extras += "Questions:\n"
+        for number, question in enumerate(record.questions, start=1):
+            extras += f"{number}. {question.question}\n"
+            for choice, option in enumerate(question.ordered_options(), start=1):
+                mark = " (recommended)" if option.recommended else ""
+                extras += f"   {choice}) {option.text}{mark}\n"
+        extras += "\n"
     if record.proposals:
         extras += "Proposals (pick one with `harness resolve --choose N`):\n" + "".join(
-            f"{p.id}. {p.title} — {p.description}\n" for p in record.proposals
+            f"{p.id}. {p.title}{' (recommended)' if p.recommended else ''} — {p.description}\n"
+            for p in record.proposals
         )
         extras += "\n"
     block = (

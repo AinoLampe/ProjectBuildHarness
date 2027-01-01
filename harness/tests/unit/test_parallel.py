@@ -357,6 +357,7 @@ def test_unmergeable_reimplementation_escalates_the_merge_conflict(tmp_path: Pat
     assert escalation is not None and escalation.kind == "merge_conflict"
     assert escalation.resolution is None
     assert len(escalation.proposals) >= 2
+    assert [p.action for p in escalation.proposals if p.recommended] == ["change_approach"]
     assert any("T-020" in q for q in result.blocking_questions)
     assert "T-030" not in {c[1] for c in agent.calls}  # depends on the escalated unit
     assert read_merges(folder)[-1].status == "escalated"
@@ -607,3 +608,10 @@ def test_git_failure_while_integrating_escalates_only_that_unit(
     assert len(progress_tickets(folder)) == 1
     assert progress_tickets(folder)[0] in {"T-010", "T-020"}
     assert any("git error" in q for q in result.blocking_questions)
+    offered = [
+        p
+        for ticket in ("T-010", "T-020", "T-030")
+        if (record := latest_escalation_for(folder, ticket)) is not None
+        for p in record.proposals
+    ]
+    assert [p.action for p in offered if p.recommended][:1] == ["other"]

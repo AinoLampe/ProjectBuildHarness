@@ -890,7 +890,7 @@ class ImplementStage:
         )
         choose = (
             " (or `--choose N`, once per question, for a proposed answer)"
-            if any(q.options for q in questions)
+            if all(q.options for q in questions)
             else ""
         )
         raise EscalationRequired(

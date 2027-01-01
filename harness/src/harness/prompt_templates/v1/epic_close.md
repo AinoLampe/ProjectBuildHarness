@@ -27,3 +27,9 @@ Finish with exactly one JSON object as your final message (no prose, no fencing)
  "finding_responses": [{"finding_id": "F-001",
    "action": "fixed|partially_fixed|declined", "explanation": "..."}],
  "open_questions": []}
+
+Each entry of `open_questions` is a question with answers to choose from:
+{"question": "...", "options": [{"text": "...", "consequence": "what follows
+from it", "recommended": true}, {"text": "...", "consequence": "...",
+"recommended": false}]}
+Give 2 to 4 different answers and mark exactly one as recommended.

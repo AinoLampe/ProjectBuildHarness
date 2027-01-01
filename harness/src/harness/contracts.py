@@ -569,8 +569,9 @@ class Proposal(BaseModel):
 
     @field_validator("recommended", mode="before")
     @classmethod
-    def _null_is_unset(cls, value: object) -> object:
-        return False if value is None else value
+    def _only_a_clear_yes(cls, value: object) -> bool:
+        # anything else must not discard the model's proposals
+        return value is True or (isinstance(value, str) and value.strip().lower() == "true")
 
 
 class EscalationProposals(BaseModel):
@@ -581,10 +582,9 @@ class EscalationProposals(BaseModel):
     def _at_least_two(cls, value: list[Proposal]) -> list[Proposal]:
         if len(value) < 2:
             raise ValueError("an escalation needs at least 2 proposals")
-        # several recommendations are none
-        if sum(p.recommended for p in value) > 1:
-            return [p.model_copy(update={"recommended": False}) for p in value]
-        return value
+        # of several recommendations the first one counts
+        first = next((i for i, p in enumerate(value) if p.recommended), None)
+        return [p.model_copy(update={"recommended": i == first}) for i, p in enumerate(value)]
 
 
 class DecisionItem(BaseModel):
@@ -597,6 +597,13 @@ class FindingResponse(BaseModel):
     finding_id: str
     action: Literal["fixed", "partially_fixed", "declined"]
     explanation: str = ""
+
+
+def _is_blank_question(value: object) -> bool:
+    if isinstance(value, dict):
+        data = cast("dict[str, object]", value)
+        value = data.get("question", data.get("text"))
+    return isinstance(value, str) and not value.strip()
 
 
 class OpenQuestion(BaseModel):
@@ -613,8 +620,9 @@ class OpenQuestion(BaseModel):
             return {"question": value}
         if isinstance(value, dict):
             data = dict(cast("dict[str, object]", value))
-            if "question" not in data and "text" in data:
-                data["question"] = data.pop("text")
+            if "question" not in data:
+                # never lose a question over the name of its key
+                data["question"] = data.pop("text", None) or json.dumps(value, ensure_ascii=False)
             return data
         return value
 
@@ -646,9 +654,7 @@ class ResolutionReport(BaseModel):
     def _without_blank_ones(cls, value: object) -> object:
         if not isinstance(value, list):
             return value
-        return [
-            q for q in cast("list[object]", value) if not (isinstance(q, str) and not q.strip())
-        ]
+        return [q for q in cast("list[object]", value) if not _is_blank_question(q)]
 
     def validate_against(self, prior: "ReviewFindings | None") -> "ResolutionReport":
         """Every prior finding that is still `open` or `declined_rejected`

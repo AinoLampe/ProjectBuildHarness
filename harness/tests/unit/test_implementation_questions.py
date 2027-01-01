@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+import harness
 from harness.cli import app
 from harness.contracts import EscalationProposals, OpenQuestion, ResolutionReport
 from harness.core.errors import EscalationRequired
@@ -17,6 +18,7 @@ from harness.journal import (
     latest_escalation_for,
     record_escalation,
 )
+from harness.ui.progress import describe_escalation
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
 from tests.unit.test_orchestrator import CONFIG_YAML
 from tests.unit.test_review_dialogue import (
@@ -27,6 +29,8 @@ from tests.unit.test_review_dialogue import (
     make_stage,
     result_of,
 )
+
+TEMPLATES = Path(harness.__file__).parent / "prompt_templates" / "v1"
 
 STORE = {
     "question": "Which store?",
@@ -58,11 +62,22 @@ def test_a_question_keeps_its_answers_and_the_recommendation(tmp_path: Path) -> 
     assert [o.text for o in store.ordered_options()] == ["Postgres", "SQLite"]
     assert port == OpenQuestion(question="Which port?")
     assert "Which store?; Which port?" in _record(folder).context
+    assert "--answer" in message
+    written = folder.journal_escalations_md.read_text(encoding="utf-8")
+    assert "2. Which port?" in written and "1) Postgres (recommended)" in written
+
+
+def test_numbers_are_offered_when_every_question_has_answers(tmp_path: Path) -> None:
+    _stage, _folder, message = _asked(tmp_path, STORE)
+
     assert "--choose N" in message
 
 
-def test_questions_without_answers_offer_only_the_free_text(tmp_path: Path) -> None:
-    _stage, _folder, message = _asked(tmp_path, "Which port?")
+@pytest.mark.parametrize("questions", [["Which port?"], [STORE, "Which port?"]])
+def test_numbers_are_not_offered_for_a_question_without_answers(
+    tmp_path: Path, questions: list[object]
+) -> None:
+    _stage, _folder, message = _asked(tmp_path, *questions)
 
     assert "--answer" in message and "--choose" not in message
 
@@ -172,7 +187,8 @@ def _proposals(*recommended: object) -> EscalationProposals:
 
 def test_at_most_one_proposal_is_recommended() -> None:
     assert [p.recommended for p in _proposals(True, None).proposals] == [True, False]
-    assert [p.recommended for p in _proposals(True, True).proposals] == [False, False]
+    assert [p.recommended for p in _proposals(True, True).proposals] == [True, False]
+    assert [p.recommended for p in _proposals("maybe", "True").proposals] == [False, True]
 
 
 def test_new_tickets_are_recommended_for_differences_of_the_final_check() -> None:
@@ -188,6 +204,8 @@ def test_a_report_with_odd_questions_is_still_read() -> None:
                 "  ",
                 {"text": "Which?", "options": [{"text": "only one"}]},
                 "Why?",
+                {"question": "  "},
+                {"q": "When?"},
             ]
         }
     )
@@ -195,5 +213,43 @@ def test_a_report_with_odd_questions_is_still_read() -> None:
     assert report.open_questions == [
         OpenQuestion(question="Which?"),
         OpenQuestion(question="Why?"),
+        OpenQuestion(question='{"q": "When?"}'),
     ]
     assert "- Which?\n- Why?" in report.render()
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["implement_bootstrap", "implement_round", "epic_close", "epic_acceptance_test_write"],
+)
+def test_every_prompt_whose_questions_reach_the_user_asks_for_answers(name: str) -> None:
+    text = (TEMPLATES / f"{name}.md").read_text(encoding="utf-8")
+
+    assert '"recommended": true' in text and "2 to 4 different answers" in text
+
+
+def test_question_texts_are_redacted_for_the_page() -> None:
+    secret = "sk-ant-api03-" + "a1B2c3D4" * 8
+    record = EscalationRecord(
+        timestamp=FIXED,
+        kind="ambiguity",
+        ticket="T-010",
+        context="c",
+        questions=[OpenQuestion.model_validate(f"Use {secret}?")],
+    )
+
+    assert secret not in str(describe_escalation(record))
+
+
+def test_a_record_written_before_still_loads() -> None:
+    old = EscalationRecord.model_validate(
+        {
+            "timestamp": FIXED.isoformat(),
+            "kind": "review_exhausted",
+            "ticket": "T-010",
+            "context": "c",
+            "proposals": [{"id": 1, "title": "t", "description": "d"}],
+        }
+    )
+
+    assert old.questions == [] and old.proposals[0].recommended is False
