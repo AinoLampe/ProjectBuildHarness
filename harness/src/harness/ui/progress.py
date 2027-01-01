@@ -173,11 +173,7 @@ def _effect(record: EscalationRecord, proposal: Proposal) -> str:
     """What choosing `proposal` does, as PBH-45 defines it."""
     if proposal.action not in CLOSING_ACTIONS:
         return _EFFECTS[proposal.action]
-    closable = [
-        f.id
-        for f in record.ledger
-        if f.id in proposal.finding_ids and not f.id.startswith(("F-OBJ-", "F-RPT-"))
-    ]
+    closable = [f.id for f in record.ledger if f.id in proposal.finding_ids and not f.from_harness]
     closed = f"Closes: {', '.join(closable)}." if closable else "Closes no finding."
     kept = " Findings about failed checks and missing reports cannot be closed."
     if record.ticket is None:

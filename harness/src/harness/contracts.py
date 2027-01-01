@@ -508,6 +508,12 @@ class Finding(BaseModel):
     note: str = ""
 
     @property
+    def from_harness(self) -> bool:
+        """Created by the harness from what it checks itself, anew each round:
+        a failed check (`F-OBJ-`) or a missing report (`F-RPT-`)."""
+        return self.id.startswith(("F-OBJ-", "F-RPT-"))
+
+    @property
     def is_unresolved(self) -> bool:
         return self.status in _UNRESOLVED
 

@@ -55,10 +55,6 @@ FINAL_ACCEPTANCE_MARKER = "__final_acceptance__"
 CLOSING_ACTIONS = ("accept_argument", "waive")
 
 
-# findings about failed checks and missing reports cannot be closed by anyone
-_UNCLOSABLE = ("F-OBJ-", "F-RPT-")
-
-
 def _closed_by(escalation: EscalationRecord, chosen: Proposal | None) -> list[Finding]:
     # the final check numbers its findings anew each time, so the id alone
     # does not tell two of them apart
@@ -66,7 +62,8 @@ def _closed_by(escalation: EscalationRecord, chosen: Proposal | None) -> list[Fi
     if chosen is not None and chosen.action in CLOSING_ACTIONS:
         note = f"closed by the user: {chosen.title}"
         for finding in escalation.ledger:
-            if finding.id in chosen.finding_ids and not finding.id.startswith(_UNCLOSABLE):
+            # failed checks and missing reports cannot be closed by anyone
+            if finding.id in chosen.finding_ids and not finding.from_harness:
                 closed[(finding.id, finding.location, finding.description)] = finding.model_copy(
                     update={"status": "declined_accepted", "note": note}
                 )

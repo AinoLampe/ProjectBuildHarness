@@ -28,7 +28,6 @@ from harness.stages.review import (
     ReviewerAdapter,
     run_epic_gate_checks,
     run_objective_checks,
-    run_review_gate,
 )
 from harness.stages.tickets import render_epic_md
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
@@ -38,6 +37,7 @@ from tests.fakes.fake_text import FakeTextAdapter
 from tests.fakes.fake_text import gen as _gen
 from tests.fakes.fake_tickets import epic_json
 from tests.fakes.projects import seed_project
+from tests.fakes.review import review_ticket
 from tests.fakes.sandbox import ScriptedSandbox
 
 gen = partial(_gen, input_tokens=1, output_tokens=1)
@@ -288,8 +288,6 @@ def test_the_epic_gate_without_e2e_test_appends_the_e2e_dir_to_test(tmp_path: Pa
 def test_the_review_gate_receives_the_declared_checks_and_renders_no_changes(
     tmp_path: Path,
 ) -> None:
-    import asyncio
-
     sandbox = ScriptedSandbox(tmp_path)
     prompts: list[str] = []
 
@@ -305,16 +303,14 @@ def test_the_review_gate_receives_the_declared_checks_and_renders_no_changes(
             prompts.append(prompt)
             return review_result(passed=True)
 
-    asyncio.run(
-        run_review_gate(
-            ticket_id="T-010",
-            ticket_text="# T-010",
-            test_paths=["tests/a.test.ts"],
-            changed_paths=[],
-            sandbox=sandbox,
-            adapter=Reviewer(),
-            checks=node_checks(),
-        )
+    review_ticket(
+        ticket_id="T-010",
+        ticket_text="# T-010",
+        test_paths=["tests/a.test.ts"],
+        changed_paths=[],
+        sandbox=sandbox,
+        adapter=Reviewer(),
+        checks=node_checks(),
     )
 
     assert sandbox.commands[0] == ["npm", "test", "--", "tests/a.test.ts"]

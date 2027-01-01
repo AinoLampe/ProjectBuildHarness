@@ -3,16 +3,14 @@ automated checks are green **and** an independent, fresh-session LLM
 reviewer confirms it. Driven by the orchestrator — the implementer never
 calls this, and never assembles the reviewer's prompt (principle §1.7).
 
-`run_review_gate` is `async` so v0 can `await` it sequentially and v2 can
-`asyncio.gather()` independent tickets without any refactor. The reviewer
-adapter (`ClaudeCodeAdapter.review`, T-140) is itself synchronous; see
-DECISIONS.md (T-200) for why this function awaits it via
-`asyncio.to_thread` rather than retrofitting T-140.
+A review of a ticket (`run_review_gate`) and of an epic unit
+(`run_epic_review`) takes what it needs as a `ReviewRequest`; the two differ
+only in their checks and their prompt.
 """
 
-import asyncio
 import os
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -222,7 +220,7 @@ def run_epic_gate_checks(
     )
 
 
-_SKIPPED_OBJECTIVE = ObjectiveResult(
+SKIPPED_OBJECTIVE = ObjectiveResult(
     tests_passed=True,
     lint_passed=True,
     format_passed=True,
@@ -231,93 +229,197 @@ _SKIPPED_OBJECTIVE = ObjectiveResult(
 )
 
 
-async def run_review_gate(
-    *,
-    ticket_id: str,
-    ticket_text: str,
-    test_paths: list[str],
-    changed_paths: list[Path],
+@dataclass(frozen=True)
+class ReviewRequest:
+    """What the review of one unit needs, whatever kind of unit it is."""
+
+    unit_id: str
+    # the ticket's or the epic's text
+    text: str
+    changed_paths: list[Path]
+    adapter: ReviewerAdapter
+    prompt_version: str = DEFAULT_TEMPLATE_VERSION
+    template_dir: Path | None = None
+    require_llm_review: bool = True
+    concept_path: str = ""
+    guidelines_path: str = ""
+    round_number: int = 1
+    # the findings ledger of the round before
+    prior_findings: ReviewFindings | None = None
+    resolution_report: str = ""
+    blocking_severities: set[Severity] | None = None
+    # the user's answer to an escalation
+    decision: str | None = None
+
+    @property
+    def blocking(self) -> set[Severity]:
+        if self.blocking_severities is None:
+            return set(DEFAULT_BLOCKING_SEVERITIES)
+        return set(self.blocking_severities)
+
+
+def run_review_gate(
+    request: ReviewRequest,
     sandbox: SandboxLike,
-    adapter: ReviewerAdapter,
-    prompt_version: str = DEFAULT_TEMPLATE_VERSION,
-    template_dir: Path | None = None,
-    require_tests_green: bool = True,
-    require_llm_review: bool = True,
-    concept_path: str = "",
-    guidelines_path: str = "",
-    round_number: int = 1,
-    prior_findings: ReviewFindings | None = None,
-    resolution_report: str = "",
-    blocking_severities: set[Severity] | None = None,
+    *,
+    test_paths: list[str],
     checks: CheckCommands | None = None,
-    decision: str | None = None,
+    require_tests_green: bool = True,
 ) -> GateResult:
-    """`require_tests_green`/`require_llm_review` (T-400) let a project
-    configure the gate down to just one signal — the harness still
-    considers both "on" the trustworthy default and never enables either
-    from within this function; the caller decides and is responsible for
-    surfacing it if both end up `False` (a ticket that ships with no
-    verification at all)."""
-    blocking: set[Severity] = (
-        set(blocking_severities)
-        if blocking_severities is not None
-        else set(DEFAULT_BLOCKING_SEVERITIES)
+    """The review of a ticket. `require_tests_green` and the request's
+    `require_llm_review` (T-400) let a project configure the gate down to just
+    one signal — the harness still considers both "on" the trustworthy default
+    and never enables either from within this function; the caller decides and
+    is responsible for surfacing it if both end up `False` (a ticket that ships
+    with no verification at all)."""
+    objective = (
+        run_objective_checks(sandbox, test_paths, checks)
+        if require_tests_green
+        else SKIPPED_OBJECTIVE
     )
-    if require_tests_green:
-        objective = run_objective_checks(sandbox, test_paths, checks)
-        if not objective.all_passed:
-            return GateResult(
-                passed=False,
-                objective=objective,
-                llm_verdict=None,
-                reasons=["automated checks (tests/lint/format/types) failed; reviewer not invoked"],
-                findings=ReviewFindings(
-                    round=round_number,
-                    verdict="changes_requested",
-                    findings=synthetic_objective_findings(objective),
-                    summary="objective checks failed; reviewer not invoked",
-                ),
-            )
-    else:
-        objective = _SKIPPED_OBJECTIVE
-
-    if not require_llm_review:
-        return GateResult(
-            passed=True,
-            objective=objective,
-            llm_verdict=None,
-            reasons=["LLM review skipped: implementation.review.require_llm_review=false"],
+    if not objective.all_passed:
+        return _failed_checks(
+            request, objective, "automated checks (tests/lint/format/types) failed"
         )
+    if not request.require_llm_review:
+        return _not_reviewed(objective, findings=None)
+    return _review(
+        request,
+        objective,
+        template="review_gate",
+        variables={
+            "ticket_text": request.text,
+            "acceptance_criteria": _extract_acceptance_criteria(request.text),
+            "changed_files": render_changed_files(request.changed_paths) or "(no files changed)",
+        },
+        shown_prior=request.prior_findings,
+    )
 
+
+def run_epic_review(
+    request: ReviewRequest,
+    objective: ObjectiveResult,
+    *,
+    mode: str,
+    unit_context: str,
+    extra_findings: Sequence[Finding] = (),
+) -> GateResult:
+    """One review of an epic unit (T-670), `mode` being `acceptance-test`
+    (the pending e2e tests) or `close` (the finished epic). Red objective
+    checks yield synthetic `F-OBJ` findings and no reviewer turn;
+    `extra_findings` (e.g. a green acceptance baseline) are always part of
+    the resulting ledger and of what the reviewer is shown."""
+    extras = list(extra_findings)
+    if not objective.all_passed:
+        return _failed_checks(request, objective, "epic objective checks failed", extras)
+    if not request.require_llm_review:
+        verdict = "changes_requested" if extras else "pass"
+        return _not_reviewed(
+            objective,
+            findings=ReviewFindings(round=request.round_number, verdict=verdict, findings=extras),
+        )
+    prior = request.prior_findings
+    shown_prior = (
+        prior.model_copy(update={"findings": [*prior.findings, *extras]})
+        if prior is not None
+        else (
+            ReviewFindings(round=request.round_number, verdict="changes_requested", findings=extras)
+            if extras
+            else None
+        )
+    )
+    return _review(
+        request,
+        objective,
+        template="epic_review",
+        variables={
+            "mode": mode,
+            "epic_text": request.text,
+            "unit_context": unit_context,
+            "changed_files": render_changed_files(request.changed_paths) or "(none reported)",
+        },
+        shown_prior=shown_prior,
+        extra_findings=extras,
+    )
+
+
+def _failed_checks(
+    request: ReviewRequest,
+    objective: ObjectiveResult,
+    reason: str,
+    extra_findings: Sequence[Finding] = (),
+) -> GateResult:
+    return GateResult(
+        passed=False,
+        objective=objective,
+        llm_verdict=None,
+        reasons=[f"{reason}; reviewer not invoked"],
+        findings=ReviewFindings(
+            round=request.round_number,
+            verdict="changes_requested",
+            findings=[*synthetic_objective_findings(objective), *extra_findings],
+            summary="objective checks failed; reviewer not invoked",
+        ),
+    )
+
+
+def _not_reviewed(objective: ObjectiveResult, *, findings: ReviewFindings | None) -> GateResult:
+    """The result when the review is switched off; `findings` that already
+    exist still block."""
+    return GateResult(
+        passed=findings is None or not findings.findings,
+        objective=objective,
+        llm_verdict=None,
+        reasons=["LLM review skipped: implementation.review.require_llm_review=false"],
+        findings=findings,
+    )
+
+
+def _review(
+    request: ReviewRequest,
+    objective: ObjectiveResult,
+    *,
+    template: str,
+    variables: dict[str, str],
+    shown_prior: ReviewFindings | None,
+    extra_findings: Sequence[Finding] = (),
+) -> GateResult:
+    """Render the prompt, call the reviewer and complete its ledger."""
+    blocking = request.blocking
     prompt = render_prompt(
-        "review_gate",
-        prompt_version,
+        template,
+        request.prompt_version,
         {
-            "ticket_text": ticket_text,
-            "acceptance_criteria": _extract_acceptance_criteria(ticket_text),
-            "changed_files": render_changed_files(changed_paths) or "(no files changed)",
+            **variables,
             "objective_results": objective.output,
-            "concept_path": concept_path,
-            "guidelines_path": guidelines_path,
-            "round_number": str(round_number),
-            "prior_findings": render_ledger(prior_findings),
-            "resolution_report": resolution_report or "(no resolution report — first round)",
+            "concept_path": request.concept_path,
+            "guidelines_path": request.guidelines_path,
+            "round_number": str(request.round_number),
+            "prior_findings": render_ledger(shown_prior),
+            "resolution_report": request.resolution_report
+            or "(no resolution report — first round)",
             "blocking_severities": ", ".join(sorted(blocking)),
         },
-        template_dir=template_dir,
+        template_dir=request.template_dir,
     )
-    prompt += _decision_section(decision)
-
-    return await _call_reviewer(
-        adapter,
-        unit_id=ticket_id,
-        criteria=ticket_text,
-        changed_paths=changed_paths,
+    prompt += _decision_section(request.decision)
+    verdict = request.adapter.review(
+        request.unit_id, request.changed_paths, request.text, objective.output, prompt
+    )
+    ledger = verdict.findings.model_copy(update={"round": request.round_number})
+    unanswered = _unanswered(request.prior_findings, ledger)
+    ledger = ledger.model_copy(update={"findings": [*ledger.findings, *unanswered]})
+    if extra_findings:
+        known = {f.id for f in ledger.findings}
+        missing = [f for f in extra_findings if f.id not in known]
+        ledger = ledger.model_copy(update={"findings": [*ledger.findings, *missing]})
+    ledger = ledger.validate_verdict(blocking)
+    return GateResult(
+        passed=ledger.verdict == "pass",
         objective=objective,
-        prompt=prompt,
-        round_number=round_number,
-        blocking=blocking,
-        prior=prior_findings,
+        llm_verdict=verdict,
+        reasons=verdict.reasons,
+        findings=ledger,
     )
 
 
@@ -333,10 +435,6 @@ def _decision_section(decision: str | None) -> str:
     )
 
 
-# findings the harness creates itself, anew each round, from what it checks
-_HARNESS_FINDINGS = ("F-OBJ-", "F-RPT-")
-
-
 def _unanswered(prior: ReviewFindings | None, answer: ReviewFindings) -> list[Finding]:
     """The open findings of the previous round the reviewer gave no status for.
     They stay open: silence does not resolve anything (PBH-48)."""
@@ -347,139 +445,8 @@ def _unanswered(prior: ReviewFindings | None, answer: ReviewFindings) -> list[Fi
     return [
         f.model_copy(update={"status": "open", "note": f"{f.note}; {note}" if f.note else note})
         for f in prior.unresolved()
-        if f.id not in answered and not f.id.startswith(_HARNESS_FINDINGS)
+        if f.id not in answered and not f.from_harness
     ]
-
-
-async def _call_reviewer(
-    adapter: ReviewerAdapter,
-    *,
-    unit_id: str,
-    criteria: str,
-    changed_paths: list[Path],
-    objective: ObjectiveResult,
-    prompt: str,
-    round_number: int,
-    blocking: set[Severity],
-    extra_findings: list[Finding] | None = None,
-    prior: ReviewFindings | None = None,
-) -> GateResult:
-    verdict = await asyncio.to_thread(
-        adapter.review, unit_id, changed_paths, criteria, objective.output, prompt
-    )
-    ledger = verdict.findings.model_copy(update={"round": round_number})
-    ledger = ledger.model_copy(update={"findings": [*ledger.findings, *_unanswered(prior, ledger)]})
-    if extra_findings:
-        known = {f.id for f in ledger.findings}
-        ledger = ledger.model_copy(
-            update={
-                "findings": [*ledger.findings, *(f for f in extra_findings if f.id not in known)]
-            }
-        )
-    ledger = ledger.validate_verdict(blocking)
-    return GateResult(
-        passed=ledger.verdict == "pass",
-        objective=objective,
-        llm_verdict=verdict,
-        reasons=verdict.reasons,
-        findings=ledger,
-    )
-
-
-async def run_epic_review(
-    *,
-    mode: str,
-    unit_id: str,
-    epic_text: str,
-    unit_context: str,
-    changed_paths: list[Path],
-    objective: ObjectiveResult,
-    adapter: ReviewerAdapter,
-    prompt_version: str = DEFAULT_TEMPLATE_VERSION,
-    template_dir: Path | None = None,
-    require_llm_review: bool = True,
-    concept_path: str = "",
-    guidelines_path: str = "",
-    round_number: int = 1,
-    prior_findings: ReviewFindings | None = None,
-    resolution_report: str = "",
-    blocking_severities: set[Severity] | None = None,
-    extra_findings: list[Finding] | None = None,
-    decision: str | None = None,
-) -> GateResult:
-    """One review of an epic unit (T-670), `mode` being `acceptance-test`
-    (the pending e2e tests) or `close` (the finished epic). Red objective
-    checks yield synthetic `F-OBJ` findings and no reviewer turn;
-    `extra_findings` (e.g. a green acceptance baseline) are always part of
-    the resulting ledger and of what the reviewer is shown."""
-    blocking: set[Severity] = (
-        set(blocking_severities)
-        if blocking_severities is not None
-        else set(DEFAULT_BLOCKING_SEVERITIES)
-    )
-    extras = list(extra_findings or [])
-    if not objective.all_passed:
-        return GateResult(
-            passed=False,
-            objective=objective,
-            llm_verdict=None,
-            reasons=["epic objective checks failed; reviewer not invoked"],
-            findings=ReviewFindings(
-                round=round_number,
-                verdict="changes_requested",
-                findings=[*synthetic_objective_findings(objective), *extras],
-                summary="objective checks failed; reviewer not invoked",
-            ),
-        )
-    if not require_llm_review:
-        verdict = "changes_requested" if extras else "pass"
-        return GateResult(
-            passed=not extras,
-            objective=objective,
-            llm_verdict=None,
-            reasons=["LLM review skipped: implementation.review.require_llm_review=false"],
-            findings=ReviewFindings(round=round_number, verdict=verdict, findings=extras),
-        )
-    shown_prior = (
-        prior_findings.model_copy(update={"findings": [*prior_findings.findings, *extras]})
-        if prior_findings is not None
-        else (
-            ReviewFindings(round=round_number, verdict="changes_requested", findings=extras)
-            if extras
-            else None
-        )
-    )
-    prompt = render_prompt(
-        "epic_review",
-        prompt_version,
-        {
-            "mode": mode,
-            "epic_text": epic_text,
-            "unit_context": unit_context,
-            "changed_files": render_changed_files(changed_paths) or "(none reported)",
-            "objective_results": objective.output,
-            "concept_path": concept_path,
-            "guidelines_path": guidelines_path,
-            "round_number": str(round_number),
-            "prior_findings": render_ledger(shown_prior),
-            "resolution_report": resolution_report or "(no resolution report — first round)",
-            "blocking_severities": ", ".join(sorted(blocking)),
-        },
-        template_dir=template_dir,
-    )
-    prompt += _decision_section(decision)
-    return await _call_reviewer(
-        adapter,
-        unit_id=unit_id,
-        criteria=epic_text,
-        changed_paths=changed_paths,
-        objective=objective,
-        prompt=prompt,
-        round_number=round_number,
-        blocking=blocking,
-        extra_findings=extras,
-        prior=prior_findings,
-    )
 
 
 def render_ledger(ledger: ReviewFindings | None) -> str:

@@ -1,6 +1,5 @@
 """PBH-48: an open finding does not disappear because the reviewer is silent."""
 
-import asyncio
 from pathlib import Path
 
 import pytest
@@ -12,11 +11,10 @@ from harness.stages.review import (
     ObjectiveResult,
     render_ledger,
     report_finding,
-    run_epic_review,
-    run_review_gate,
 )
 from tests.fakes.fake_parallel import RootSandbox
 from tests.fakes.fake_reviewer import finding
+from tests.fakes.review import review_epic, review_ticket
 
 _GREEN = ObjectiveResult(
     tests_passed=True, lint_passed=True, format_passed=True, types_passed=True, output="ok"
@@ -43,7 +41,7 @@ class Silent:
 
 def _review(unit: str, tmp_path: Path, prior: ReviewFindings) -> ReviewFindings:
     if unit == "ticket":
-        gate = run_review_gate(
+        gate = review_ticket(
             ticket_id="T-010",
             ticket_text="x",
             test_paths=[],
@@ -54,7 +52,7 @@ def _review(unit: str, tmp_path: Path, prior: ReviewFindings) -> ReviewFindings:
             prior_findings=prior,
         )
     else:
-        gate = run_epic_review(
+        gate = review_epic(
             mode=unit,
             unit_id=f"E01::{unit}",
             epic_text="x",
@@ -65,10 +63,9 @@ def _review(unit: str, tmp_path: Path, prior: ReviewFindings) -> ReviewFindings:
             round_number=2,
             prior_findings=prior,
         )
-    result = asyncio.run(gate)
-    assert result.findings is not None
-    assert result.passed is (result.findings.verdict == "pass")
-    return result.findings
+    assert gate.findings is not None
+    assert gate.passed is (gate.findings.verdict == "pass")
+    return gate.findings
 
 
 _UNITS = pytest.mark.parametrize("unit", ["ticket", "close", "acceptance-test"])
@@ -116,17 +113,15 @@ def test_the_next_prompt_names_the_findings_without_a_status(tmp_path: Path) -> 
     )
     reviewer = Silent()
 
-    asyncio.run(
-        run_review_gate(
-            ticket_id="T-010",
-            ticket_text="x",
-            test_paths=[],
-            changed_paths=[],
-            sandbox=RootSandbox(tmp_path),
-            adapter=reviewer,
-            round_number=3,
-            prior_findings=first,
-        )
+    review_ticket(
+        ticket_id="T-010",
+        ticket_text="x",
+        test_paths=[],
+        changed_paths=[],
+        sandbox=RootSandbox(tmp_path),
+        adapter=reviewer,
+        round_number=3,
+        prior_findings=first,
     )
 
     note = "decline rejected; the reviewer gave no status for this finding in round 2"
