@@ -14,11 +14,11 @@ from harness.core.clock import FrozenClock
 from harness.core.errors import AnswerTruncated, BudgetExceeded
 from harness.folder import ProjectFolder
 from harness.journal import read_progress, read_run_log
-from harness.orchestrator import (
-    _RecordingCodingAdapter,  # pyright: ignore[reportPrivateUsage]
-    _RecordingInspector,  # pyright: ignore[reportPrivateUsage]
-    _RecordingReviewerAdapter,  # pyright: ignore[reportPrivateUsage]
-    _RecordingTextAdapter,  # pyright: ignore[reportPrivateUsage]
+from harness.recording import (
+    RecordingCodingAdapter,
+    RecordingInspector,
+    RecordingReviewerAdapter,
+    RecordingTextAdapter,
 )
 from harness.sandbox import Sandbox
 from tests.fakes.fake_parallel import ParallelAgent
@@ -76,9 +76,9 @@ def test_agent_calls_are_logged_and_counted_and_the_next_one_is_not_started(
 ) -> None:
     folder, guard, agent = ProjectFolder(tmp_path), _guard(), _Agent()
     args = {"model": "m", "folder": folder, "clock": FIXED, "guard": guard}
-    implementer = _RecordingCodingAdapter(inner=agent, **args)  # type: ignore[arg-type]
-    reviewer = _RecordingReviewerAdapter(inner=agent, **args)  # type: ignore[arg-type]
-    inspector = _RecordingInspector(inner=agent, **args)  # type: ignore[arg-type]
+    implementer = RecordingCodingAdapter(inner=agent, **args)  # type: ignore[arg-type]
+    reviewer = RecordingReviewerAdapter(inner=agent, **args)  # type: ignore[arg-type]
+    inspector = RecordingInspector(inner=agent, **args)  # type: ignore[arg-type]
     calls = {
         "implement": lambda: implementer.run(tmp_path, "p", Sandbox(root=tmp_path)),
         "review": lambda: reviewer.review("T-1", [], "c", "o", "p"),
@@ -99,7 +99,7 @@ def test_agent_calls_are_logged_and_counted_and_the_next_one_is_not_started(
 def test_a_text_call_that_exceeds_the_budget_is_in_the_run_log(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     inner = FakeTextAdapter([GenerationResult("answer", TokenUsage(1_000_000, 0))])
-    adapter = _RecordingTextAdapter(
+    adapter = RecordingTextAdapter(
         inner=inner,
         guard=BudgetGuard(max_usd_per_run=1.0, warn_at_usd=100.0),
         model="claude-opus-4-8",
@@ -147,11 +147,11 @@ def test_a_parallel_session_starts_no_call_after_another_exceeded_the_budget(
         folder,
         version,
         budget=guard,
-        reviewer=_RecordingReviewerAdapter(inner=Reviewer(), **args),  # type: ignore
+        reviewer=RecordingReviewerAdapter(inner=Reviewer(), **args),  # type: ignore
     )
 
     with pytest.raises(BudgetExceeded):
-        stage.run(folder, _RecordingCodingAdapter(inner=Implementer(), **args))  # type: ignore
+        stage.run(folder, RecordingCodingAdapter(inner=Implementer(), **args))  # type: ignore
 
     assert "T-020" not in reviews and "T-010" not in reviews
     assert guard.total_spent_usd == 11.0
@@ -191,7 +191,7 @@ def test_a_cut_off_text_answer_is_logged_and_counted(tmp_path: Path) -> None:
     folder = ProjectFolder(tmp_path)
     cut = AnswerTruncated("cut", input_tokens=10, output_tokens=1_000, cost_usd=None)
     guard = _guard()
-    adapter = _RecordingTextAdapter(
+    adapter = RecordingTextAdapter(
         inner=FakeTextAdapter([cut]),
         guard=guard,
         model="claude-opus-4-8",

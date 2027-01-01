@@ -6,6 +6,7 @@ checked; `budget.model_rates` overrides them.
 """
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from harness.core.errors import BudgetExceeded, ConfigError
@@ -136,20 +137,67 @@ class BudgetGuard:
             self._reservations.pop(key, None)
 
     def check_headroom(self, model: str, *, est_input_tokens: int, max_output_tokens: int) -> None:
+        """Raise `BudgetExceeded` *before* a call is made if its worst-case
+        cost — the estimated input plus the call's `max_tokens` output
+        ceiling — would breach the cap (T-370). This is stricter than
+        `record_usage`'s post-call check: it can reject a call the provider
+        was never even asked to make."""
         if not self._enforce:
             return
         with self._lock:
-            self._check_headroom(
-                model, est_input_tokens=est_input_tokens, max_output_tokens=max_output_tokens
+            worst_case_cost = estimate_cost_usd(
+                model,
+                input_tokens=est_input_tokens,
+                output_tokens=max_output_tokens,
+                rate_table=self._rate_table,
             )
+            projected = self._total_spent_usd + worst_case_cost
+            if projected > self._max_usd_per_run:
+                raise BudgetExceeded(
+                    f"worst-case cost ${worst_case_cost:.4f} for the next {model} call would "
+                    f"bring projected spend to ${projected:.4f}, exceeding "
+                    f"max_usd_per_run=${self._max_usd_per_run:.4f} — call not made. The worst case "
+                    "assumes the longest possible answer; for a text stage, "
+                    "models.<stage>.max_tokens lowers it"
+                )
 
     def record_usage(self, model: str, *, input_tokens: int, output_tokens: int) -> UsageResult:
+        """Add one call's cost, priced from the rate table. In subscription
+        mode the price is informational: 0 for a model without a rate."""
         with self._lock:
-            return self._record_usage(model, input_tokens=input_tokens, output_tokens=output_tokens)
+            if not self._enforce and model not in self._rate_table:
+                cost = 0.0
+            else:
+                cost = estimate_cost_usd(
+                    model,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    rate_table=self._rate_table,
+                )
+            return self._add(
+                cost,
+                lambda: (
+                    f"spend ${self._total_spent_usd:.4f} exceeds "
+                    f"max_usd_per_run=${self._max_usd_per_run:.4f}"
+                ),
+            )
 
     def record_direct_cost(self, source: str, cost_usd: float) -> UsageResult:
+        """Add an already-known, self-reported dollar cost to the same
+        ledger `record_usage` uses (T-510) — for Stage 3's agent/reviewer
+        calls, whose cost is reported by the agent itself rather than
+        estimated from a rate table (see DECISIONS.md T-220/T-510: the two
+        accounting models must never both apply to the same spend).
+        `source` names the caller for the error message only."""
         with self._lock:
-            return self._record_direct_cost(source, cost_usd)
+            return self._add(
+                cost_usd,
+                lambda: (
+                    f"direct cost ${cost_usd:.4f} from {source} brings total spend to "
+                    f"${self._total_spent_usd:.4f}, exceeding "
+                    f"max_usd_per_run=${self._max_usd_per_run:.4f}"
+                ),
+            )
 
     def ensure_not_exceeded(self) -> None:
         """Before a call without a price estimate: once the budget is
@@ -165,93 +213,14 @@ class BudgetGuard:
     def max_usd_per_run(self) -> float:
         return self._max_usd_per_run
 
-    def _check_headroom(self, model: str, *, est_input_tokens: int, max_output_tokens: int) -> None:
-        """Raise `BudgetExceeded` *before* a call is made if its worst-case
-        cost — the estimated input plus the call's `max_tokens` output
-        ceiling — would breach the cap (T-370). This is stricter than
-        `record_usage`'s post-call check: it can reject a call the provider
-        was never even asked to make."""
-        worst_case_cost = estimate_cost_usd(
-            model,
-            input_tokens=est_input_tokens,
-            output_tokens=max_output_tokens,
-            rate_table=self._rate_table,
-        )
-        projected = self._total_spent_usd + worst_case_cost
-        if projected > self._max_usd_per_run:
-            raise BudgetExceeded(
-                f"worst-case cost ${worst_case_cost:.4f} for the next {model} call would "
-                f"bring projected spend to ${projected:.4f}, exceeding "
-                f"max_usd_per_run=${self._max_usd_per_run:.4f} — call not made. The worst case "
-                "assumes the longest possible answer; for a text stage, "
-                "models.<stage>.max_tokens lowers it"
-            )
-
-    def _record_usage(self, model: str, *, input_tokens: int, output_tokens: int) -> UsageResult:
-        if not self._enforce:
-            # informational: price it when a rate is known, else count it as 0
-            cost = (
-                estimate_cost_usd(
-                    model,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                    rate_table=self._rate_table,
-                )
-                if model in self._rate_table
-                else 0.0
-            )
-            self._total_spent_usd += cost
-            return UsageResult(cost_usd=cost, total_spent_usd=self._total_spent_usd, warned=False)
-        cost = estimate_cost_usd(
-            model,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            rate_table=self._rate_table,
-        )
-        self._total_spent_usd += cost
-        if self._total_spent_usd > self._max_usd_per_run:
-            raise BudgetExceeded(
-                f"spend ${self._total_spent_usd:.4f} exceeds "
-                f"max_usd_per_run=${self._max_usd_per_run:.4f}",
-                cost_usd=cost,
-            )
-
-        warned_this_call = False
-        if not self._has_warned and self._total_spent_usd >= self._warn_at_usd:
-            self._has_warned = True
-            warned_this_call = True
-
-        return UsageResult(
-            cost_usd=cost, total_spent_usd=self._total_spent_usd, warned=warned_this_call
-        )
-
-    def _record_direct_cost(self, source: str, cost_usd: float) -> UsageResult:
-        """Add an already-known, self-reported dollar cost to the same
-        ledger `record_usage` uses (T-510) — for Stage 3's agent/reviewer
-        calls, whose cost is reported by the agent itself rather than
-        estimated from a rate table (see DECISIONS.md T-220/T-510: the two
-        accounting models must never both apply to the same spend).
-        `source` names the caller for the error message only. Same
-        pre-emptive-halt-before-the-cap and warn-once semantics as
-        `record_usage`."""
-        if not self._enforce:
-            self._total_spent_usd += cost_usd
-            return UsageResult(
-                cost_usd=cost_usd, total_spent_usd=self._total_spent_usd, warned=False
-            )
+    def _add(self, cost_usd: float, exceeded: Callable[[], str]) -> UsageResult:
+        """Count `cost_usd`; with the lock held. Raises past the cap and warns
+        once at the threshold, neither in subscription mode."""
         self._total_spent_usd += cost_usd
-        if self._total_spent_usd > self._max_usd_per_run:
-            raise BudgetExceeded(
-                f"direct cost ${cost_usd:.4f} from {source} brings total spend to "
-                f"${self._total_spent_usd:.4f}, exceeding "
-                f"max_usd_per_run=${self._max_usd_per_run:.4f}",
-                cost_usd=cost_usd,
-            )
-        warned_this_call = False
-        if not self._has_warned and self._total_spent_usd >= self._warn_at_usd:
-            self._has_warned = True
-            warned_this_call = True
-
-        return UsageResult(
-            cost_usd=cost_usd, total_spent_usd=self._total_spent_usd, warned=warned_this_call
-        )
+        warned = False
+        if self._enforce:
+            if self._total_spent_usd > self._max_usd_per_run:
+                raise BudgetExceeded(exceeded(), cost_usd=cost_usd)
+            if not self._has_warned and self._total_spent_usd >= self._warn_at_usd:
+                self._has_warned = warned = True
+        return UsageResult(cost_usd=cost_usd, total_spent_usd=self._total_spent_usd, warned=warned)
