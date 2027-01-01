@@ -15,7 +15,6 @@ that asks "is this done already?" goes through this module:
   edit it no longer counts.
 """
 
-import hashlib
 import shutil
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -219,11 +218,7 @@ def set_aside_tests(folder: ProjectFolder, epic_id: str, destination: Path) -> N
 
 
 def basis_of(*texts: str) -> str:
-    digest = hashlib.sha256()
-    for text in texts:
-        digest.update(text.encode("utf-8"))
-        digest.update(b"\0")
-    return digest.hexdigest()
+    return sha256_text("".join(f"{text}\0" for text in texts))
 
 
 def write_rounds_basis(folder: ProjectFolder, unit_id: str, basis: str) -> None:

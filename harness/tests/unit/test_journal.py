@@ -103,7 +103,7 @@ def test_record_progress_keeps_markdown_and_json_in_sync(tmp_path: Path) -> None
     entry = ProgressEntry(
         timestamp=FIXED,
         ticket="T-020",
-        summary="Implemented Clock/IdGen/errors.",
+        summary="Implemented Clock/errors.",
         deviations=["none"],
     )
     record_progress(folder, entry)
@@ -114,7 +114,7 @@ def test_record_progress_keeps_markdown_and_json_in_sync(tmp_path: Path) -> None
 
     markdown = folder.journal_progress_md.read_text(encoding="utf-8")
     assert "T-020" in markdown
-    assert "Implemented Clock/IdGen/errors." in markdown
+    assert "Implemented Clock/errors." in markdown
 
 
 def test_progress_json_round_trips_across_multiple_entries(tmp_path: Path) -> None:
