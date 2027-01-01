@@ -59,6 +59,7 @@ def drift_proposals(findings: list[Finding]) -> list[Proposal]:
             ),
             action=ADD_TICKETS,
             finding_ids=ids,
+            recommended=True,
         ),
         Proposal(
             id=2,

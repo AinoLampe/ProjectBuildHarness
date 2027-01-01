@@ -34,6 +34,7 @@ from harness.core.errors import HarnessError
 from harness.file_store import EditConflict, write_unchanged_since
 from harness.folder import ProjectFolder
 from harness.journal import (
+    answer_questions,
     choose_proposal,
     open_escalations,
     read_increment,
@@ -147,6 +148,8 @@ class ResolveBody(_Body):
     timestamp: str
     answer: str | None = None
     choose: int | None = None
+    # one per question, in their order: a proposed answer's number or a text
+    answers: list[int | str] | None = None
 
 
 class PhaseBody(_Body):
@@ -315,7 +318,7 @@ class _Api:
         return {}
 
     def resolve(self, body: ResolveBody) -> object:
-        if body.choose is None and not (body.answer or "").strip():
+        if body.choose is None and body.answers is None and not (body.answer or "").strip():
             raise Incomplete("write an answer or choose a proposal")
         folder = ProjectFolder(self.project)
         with self.unlocked():
@@ -323,13 +326,15 @@ class _Api:
             if record is None or record.model_dump(mode="json")["timestamp"] != body.timestamp:
                 raise RunRefused("this question has been answered already, or is out of date")
             now = SystemClock().now()
-            if body.choose is None:
-                resolve_escalation(folder, body.ticket, (body.answer or "").strip(), now)
-            else:
-                try:
+            try:
+                if body.answers is not None:
+                    answer_questions(folder, body.ticket, body.answers, now)
+                elif body.choose is not None:
                     choose_proposal(folder, body.ticket, body.choose, now)
-                except ValueError as exc:
-                    raise RunRefused(str(exc)) from exc
+                else:
+                    resolve_escalation(folder, body.ticket, (body.answer or "").strip(), now)
+            except ValueError as exc:
+                raise RunRefused(str(exc)) from exc
         return {}
 
     def activate(self, body: PhaseBody) -> object:

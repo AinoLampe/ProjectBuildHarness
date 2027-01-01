@@ -33,3 +33,9 @@ it, no fencing) matching this schema:
  "deviations": ["deviation from the ticket and why", ...],
  "decisions": [{"conflict": "...", "resolution": "...", "reasoning": "..."}],
  "finding_responses": [], "open_questions": []}
+
+Each entry of `open_questions` is a question with answers to choose from:
+{"question": "...", "options": [{"text": "...", "consequence": "what follows
+from it", "recommended": true}, {"text": "...", "consequence": "...",
+"recommended": false}]}
+Give 2 to 4 different answers and mark exactly one as recommended.

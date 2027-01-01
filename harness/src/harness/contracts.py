@@ -550,7 +550,7 @@ class ReviewFindings(BaseModel):
 
 
 class Proposal(BaseModel):
-    """One concrete way out of an exhausted review dialogue (T-650)."""
+    """One concrete way out of an escalation (T-650)."""
 
     id: int
     title: str
@@ -565,6 +565,12 @@ class Proposal(BaseModel):
         "other",
     ] = "other"
     finding_ids: list[str] = []
+    recommended: bool = False
+
+    @field_validator("recommended", mode="before")
+    @classmethod
+    def _null_is_unset(cls, value: object) -> object:
+        return False if value is None else value
 
 
 class EscalationProposals(BaseModel):
@@ -575,6 +581,9 @@ class EscalationProposals(BaseModel):
     def _at_least_two(cls, value: list[Proposal]) -> list[Proposal]:
         if len(value) < 2:
             raise ValueError("an escalation needs at least 2 proposals")
+        # several recommendations are none
+        if sum(p.recommended for p in value) > 1:
+            return [p.model_copy(update={"recommended": False}) for p in value]
         return value
 
 
@@ -590,6 +599,35 @@ class FindingResponse(BaseModel):
     explanation: str = ""
 
 
+class OpenQuestion(BaseModel):
+    """A question of the implementer to the user, with proposed answers
+    (PBH-94). A plain text is a question without any."""
+
+    question: str
+    options: list[ProposedAnswer] = []
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_text(cls, value: object) -> object:
+        if isinstance(value, str):
+            return {"question": value}
+        if isinstance(value, dict):
+            data = dict(cast("dict[str, object]", value))
+            if "question" not in data and "text" in data:
+                data["question"] = data.pop("text")
+            return data
+        return value
+
+    @field_validator("options", mode="before")
+    @classmethod
+    def _only_usable_options(cls, value: object) -> list[ProposedAnswer]:
+        return _usable_proposals(value)
+
+    def ordered_options(self) -> list[ProposedAnswer]:
+        """The proposals as they are shown: the recommended one first."""
+        return sorted(self.options, key=lambda option: not option.recommended)
+
+
 class ResolutionReport(BaseModel):
     """The implementer's structured report for one round (T-660): what it
     did, what it decided, and — per prior finding — whether it fixed or
@@ -601,7 +639,16 @@ class ResolutionReport(BaseModel):
     deviations: list[str] = []
     decisions: list[DecisionItem] = []
     finding_responses: list[FindingResponse] = []
-    open_questions: list[str] = []
+    open_questions: list[OpenQuestion] = []
+
+    @field_validator("open_questions", mode="before")
+    @classmethod
+    def _without_blank_ones(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        return [
+            q for q in cast("list[object]", value) if not (isinstance(q, str) and not q.strip())
+        ]
 
     def validate_against(self, prior: "ReviewFindings | None") -> "ResolutionReport":
         """Every prior finding that is still `open` or `declined_rejected`
@@ -634,7 +681,7 @@ class ResolutionReport(BaseModel):
                 f"- {r.finding_id}: {r.action} — {r.explanation}" for r in self.finding_responses
             ]
         if self.open_questions:
-            lines += ["", "Open questions:"] + [f"- {q}" for q in self.open_questions]
+            lines += ["", "Open questions:"] + [f"- {q.question}" for q in self.open_questions]
         return "\n".join(lines) + "\n"
 
 

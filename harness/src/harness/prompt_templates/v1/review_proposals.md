@@ -14,7 +14,7 @@ The implementer's last resolution report:
 Respond with exactly one JSON object, no prose, no fencing:
 {"proposals": [{"id": 1, "title": "...", "description": "...",
 "action": "accept_argument|waive|split_ticket|change_approach|amend_criteria|other",
-"finding_ids": ["F-001"]}]}
+"finding_ids": ["F-001"], "recommended": false}]}
 
 What choosing a proposal does:
 - `accept_argument`, `waive`: the findings in `finding_ids` are closed for good.
@@ -26,4 +26,5 @@ What choosing a proposal does:
 Write each description so that it says exactly this.
 
 Give at least 2 concrete proposals, each tied to finding ids and each
-actionable by a human in one sentence.
+actionable by a human in one sentence. Set `recommended` to true on exactly
+one: the one you would choose.

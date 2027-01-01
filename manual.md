@@ -194,6 +194,14 @@ A question can show numbered answers, the first one recommended. Type a number t
 type your own answer, `!defer` to decide later or `!edit` to write in your editor. A number
 that is not listed, or an empty line, asks again.
 
+When the implementer or reviewer needs you, the run stops with an escalation that offers
+choices, one of them recommended. The run page shows them as buttons to pick from; you can
+always answer in your own words instead. In the terminal, `status` lists them:
+
+* **Proposals** (a review that did not pass, a merge conflict, the final check): `--choose <n>`.
+* **Questions of the implementer**: one `--choose <n>` for each question, in their order, for
+  example `--choose 1 --choose 2`.
+
 ### Commands
 
 Every command takes `--project <folder>`. Use `uv run harness <command> --help` for details.

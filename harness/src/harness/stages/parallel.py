@@ -400,6 +400,7 @@ class Integrator:
                             "the files that conflict."
                         ),
                         action="change_approach",
+                        recommended=True,
                     ),
                     Proposal(
                         id=2,

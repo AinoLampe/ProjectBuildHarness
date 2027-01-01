@@ -10,6 +10,8 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import Dialog, Page, Route, expect
 
+from harness.folder import ProjectFolder
+from harness.journal import current_escalations
 from harness.outcome import EXIT_CODES
 from harness.ui import endings
 from tests.unit.test_worker import INTERACTIVE, ROOT, project
@@ -257,6 +259,35 @@ def test_a_question_of_a_stopped_run_is_answered_in_the_page(
     expect(card).to_have_count(0)
     page.get_by_role("button", name="Resume").click()
     expect(page.locator("#ending")).to_be_visible()
+
+
+def test_the_questions_of_the_implementer_offer_answers_with_a_recommendation(
+    page: Page, tmp_path: Path, serve_fake: Callable[..., str]
+) -> None:
+    root = project(tmp_path)
+    page.goto(serve_fake(root, "ask"))
+    page.get_by_role("button", name="Start", exact=True).click()
+    card = page.locator('[data-escalation="T-010"]')
+    # the recommended one comes first, and nothing is chosen for the user
+    options = card.locator("label.option")
+    expect(options.first).to_contain_text("Postgres Recommended")
+    expect(card.locator("input:checked")).to_have_count(0)
+    card.get_by_role("button", name="Send answers").click()
+    expect(card.get_by_role("alert")).to_contain_text("Answer question 1 first")
+
+    options.filter(has_text="SQLite").locator("input").check()
+    card.get_by_role("button", name="Send answers").click()
+    expect(card.get_by_role("alert")).to_contain_text("Answer question 2 first")
+    card.get_by_role("textbox", name="Own answer to question 2 of T-010").fill("8080")
+    page.reload()
+    expect(options.filter(has_text="SQLite").locator("input")).to_be_checked()
+    card.get_by_role("button", name="Send answers").click()
+
+    expect(card).to_have_count(0)
+    [record] = [e for e in current_escalations(ProjectFolder(root)) if e.resolution]
+    assert record.resolution == (
+        "Question: Which store?\nAnswer: SQLite — one file\nQuestion: Which port?\nAnswer: 8080"
+    )
 
 
 def test_a_document_being_read_stays_open_while_the_run_goes_on(
