@@ -15,23 +15,19 @@ from harness.presets import (
     preset_changes,
     user_presets_dir,
 )
+from tests.fakes.configs import UI_CONFIG
 
 BUILTIN = ["API – balanced", "API – low cost", "Subscription – balanced"]
 BUILTIN.append("Subscription – best quality")
 
-CONFIG = """\
-project: { name: a, root: ., requirements: requirements.md }
-# keep me
-models:
-  concept: { provider: anthropic, model: claude-opus-4-8 }
-  guidelines: { provider: anthropic, model: claude-sonnet-4-6 }
-  tickets: { provider: anthropic, model: claude-opus-4-8 }
-  implement: { agent: claude-code, model: claude-sonnet-4-6 }
-  review: { agent: claude-code, model: claude-opus-4-8 }
+CONFIG = (
+    UI_CONFIG
+    + """\
   survey: { agent: claude-code, model: claude-haiku-4-5 }
 gates:
   concept: auto_approve
 """
+)
 
 
 @pytest.fixture

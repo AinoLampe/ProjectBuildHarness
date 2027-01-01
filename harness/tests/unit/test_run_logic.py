@@ -19,7 +19,9 @@ from harness.journal import latest_gate_outcome, read_run_log
 from harness.orchestrator import Orchestrator, OrchestratorResult
 from harness.outcome import EXIT_CODES, Kind, execute, outcome_of
 from harness.state import read_state
-from tests.test_e2e_pipeline import CONFIG_YAML, build_orchestrator, text_script
+from tests.fakes.configs import CONFIG_YAML
+from tests.fakes.pipeline import build_orchestrator
+from tests.fakes.scripts import text_script
 
 
 def result(reason: str | None, warnings: list[str] | None = None, **kw: str) -> OrchestratorResult:

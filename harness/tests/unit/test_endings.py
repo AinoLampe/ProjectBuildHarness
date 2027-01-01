@@ -12,7 +12,7 @@ from harness.outcome import EXIT_CODES
 from harness.ui import endings
 from harness.ui.form import GROUPS
 from harness.ui.progress import run_log
-from tests.unit.test_worker import INTERACTIVE, project
+from tests.fakes.worker_project import INTERACTIVE, project
 
 STAGES = [None, "requirements", "survey", "concept", "guidelines", "tickets", "implement"]
 PROGRESS: dict[str, Any] = {"started": True, "state": {"escalations": []}, "next_phase": None}

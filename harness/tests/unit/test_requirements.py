@@ -2,7 +2,6 @@
 stage itself, and its place in the pipeline (gate, freeze, consumers)."""
 
 import json
-from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -37,8 +36,10 @@ from harness.stages.requirements import (
 )
 from harness.stages.survey import SurveyStage
 from harness.stages.tickets import render_epic_md, uncovered_must_requirements
+from tests.fakes.configs import CONFIG_YAML
 from tests.fakes.fake_coding import ScriptedRun, agent_ok
 from tests.fakes.fake_inspector import FakeInspector, inspect_result
+from tests.fakes.fake_orchestrator import StubOrchestrator
 from tests.fakes.fake_reviewer import finding, ledger
 from tests.fakes.fake_text import FakeTextAdapter
 from tests.fakes.fake_tickets import (
@@ -48,8 +49,9 @@ from tests.fakes.fake_tickets import (
     ticket_json,
     tickets_result,
 )
-from tests.unit.test_cli import StubOrchestrator, seed_project
-from tests.unit.test_orchestrator import CONFIG_YAML, setup_orchestrator
+from tests.fakes.pipeline import setup_orchestrator
+from tests.fakes.projects import seed_project
+from tests.fakes.scripts import item, normalised_json
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -59,27 +61,6 @@ THREE_BULLETS = (
     "- The API answers within 200 ms.\n"
     "- Data must be stored in Postgres.\n"
 )
-
-
-def item(
-    item_id: str, text: str, source: str, priority: str = "must", kind: str = "functional"
-) -> RequirementItem:
-    return RequirementItem.model_validate(
-        {"id": item_id, "kind": kind, "text": text, "source": source, "priority": priority}
-    )
-
-
-def normalised_json(
-    items: list[RequirementItem], *, ambiguities: Sequence[Mapping[str, object]] | None = None
-) -> str:
-    return json.dumps(
-        {
-            "title": "My project",
-            "summary": "A small service.",
-            "requirements": [i.model_dump(mode="json") for i in items],
-            "ambiguities": ambiguities or [],
-        }
-    )
 
 
 def three_items() -> list[RequirementItem]:

@@ -2,9 +2,9 @@
 
 import json
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
-from harness.adapters.text import GenerationResult, TokenUsage
 from harness.concept_change import change_path, read_change
 from harness.core.clock import FrozenClock
 from harness.folder import ProjectFolder
@@ -12,6 +12,9 @@ from harness.journal import read_decisions
 from harness.stages.guidelines import GuidelinesStage
 from tests.fakes.fake_guidelines import with_checks
 from tests.fakes.fake_text import FakeTextAdapter
+from tests.fakes.fake_text import gen as _gen
+
+gen = partial(_gen, input_tokens=1, output_tokens=1)
 
 
 def no_conflict_json() -> str:
@@ -21,10 +24,6 @@ def no_conflict_json() -> str:
 
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
-
-
-def gen(text: str) -> GenerationResult:
-    return GenerationResult(text=text, usage=TokenUsage(10, 20))
 
 
 def test_stage_input_is_concept_only_no_brainstorming_history_reaches_it(

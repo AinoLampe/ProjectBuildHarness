@@ -24,43 +24,13 @@ from harness.journal import (
     record_progress,
 )
 from harness.orchestrator import OrchestratorResult
+from tests.fakes.configs import VALID_CONFIG
+from tests.fakes.fake_orchestrator import StubOrchestrator
+from tests.fakes.projects import seed_project
 
 runner = CliRunner()
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
-
-VALID_CONFIG = """
-project:
-  name: test-project
-  root: .
-  requirements: requirements.md
-
-models:
-  concept:    { provider: anthropic, model: claude-opus-4-8 }
-  guidelines: { provider: anthropic, model: claude-sonnet-4-6 }
-  tickets:    { provider: anthropic, model: claude-opus-4-8 }
-  implement:  { agent: claude-code,  model: claude-sonnet-4-6 }
-  review:     { agent: claude-code,  model: claude-opus-4-8 }
-"""
-
-
-class StubOrchestrator:
-    def __init__(self, result: OrchestratorResult) -> None:
-        self._result = result
-        self.invalidated_from: str | None = None
-
-    def run(self) -> OrchestratorResult:
-        return self._result
-
-    def invalidate_from(self, stage: str) -> None:
-        self.invalidated_from = stage
-
-
-def seed_project(tmp_path: Path) -> ProjectFolder:
-    folder = ProjectFolder(tmp_path)
-    folder.write_text(folder.requirements_md, "build a thing")
-    folder.write_text(folder.harness_config_yaml, VALID_CONFIG)
-    return folder
 
 
 def test_run_happy_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

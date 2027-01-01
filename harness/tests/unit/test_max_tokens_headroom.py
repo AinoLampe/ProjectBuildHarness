@@ -18,8 +18,9 @@ from harness.core.clock import FrozenClock
 from harness.core.errors import AdapterError, BudgetExceeded
 from harness.folder import ProjectFolder
 from harness.models_catalog import max_output_tokens
-from tests.unit.test_orchestrator import CONFIG_YAML, FIXED, setup_orchestrator
-from tests.unit.test_requirements import item, normalised_json
+from tests.fakes.configs import CONFIG_YAML
+from tests.fakes.pipeline import setup_orchestrator
+from tests.fakes.scripts import FIXED, item, normalised_json
 
 # the model's own maximum: what an unset `max_tokens` means (PBH-93)
 MODEL_MAX = 128_000

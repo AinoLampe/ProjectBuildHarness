@@ -8,14 +8,9 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from harness.adapters.claude_code import ReviewResult
-from harness.adapters.text import TokenUsage
 from harness.cli import app
-from harness.contracts import Epic, TicketItem
-from harness.core.clock import FrozenClock
+from harness.contracts import Epic
 from harness.core.errors import EscalationRequired
-from harness.folder import ProjectFolder
-from harness.freeze import freeze_spec
 from harness.journal import (
     ProgressEntry,
     latest_escalation_for,
@@ -25,135 +20,30 @@ from harness.journal import (
     read_rounds,
     record_progress,
 )
-from harness.sandbox import CommandResult, Sandbox
 from harness.stages.implement import (
-    ImplementStage,
     expand_units,
     parse_epic_file,
     plan_build_order,
 )
 from harness.stages.review import run_epic_gate_checks
-from harness.stages.tickets import render_epic_md, render_ticket_md
-from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
-from tests.fakes.fake_reviewer import review_result
-from tests.fakes.fake_tickets import epic_json, ticket_json
-from tests.unit.test_cli import VALID_CONFIG
+from harness.stages.tickets import render_epic_md
+from tests.fakes.configs import VALID_CONFIG
+from tests.fakes.fake_coding import FakeCodingAgent
+from tests.fakes.fake_reviewer import UnitReviewer
+from tests.fakes.fake_tickets import epic_json
+from tests.fakes.projects import write_project
+from tests.fakes.sandbox import epic_sandbox
+from tests.fakes.scripts import (
+    PENDING_E01,
+    PENDING_E02,
+    TEST_E01,
+    TEST_E02,
+    run_of,
+    two_epic_script,
+)
+from tests.fakes.stages import make_epic_stage as make_stage
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
-PENDING_E01 = "spec/tickets/epics/E01/acceptance"
-PENDING_E02 = "spec/tickets/epics/E02/acceptance"
-TEST_E01 = f"{PENDING_E01}/test_e01_scenarios.py"
-TEST_E02 = f"{PENDING_E02}/test_e02_scenarios.py"
-
-
-class RecordingSandbox(Sandbox):
-    """Records every command. Pytest runs on a path in `red_paths` exit 1
-    (each path `red_budget` times), everything else is green; the baseline
-    of a pending directory is red unless `green_baseline`."""
-
-    def __init__(self, root: Path, *, red_e2e_runs: int = 0, green_baseline: bool = False) -> None:
-        super().__init__(root=root)
-        self.commands: list[list[str]] = []
-        self.red_e2e_runs = red_e2e_runs
-        self.green_baseline = green_baseline
-
-    def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:
-        self.commands.append(command)
-        if command[0] == "pytest" and len(command) == 2:
-            path = command[1]
-            if path.startswith("spec/tickets/epics/") and not self.green_baseline:
-                return CommandResult(exit_code=1, stdout="1 failed (expected)", stderr="")
-            if path.startswith("tests/e2e/") and self.red_e2e_runs > 0:
-                self.red_e2e_runs -= 1
-                return CommandResult(exit_code=1, stdout="e2e failed", stderr="")
-        return CommandResult(exit_code=0, stdout="ok", stderr="")
-
-
-class UnitReviewer:
-    """Passes every review; records ticket id, prompt, and how many sandbox
-    commands had run by then."""
-
-    def __init__(self, sandbox: RecordingSandbox) -> None:
-        self.sandbox = sandbox
-        self.calls: list[str] = []
-        self.prompts: list[str] = []
-        self.command_counts: list[int] = []
-
-    def review(
-        self,
-        ticket: str,
-        diff_paths: list[Path],
-        criteria: str,
-        objective_results: str,
-        prompt: str,
-    ) -> ReviewResult:
-        self.calls.append(ticket)
-        self.prompts.append(prompt)
-        self.command_counts.append(len(self.sandbox.commands))
-        return review_result(passed=True, usage=TokenUsage(0, 0))
-
-
-def write_project(tmp_path: Path) -> tuple[ProjectFolder, str]:
-    """E01 (T-010 -> T-020) and E02 (depends on E01; T-030)."""
-    folder = ProjectFolder(tmp_path)
-    folder.write_text(folder.requirements_md, "build a thing")
-    folder.write_text(folder.spec_concept_md, "# Concept")
-    folder.write_text(folder.spec_guidelines_md, "# Guidelines")
-    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
-    version = freeze_spec(folder, FrozenClock(FIXED)).version
-    e01 = Epic.model_validate(
-        epic_json("E01", "core", scenarios=["Given a core When used Then ok"])
-    )
-    e02 = Epic.model_validate(
-        epic_json("E02", "api", ["E01"], ["Given an api When called Then ok"])
-    )
-    folder.write_text(folder.spec_epic_md("E01", "core"), render_epic_md(e01, ["010", "020"]))
-    folder.write_text(folder.spec_epic_md("E02", "api"), render_epic_md(e02, ["030"]))
-    items = [
-        ticket_json("010", "a", "E01", blocks=["020"]),
-        ticket_json("020", "b", "E01"),
-        ticket_json("030", "c", "E02", depends_on=["020"]),
-    ]
-    for raw in items:
-        item = TicketItem.model_validate(raw)
-        folder.write_text(
-            folder.spec_tickets_dir / f"{item.id}-{item.slug}.md", render_ticket_md(item)
-        )
-    return folder, version
-
-
-def run_of(summary: str, **writes: str) -> ScriptedRun:
-    return ScriptedRun(agent_ok(summary), writes=dict(writes))
-
-
-def two_epic_script() -> list[ScriptedRun | Exception]:
-    return [
-        run_of("e01 tests", **{TEST_E01: "def test_e01():\n    raise AssertionError\n"}),
-        run_of("t010"),
-        run_of("t020"),
-        run_of("e02 tests", **{TEST_E02: "def test_e02():\n    raise AssertionError\n"}),
-        run_of("t030"),
-    ]
-
-
-def make_stage(
-    folder: ProjectFolder,
-    version: str,
-    sandbox: RecordingSandbox,
-    reviewer: UnitReviewer,
-    *,
-    acceptance: bool = True,
-    max_rounds: int = 3,
-) -> ImplementStage:
-    return ImplementStage(
-        folder=folder,
-        frozen_version=version,
-        clock=FrozenClock(FIXED),
-        sandbox=sandbox,
-        reviewer=reviewer,
-        max_review_rounds=max_rounds,
-        epics_acceptance_tests=acceptance,
-    )
 
 
 def test_expand_units_orders_acceptance_tickets_then_close_per_epic() -> None:
@@ -177,7 +67,7 @@ def test_expand_units_orders_acceptance_tickets_then_close_per_epic() -> None:
 
 
 def test_epic_gate_checks_run_e2e_first_then_the_full_suite() -> None:
-    sandbox = RecordingSandbox(Path("."))
+    sandbox = epic_sandbox(Path("."))
     result = run_epic_gate_checks(sandbox, "tests/e2e/E01")
     pytest_runs = [c for c in sandbox.commands if c[0] == "pytest"]
     assert pytest_runs == [["pytest", "tests/e2e/E01"], ["pytest"]]
@@ -188,7 +78,7 @@ def test_epic_gate_checks_run_e2e_first_then_the_full_suite() -> None:
 
 
 def test_a_red_e2e_run_fails_the_combined_gate_checks() -> None:
-    sandbox = RecordingSandbox(Path("."), red_e2e_runs=1)
+    sandbox = epic_sandbox(Path("."), red_e2e_runs=1)
     assert not run_epic_gate_checks(sandbox, "tests/e2e/E01").tests_passed
 
 
@@ -196,7 +86,7 @@ def test_two_epic_run_follows_the_unit_order_and_activates_tests_at_the_gate(
     tmp_path: Path,
 ) -> None:
     folder, version = write_project(tmp_path)
-    sandbox = RecordingSandbox(folder.root)
+    sandbox = epic_sandbox(folder.root)
     reviewer = UnitReviewer(sandbox)
     agent = FakeCodingAgent(two_epic_script())
 
@@ -244,7 +134,7 @@ def test_pending_tests_are_only_ever_run_as_the_baseline_and_never_by_ticket_gat
     tmp_path: Path,
 ) -> None:
     folder, version = write_project(tmp_path)
-    sandbox = RecordingSandbox(folder.root)
+    sandbox = epic_sandbox(folder.root)
     make_stage(folder, version, sandbox, UnitReviewer(sandbox)).run(
         folder, FakeCodingAgent(two_epic_script()), ""
     )
@@ -265,7 +155,7 @@ def test_pending_tests_are_only_ever_run_as_the_baseline_and_never_by_ticket_gat
 
 def test_the_final_pass_runs_the_regression_net_once_before_the_reviewer(tmp_path: Path) -> None:
     folder, version = write_project(tmp_path)
-    sandbox = RecordingSandbox(folder.root)
+    sandbox = epic_sandbox(folder.root)
     reviewer = UnitReviewer(sandbox)
     make_stage(folder, version, sandbox, reviewer).run(
         folder, FakeCodingAgent(two_epic_script()), ""
@@ -279,7 +169,7 @@ def test_the_final_pass_runs_the_regression_net_once_before_the_reviewer(tmp_pat
 
 def test_a_green_baseline_is_a_major_finding_in_the_reviewer_prompt(tmp_path: Path) -> None:
     folder, version = write_project(tmp_path)
-    sandbox = RecordingSandbox(folder.root, green_baseline=True)
+    sandbox = epic_sandbox(folder.root, green_baseline=True)
     reviewer = UnitReviewer(sandbox)
     agent = FakeCodingAgent([run_of("tests", **{TEST_E01: "def test_x():\n    pass\n"})])
 
@@ -297,7 +187,7 @@ def test_a_green_baseline_is_a_major_finding_in_the_reviewer_prompt(tmp_path: Pa
 
 def test_missing_acceptance_test_files_are_a_blocking_objective_finding(tmp_path: Path) -> None:
     folder, version = write_project(tmp_path)
-    sandbox = RecordingSandbox(folder.root)
+    sandbox = epic_sandbox(folder.root)
     reviewer = UnitReviewer(sandbox)
     agent = FakeCodingAgent([run_of("forgot to write anything")])
 
@@ -311,7 +201,7 @@ def test_missing_acceptance_test_files_are_a_blocking_objective_finding(tmp_path
 
 def test_a_red_epic_gate_runs_the_close_dialogue_until_green(tmp_path: Path) -> None:
     folder, version = write_project(tmp_path)
-    sandbox = RecordingSandbox(folder.root, red_e2e_runs=1)
+    sandbox = epic_sandbox(folder.root, red_e2e_runs=1)
     reviewer = UnitReviewer(sandbox)
     script = two_epic_script()
     script.insert(3, run_of("fixed the e2e failure"))  # the E01::close round
@@ -334,7 +224,7 @@ def test_epic_gate_exhaustion_escalates_with_proposals_and_resume_restarts_at_th
 ) -> None:
     folder, version = write_project(tmp_path)
     folder.write_text(folder.harness_config_yaml, VALID_CONFIG)
-    sandbox = RecordingSandbox(folder.root, red_e2e_runs=99)
+    sandbox = epic_sandbox(folder.root, red_e2e_runs=99)
     reviewer = UnitReviewer(sandbox)
     script = two_epic_script()[:3] + [run_of("tried to fix")]
     agent = FakeCodingAgent(script)
@@ -370,7 +260,7 @@ def test_epic_gate_exhaustion_escalates_with_proposals_and_resume_restarts_at_th
 def test_status_shows_each_epics_acceptance_state_and_proposals(tmp_path: Path) -> None:
     folder, version = write_project(tmp_path)
     folder.write_text(folder.harness_config_yaml, VALID_CONFIG)
-    sandbox = RecordingSandbox(folder.root, red_e2e_runs=99)
+    sandbox = epic_sandbox(folder.root, red_e2e_runs=99)
     stage = make_stage(folder, version, sandbox, UnitReviewer(sandbox), max_rounds=1)
     with pytest.raises(EscalationRequired):
         stage.run(folder, FakeCodingAgent(two_epic_script()[:3] + [run_of("x")]), "")
@@ -386,7 +276,7 @@ def test_acceptance_tests_off_means_no_units_one_decision_and_a_full_suite_gate(
     tmp_path: Path,
 ) -> None:
     folder, version = write_project(tmp_path)
-    sandbox = RecordingSandbox(folder.root)
+    sandbox = epic_sandbox(folder.root)
     reviewer = UnitReviewer(sandbox)
     agent = FakeCodingAgent([run_of("t010"), run_of("t020"), run_of("t030")])
 
@@ -411,7 +301,7 @@ def test_resume_skips_recorded_units_and_reruns_an_unrecorded_gate(tmp_path: Pat
         )
     # the pending test file exists from the earlier run
     folder.write_text(folder.root / TEST_E01, "def test_e01():\n    raise AssertionError\n")
-    sandbox = RecordingSandbox(folder.root)
+    sandbox = epic_sandbox(folder.root)
     reviewer = UnitReviewer(sandbox)
     agent = FakeCodingAgent(
         [

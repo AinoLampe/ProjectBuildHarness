@@ -3,12 +3,12 @@ replaces keyword sniffing; a gap re-enters the bounded interview."""
 
 import json
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import pytest
 
 import harness.stages.concept as concept_module
-from harness.adapters.text import GenerationResult, TokenUsage
 from harness.contracts import InterviewAnswers, InterviewRound, ReadinessSelfCheck
 from harness.core.errors import StageError
 from harness.folder import ProjectFolder
@@ -22,7 +22,10 @@ from tests.fakes.fake_interview import (
     recording_answers,
 )
 from tests.fakes.fake_text import FakeTextAdapter
-from tests.unit.test_concept_stage import READY_CONCEPT_WITH_PHASING
+from tests.fakes.fake_text import gen as _gen
+from tests.fakes.scripts import READY_CONCEPT_WITH_PHASING
+
+gen = partial(_gen, input_tokens=10, output_tokens=10)
 
 NO_PHASING_CONCEPT = READY_CONCEPT_WITH_PHASING.replace(
     "```yaml\nphases:\n  - id: phase-1\n    name: MVP\n    scope: core\n    active: true\n"
@@ -35,10 +38,6 @@ PROSE_CONCEPT = (
     "## Phasing\nNo phasing is needed.\n"
 )
 TECH_UNDECIDED = readiness_json(technology_stack=False)
-
-
-def gen(text: str) -> GenerationResult:
-    return GenerationResult(text=text, usage=TokenUsage(10, 10))
 
 
 def stage_for(

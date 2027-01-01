@@ -14,8 +14,10 @@ from harness.freeze import latest_version, read_frozen
 from harness.gates import ApprovalRequest, GateResponse
 from harness.journal import edited_before_rerun, read_progress
 from harness.orchestrator import Orchestrator
+from tests.fakes.configs import CONFIG_YAML
 from tests.fakes.fake_text import FakeTextAdapter
-from tests.test_e2e_pipeline import CONFIG_YAML, build_orchestrator, text_script
+from tests.fakes.pipeline import build_orchestrator
+from tests.fakes.scripts import text_script
 
 # the part of the full text script each stage starts at
 _FROM = {"requirements": 0, "survey": 0, "concept": 0, "guidelines": 4, "tickets": 6, "freeze": 6}

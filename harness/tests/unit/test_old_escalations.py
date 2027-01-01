@@ -18,14 +18,9 @@ from harness.journal import (
     record_escalation,
 )
 from harness.stages.implement import ImplementStage
-from tests.fakes.fake_reviewer import finding
-from tests.unit.test_review_dialogue import (
-    FIXED,
-    ScriptedReviewer,
-    coding,
-    make_stage,
-    result_of,
-)
+from tests.fakes.fake_reviewer import ScriptedReviewer, finding
+from tests.fakes.scripts import FIXED, coding, result_of
+from tests.fakes.stages import make_dialogue_stage as make_stage
 
 
 def _old_journal(folder: ProjectFolder) -> None:

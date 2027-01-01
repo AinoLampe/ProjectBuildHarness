@@ -21,10 +21,13 @@ from harness.orchestrator import (
     _RecordingTextAdapter,  # pyright: ignore[reportPrivateUsage]
 )
 from harness.sandbox import Sandbox
-from tests.fakes.fake_parallel import ParallelAgent, UnitReviewer
+from tests.fakes.fake_parallel import ParallelAgent
+from tests.fakes.fake_reviewer import UnitReviewer
 from tests.fakes.fake_text import FakeTextAdapter
-from tests.unit.test_orchestrator import FIXED as FIXED_CLOCK
-from tests.unit.test_parallel import FIXED, make_project, make_stage
+from tests.fakes.projects import make_project
+from tests.fakes.scripts import FIXED
+from tests.fakes.scripts import FIXED as FIXED_CLOCK
+from tests.fakes.stages import make_parallel_stage as make_stage
 
 
 class _Agent:

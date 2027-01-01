@@ -21,17 +21,12 @@ from harness.sandbox import CommandResult, Sandbox
 from harness.stages.implement import parse_epic_file
 from tests.fakes.docker import linux_docker
 from tests.fakes.fake_coding import FakeCodingAgent
-from tests.unit.test_cli import StubOrchestrator, seed_project
-from tests.unit.test_epic_gate import (
-    FIXED,
-    TEST_E01,
-    RecordingSandbox,
-    UnitReviewer,
-    make_stage,
-    run_of,
-    two_epic_script,
-    write_project,
-)
+from tests.fakes.fake_orchestrator import StubOrchestrator
+from tests.fakes.fake_reviewer import UnitReviewer
+from tests.fakes.projects import seed_project, write_project
+from tests.fakes.sandbox import ScriptedSandbox, epic_sandbox
+from tests.fakes.scripts import FIXED, TEST_E01, run_of, two_epic_script
+from tests.fakes.stages import make_epic_stage as make_stage
 
 REAL_PREFLIGHT = Sandbox.preflight
 
@@ -124,7 +119,7 @@ def test_for_other_test_tools_every_non_zero_baseline_is_red(
 ) -> None:
     folder, version = write_project(tmp_path)
 
-    class Make(RecordingSandbox):
+    class Make(ScriptedSandbox):
         def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:
             exit_code = code if command[0] == "make" else 0
             return CommandResult(exit_code=exit_code, stdout="", stderr="")
@@ -286,7 +281,7 @@ def test_the_orchestrator_halts_on_a_setup_error(
     assert result.warnings == ["image gone"]
 
 
-class BrokenDocker(RecordingSandbox):
+class BrokenDocker(ScriptedSandbox):
     def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:
         raise SandboxSetupError("Docker is not running")
 
@@ -303,17 +298,17 @@ def test_a_docker_error_uses_no_review_round_and_the_run_resumes(tmp_path: Path)
     assert len(agent.calls) == 1
     assert read_rounds(folder, "T-010") == []
 
-    healthy = RecordingSandbox(folder.root)
+    healthy = epic_sandbox(folder.root)
     resumed = make_stage(folder, version, healthy, UnitReviewer(healthy), acceptance=False)
     resumed.run(folder, FakeCodingAgent([run_of(f"t0{n}0") for n in (1, 2, 3)]), "")
     assert len(read_rounds(folder, "T-010")) == 1
 
 
-class BaselineExit(RecordingSandbox):
+class BaselineExit(ScriptedSandbox):
     """The acceptance baseline of the first round exits with `code`."""
 
     def __init__(self, root: Path, code: int) -> None:
-        super().__init__(root)
+        super().__init__(root, red_pending_tests=True)
         self.code = code
 
     def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:

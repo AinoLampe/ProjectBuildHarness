@@ -16,7 +16,8 @@ from harness.journal import (
     record_gate_outcome,
     write_increment,
 )
-from tests.unit.test_cli import FIXED, seed_project
+from tests.fakes.projects import seed_project
+from tests.fakes.scripts import FIXED
 
 runner = CliRunner()
 

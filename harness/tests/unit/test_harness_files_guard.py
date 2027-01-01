@@ -16,10 +16,12 @@ from harness.folder import ProjectFolder
 from harness.protected import Protected, check_interrupted, guard_dir
 from harness.sandbox import CommandResult, Sandbox
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
-from tests.fakes.fake_parallel import ParallelAgent, RootSandbox, UnitReviewer
-from tests.unit.test_parallel import make_project
-from tests.unit.test_parallel import make_stage as make_stage_parallel
-from tests.unit.test_review_dialogue import FIXED, ScriptedReviewer, make_stage
+from tests.fakes.fake_parallel import ParallelAgent, RootSandbox
+from tests.fakes.fake_reviewer import ScriptedReviewer, UnitReviewer
+from tests.fakes.projects import make_project
+from tests.fakes.scripts import FIXED
+from tests.fakes.stages import make_dialogue_stage as make_stage
+from tests.fakes.stages import make_parallel_stage as make_stage_parallel
 
 _STAMP = FIXED.strftime("%Y%m%dT%H%M%SZ")
 
@@ -84,7 +86,7 @@ def test_an_unchanged_project_is_not_reported(tmp_path: Path) -> None:
 
 
 def test_a_run_stops_on_what_a_killed_call_changed(tmp_path: Path) -> None:
-    from tests.test_e2e_pipeline import build_orchestrator
+    from tests.fakes.pipeline import build_orchestrator
 
     orchestrator, folder, _text, _coding = build_orchestrator(tmp_path)
     folder.write_text(folder.harness_config_yaml, "mine: true\n")

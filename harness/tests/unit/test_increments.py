@@ -23,19 +23,12 @@ from harness.journal import (
     resolve_escalation,
 )
 from harness.stages.concept import ConceptStage
+from tests.fakes.configs import CONFIG_YAML
 from tests.fakes.fake_interview import ALL_READY_JSON, auto_answers
-from tests.fakes.fake_text import FakeTextAdapter
+from tests.fakes.fake_text import FakeTextAdapter, gen
 from tests.fakes.fake_tickets import single_epic_script
-from tests.unit.test_concept_stage import (
-    NO_BLOCKING_QUESTIONS,
-    READY_CONCEPT_WITH_PHASING,
-    gen,
-)
-from tests.unit.test_orchestrator import (
-    CONFIG_YAML,
-    READY_CONCEPT,
-    setup_orchestrator,
-)
+from tests.fakes.pipeline import setup_orchestrator
+from tests.fakes.scripts import NO_BLOCKING_QUESTIONS, READY_CONCEPT, READY_CONCEPT_WITH_PHASING
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -87,11 +80,7 @@ def test_changed_requirements_archive_the_old_spec_and_start_inc_0002(tmp_path: 
     folder.write_text(folder.requirements_md, "build another thing")
     # script for the next increment's text stages + an inspector for the survey
     from tests.fakes.fake_inspector import FakeInspector, inspect_result
-    from tests.unit.test_orchestrator import (
-        CONSOLIDATION_NO_CONFLICT,
-        GUIDELINES_TEXT,
-        NO_BLOCKING,
-    )
+    from tests.fakes.scripts import CONSOLIDATION_NO_CONFLICT, GUIDELINES_TEXT, NO_BLOCKING
 
     text = FakeTextAdapter(
         script=[

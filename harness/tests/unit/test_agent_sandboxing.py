@@ -17,8 +17,9 @@ from harness.core.clock import FrozenClock
 from harness.core.errors import AdapterError
 from harness.folder import ProjectFolder
 from harness.sandbox import Sandbox
-from tests.unit.test_cli import VALID_CONFIG, seed_project
-from tests.unit.test_orchestrator import FIXED
+from tests.fakes.configs import VALID_CONFIG
+from tests.fakes.projects import seed_project
+from tests.fakes.scripts import FIXED
 
 SECRET = "sk-ant-this-must-never-appear-in-an-argv"
 ENVELOPE = json.dumps(

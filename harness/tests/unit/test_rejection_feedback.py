@@ -13,17 +13,17 @@ from harness.folder import ProjectFolder
 from harness.freeze import latest_version
 from harness.gates import GatePolicy, GateResponse
 from harness.orchestrator import Orchestrator
+from tests.fakes.configs import CONFIG_YAML
 from tests.fakes.fake_inspector import FakeInspector, inspect_result
+from tests.fakes.fake_interview import ALL_READY_JSON
 from tests.fakes.fake_text import FakeTextAdapter
 from tests.fakes.fake_tickets import epic_json, plan_result, ticket_json, tickets_result
-from tests.unit.test_orchestrator import (
-    ALL_READY_JSON,
-    CONFIG_YAML,
+from tests.fakes.pipeline import setup_orchestrator
+from tests.fakes.scripts import (
     CONSOLIDATION_NO_CONFLICT,
     GUIDELINES_TEXT,
     NO_BLOCKING,
     READY_CONCEPT,
-    setup_orchestrator,
 )
 
 FEEDBACK = "Use PostgreSQL"

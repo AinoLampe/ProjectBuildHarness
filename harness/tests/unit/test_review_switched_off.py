@@ -20,17 +20,12 @@ from harness.journal import (
 from harness.sandbox import Sandbox
 from harness.stages.implement import ImplementStage
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
-from tests.fakes.fake_parallel import ParallelAgent, UnitReviewer
-from tests.fakes.fake_reviewer import finding
-from tests.unit.test_parallel import make_project
-from tests.unit.test_parallel import make_stage as make_stage_parallel
-from tests.unit.test_review_dialogue import (
-    FIXED,
-    ScriptedReviewer,
-    coding,
-    make_stage,
-    result_of,
-)
+from tests.fakes.fake_parallel import ParallelAgent
+from tests.fakes.fake_reviewer import ScriptedReviewer, UnitReviewer, finding
+from tests.fakes.projects import make_project
+from tests.fakes.scripts import FIXED, coding, result_of
+from tests.fakes.stages import make_dialogue_stage as make_stage
+from tests.fakes.stages import make_parallel_stage as make_stage_parallel
 
 
 def _interrupted(tmp_path: Path, severity: Severity = "major") -> ImplementStage:
@@ -132,7 +127,9 @@ def test_a_parallel_run_keeps_the_findings_of_an_interrupted_unit(tmp_path: Path
                 raise RuntimeError("crash in round 2")
             return super().run(workdir, prompt, sandbox)
 
-    interrupted = make_stage_parallel(project, version, reviewer=UnitReviewer({"T-010"}), rounds=3)
+    interrupted = make_stage_parallel(
+        project, version, reviewer=UnitReviewer(failing={"T-010"}), rounds=3
+    )
     with pytest.raises(RuntimeError, match="crash in round 2"):
         interrupted.run(project, CrashesInRoundTwo({}), "")
 

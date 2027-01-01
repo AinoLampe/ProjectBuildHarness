@@ -14,17 +14,9 @@ from harness.presets import PresetStore
 from harness.ui import server as ui_server
 from harness.ui.app import TOKEN_HEADER, create_app
 from harness.ui.form import FIELDS, HIDDEN, form_definition, leaf_fields
+from tests.fakes.configs import UI_CONFIG
 
-CONFIG = """\
-project: { name: a, root: ., requirements: requirements.md }
-# keep me
-models:
-  concept: { provider: anthropic, model: claude-opus-4-8 }
-  guidelines: { provider: anthropic, model: claude-sonnet-4-6 }
-  tickets: { provider: anthropic, model: claude-opus-4-8 }
-  implement: { agent: claude-code, model: claude-sonnet-4-6 }
-  review: { agent: claude-code, model: claude-opus-4-8 }
-"""
+CONFIG = UI_CONFIG
 BASE = "http://127.0.0.1:8123"
 CHANGE = {"path": ["budget", "max_usd_per_run"], "value": 40}
 

@@ -8,10 +8,9 @@ import pytest
 from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.sandbox import Sandbox
 from harness.workspace import Workspace
-from tests.unit.test_default_image import (
-    _default_image_built,  # pyright: ignore[reportPrivateUsage]
-)
-from tests.unit.test_parallel import make_project, make_stage
+from tests.fakes.docker import default_image_built as _default_image_built
+from tests.fakes.projects import make_project
+from tests.fakes.stages import make_parallel_stage as make_stage
 
 windows_paths_cannot_be_mounted = pytest.mark.skipif(
     sys.platform == "win32",

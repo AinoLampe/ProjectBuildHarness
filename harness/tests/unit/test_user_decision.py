@@ -21,17 +21,11 @@ from harness.journal import (
 from harness.sandbox import CommandResult
 from harness.stages.implement import ImplementStage
 from harness.stages.review import ObjectiveResult, run_epic_review
-from tests.fakes.fake_coding import FakeCodingAgent, agent_ok
-from tests.unit.test_review_dialogue import (
-    FIXED,
-    ScriptedReviewer,
-    ScriptedRun,
-    coding,
-    finding,
-    make_stage,
-    make_stage_from,
-    result_of,
-)
+from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
+from tests.fakes.fake_reviewer import ScriptedReviewer, finding
+from tests.fakes.scripts import FIXED, coding, result_of
+from tests.fakes.stages import make_dialogue_stage as make_stage
+from tests.fakes.stages import make_stage_from
 
 _AGAIN = result_of(finding("F-001", "major", "no auth"))
 _ACTIONS = {

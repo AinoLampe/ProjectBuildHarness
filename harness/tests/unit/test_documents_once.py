@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 
 from harness.adapters.text import compose_message
-from tests.unit.test_orchestrator import CONFIG_YAML, setup_orchestrator
+from tests.fakes.configs import CONFIG_YAML
+from tests.fakes.pipeline import setup_orchestrator
 
 
 def test_every_document_of_a_run_is_sent_once(tmp_path: Path) -> None:

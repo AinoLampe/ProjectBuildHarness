@@ -23,10 +23,12 @@ from harness.journal import (
     resolve_escalation,
     write_increment,
 )
-from tests.fakes.fake_parallel import ParallelAgent, UnitReviewer
+from tests.fakes.configs import CONFIG_YAML
+from tests.fakes.fake_parallel import ParallelAgent
+from tests.fakes.fake_reviewer import UnitReviewer
 from tests.fakes.fake_text import FakeTextAdapter
-from tests.test_e2e_parallel import build, clean_files, two_ticket_script
-from tests.test_e2e_pipeline import CONFIG_YAML
+from tests.fakes.pipeline import build
+from tests.fakes.scripts import clean_files, two_ticket_script
 
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -99,7 +101,7 @@ def test_status_shows_only_approvals_of_the_current_increment(tmp_path: Path) ->
 @pytest.mark.parametrize("change", ["concept", "requirements", "from-implement"])
 def test_an_answer_in_the_pipeline(tmp_path: Path, change: str) -> None:
     orchestrator, folder = build(tmp_path, CONFIG_YAML, ParallelAgent(clean_files()))
-    orchestrator.reviewer_adapter = UnitReviewer({"T-010"})
+    orchestrator.reviewer_adapter = UnitReviewer(failing={"T-010"})
     assert orchestrator.run().halt_reason == "escalation"
     resolve_escalation(folder, "T-010", "use SQLite", NOW)
 
