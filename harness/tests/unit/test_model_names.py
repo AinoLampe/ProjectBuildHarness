@@ -7,7 +7,7 @@ import pytest
 
 from harness.contracts import EpicPlan, TicketSet, parse_structured
 from harness.core.errors import StageError
-from harness.stages.concept import extract_phasing_yaml
+from harness.phases import extract_phasing_yaml
 
 _BAD = ["../../x", "a/b", "a\\b", "", "Core", "with space", "x" * 81]
 

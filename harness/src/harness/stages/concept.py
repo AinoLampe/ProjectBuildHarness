@@ -8,15 +8,12 @@ via `prompts.render_prompt()`.
 """
 
 import json
-import re
 from collections import Counter
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
-
-import yaml
 
 from harness.adapters.text import TextStageAdapter
 from harness.contracts import (
@@ -25,7 +22,6 @@ from harness.contracts import (
     OpenQuestions,
     QuestionItem,
     ReadinessSelfCheck,
-    is_folder_name,
     parse_structured,
     render_open_questions_md,
 )
@@ -34,26 +30,10 @@ from harness.core.errors import StageError
 from harness.folder import DeclaredIOGuard, ProjectFolder
 from harness.interview_progress import InterviewProgress, Recorder, fingerprint, load_progress
 from harness.journal import DecisionRecord, read_decisions, record_decision
+from harness.phases import extract_phasing_yaml, parse_phasing, phasing_notice
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.stages.base import StageResult, declared_io_for
 from harness.stages.requirements import parse_ambiguity_lines
-
-# the heading may carry a number and simple formatting: `## 11. **Phasing**`
-_PHASING_SECTION_RE = re.compile(
-    r"^[ \t]*#{2,}[ \t]*(?:[*_`]+[ \t]*)?(?:\d+(?:\.\d+)*[ \t]*[.):\-–—]?[ \t]*)?(?:[*_`]+[ \t]*)?"
-    r"phasing(.*?)(?=\n##\s|\Z)",
-    re.IGNORECASE | re.DOTALL | re.MULTILINE,
-)
-# a phase list that is not in a fenced YAML block: a block with a mistake
-_BARE_PHASES_RE = re.compile(r"^[ \t]*phases[ \t]*:(?![ \t]*\[[ \t]*\])", re.MULTILINE)
-_NO_PHASES_YAML = "phases: []\nstop_after_active_phase: false\n"
-_PHASING_NOTICE = (
-    "the concept does not say whether the project is built in phases, so it is built in one go; "
-    "if you want phases, reject the concept and say so"
-)
-_YAML_FENCE_RE = re.compile(r"```ya?ml\s*\n(.*?)```", re.DOTALL)
-_NO_PHASING_PHRASES = ("no phasing", "none needed", "phasing is not")
-
 
 _SINGLE_PHASING_INSTRUCTION = (
     "Everything in the requirements is in scope for this increment. Declare **no** phasing: "
@@ -71,141 +51,6 @@ _FOLD_PHASES_INSTRUCTION = (
     "requirements is built now. Fold every phase into one scope, remove the phasing block, and "
     "state in `## Phasing` that no phasing is needed. Do not drop any requirement."
 )
-
-
-def _declares_phases(phasing_yaml: str) -> bool:
-    loaded: object = yaml.safe_load(phasing_yaml) or {}
-    if not isinstance(loaded, dict):
-        return False
-    return bool(cast("dict[str, object]", loaded).get("phases"))
-
-
-def _validate_phasing_structure(value: object) -> None:
-    if not isinstance(value, dict) or "phases" not in value:
-        raise StageError("phasing.yaml block is malformed: missing 'phases'")
-    parsed = cast("dict[str, object]", value)
-    raw_phases = parsed["phases"]
-    if not isinstance(raw_phases, list):
-        raise StageError("phasing.yaml 'phases' must be a list")
-    phases = cast("list[object]", raw_phases)
-    if not phases:
-        return
-    for phase in phases:
-        name = cast("dict[str, object]", phase).get("id") if isinstance(phase, dict) else None
-        if name is not None and not is_folder_name(str(name)):
-            raise StageError(f"phasing.yaml: the phase id {name!r} cannot name a directory")
-    active_count = sum(
-        1
-        for p in phases
-        if isinstance(p, dict) and cast("dict[str, object]", p).get("active") is True
-    )
-    if active_count != 1:
-        raise StageError(
-            f"phasing.yaml must mark exactly one phase active when phases are declared, "
-            f"found {active_count}"
-        )
-    if "stop_after_active_phase" not in parsed:
-        raise StageError("phasing.yaml must set 'stop_after_active_phase' when phases are declared")
-
-
-def _is_phase_list(yaml_text: str) -> bool:
-    try:
-        loaded: object = yaml.safe_load(yaml_text)
-    except yaml.YAMLError:
-        return False
-    if not isinstance(loaded, dict):
-        return False
-    phases = cast("dict[str, object]", loaded).get("phases")
-    return isinstance(phases, list) and any(
-        isinstance(phase, dict) and "active" in phase for phase in cast("list[object]", phases)
-    )
-
-
-def _phasing_section(concept_md: str) -> str | None:
-    """The text of the concept's Phasing section, the one with a YAML block
-    if there are several. Without such a section, a phase list under some other
-    heading, so that declared phases are not dropped unnoticed; else `None`."""
-    sections = [match.group(1) for match in _PHASING_SECTION_RE.finditer(concept_md)]
-    with_block = [section for section in sections if _YAML_FENCE_RE.search(section)]
-    if with_block or sections:
-        return (with_block or sections)[0]
-    elsewhere = _YAML_FENCE_RE.finditer(concept_md)
-    return next((m.group(0) for m in elsewhere if _is_phase_list(m.group(1))), None)
-
-
-def _says_no_phasing(section: str) -> bool:
-    return any(phrase in section.lower() for phrase in _NO_PHASING_PHRASES)
-
-
-def extract_phasing_yaml(concept_md: str) -> str:
-    """The `phasing.yaml` content of the concept's Phasing section (concept
-    §6.3): its fenced YAML block. A concept without the section, or whose
-    section declares no phases, has no phases (PBH-86)."""
-    section = _phasing_section(concept_md)
-    if section is None:
-        return _NO_PHASES_YAML
-
-    fence_match = _YAML_FENCE_RE.search(section)
-    if fence_match is not None:
-        yaml_text = fence_match.group(1).strip() + "\n"
-        _validate_phasing_structure(yaml.safe_load(yaml_text))
-        return yaml_text
-
-    if not _says_no_phasing(section) and _BARE_PHASES_RE.search(section):
-        raise StageError("concept.md's Phasing section lists phases outside a fenced ```yaml block")
-    return _NO_PHASES_YAML
-
-
-def phasing_notice(concept_md: str) -> str | None:
-    """What to tell the user about a concept that leaves phasing open."""
-    section = _phasing_section(concept_md)
-    if section is not None and (_YAML_FENCE_RE.search(section) or _says_no_phasing(section)):
-        return None
-    return _PHASING_NOTICE
-
-
-def check_phasing(folder: ProjectFolder, concept: str, policy: str) -> str | None:
-    """The `phasing.yaml` content that `concept` asks for, checked before the
-    concept is written; `None` when it says nothing and nothing is phased."""
-    section = _phasing_section(concept)
-    silent = section is None or not (_YAML_FENCE_RE.search(section) or _says_no_phasing(section))
-    if silent:
-        current = folder.read_text(folder.spec_phasing_yaml, required=False) or ""
-        if _declares_phases(current):
-            lost = "'## Phasing' section" if section is None else "phasing.yaml block"
-            raise StageError(f"the concept has lost its {lost} (concept §6.3)")
-    if section is None:
-        return None
-    try:
-        derived = extract_phasing_yaml(concept)
-    except yaml.YAMLError as exc:
-        raise StageError(f"the Phasing section is not valid YAML: {exc}") from exc
-    if policy == "single" and _declares_phases(derived):
-        raise StageError("the concept declares phases although implementation.phasing is 'single'")
-    return derived
-
-
-def sync_phasing(folder: ProjectFolder, policy: str) -> None:
-    """Keep `phasing.yaml` in line with a newly approved concept (PBH-47).
-    The phase activated with `harness phase` stays active."""
-    concept = folder.read_text(folder.spec_concept_md, required=False) or ""
-    derived = check_phasing(folder, concept, policy)
-    if derived is None:
-        return
-    current = folder.read_text(folder.spec_phasing_yaml, required=False) or ""
-    new = cast("dict[str, object]", yaml.safe_load(derived) or {})
-    old = cast("dict[str, object]", yaml.safe_load(current) or {})
-    active = next((p.get("id") for p in _phase_list(old) if p.get("active") is True), None)
-    phases = _phase_list(new)
-    if any(p.get("id") == active for p in phases):
-        for phase in phases:
-            phase["active"] = phase.get("id") == active
-    if new != old:
-        folder.write_text(folder.spec_phasing_yaml, yaml.safe_dump(new, sort_keys=False))
-
-
-def _phase_list(phasing: dict[str, object]) -> list[dict[str, object]]:
-    return cast("list[dict[str, object]]", phasing.get("phases") or [])
 
 
 def _ignore_decision(_text: str) -> None:
@@ -724,13 +569,13 @@ class ConceptStage:
 
         with _redo_on_failure(recorder):
             phasing_yaml = extract_phasing_yaml(concept_text)
-            if self.phasing_policy == "single" and _declares_phases(phasing_yaml):
+            if self.phasing_policy == "single" and parse_phasing(phasing_yaml).declares_phases:
                 # one bounded re-ask folding the phases away (T-620)
                 concept_text = self._revise(
                     recorder, adapter, concept_text, [_FOLD_PHASES_INSTRUCTION], None
                 )
                 phasing_yaml = extract_phasing_yaml(concept_text)
-                if _declares_phases(phasing_yaml):
+                if parse_phasing(phasing_yaml).declares_phases:
                     raise StageError(
                         "the concept still declares phases although implementation.phasing is "
                         "'single' — everything in the requirements is in scope now (concept §6.3)"

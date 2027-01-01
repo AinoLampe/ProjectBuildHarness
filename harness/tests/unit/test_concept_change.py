@@ -13,7 +13,7 @@ from harness.folder import ProjectFolder
 from harness.gates import ApprovalRequest, GateResponse
 from harness.journal import latest_gate_outcome
 from harness.orchestrator import Orchestrator
-from harness.stages.concept import sync_phasing
+from harness.phases import sync_phasing
 from tests.fakes.configs import CONFIG_YAML
 from tests.fakes.fake_interview import ALL_READY_JSON
 from tests.fakes.fake_text import FakeTextAdapter

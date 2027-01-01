@@ -12,8 +12,6 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
 
-import yaml
-
 from harness.adapters.claude_cli import UsageLimitReached
 from harness.adapters.coding import AgentResult, CodingAgentAdapter, InspectorAdapter
 from harness.adapters.text import (
@@ -81,15 +79,17 @@ from harness.journal import (
     write_increment,
 )
 from harness.models_catalog import max_output_tokens
-from harness.phases import later_phase_waits, left_over_warning
-from harness.protected import check_interrupted
-from harness.sandbox import Sandbox
-from harness.stages.concept import (
-    ConceptStage,
+from harness.phases import (
     check_phasing,
+    later_phase_waits,
+    left_over_warning,
+    load_phasing,
     phasing_notice,
     sync_phasing,
 )
+from harness.protected import check_interrupted
+from harness.sandbox import Sandbox
+from harness.stages.concept import ConceptStage
 from harness.stages.guidelines import GuidelinesStage, sync_checks_yaml
 from harness.stages.implement import ImplementStage
 from harness.stages.requirements import RequirementsStage
@@ -840,14 +840,7 @@ class Orchestrator:
             return False
         if not later_phase_waits(self.folder):
             return False  # the last phase ends the build like a single one (PBH-60)
-        phasing_text = self.folder.read_text(self.folder.spec_phasing_yaml, required=False)
-        if not phasing_text:
-            return False
-        loaded: object = yaml.safe_load(phasing_text) or {}
-        if not isinstance(loaded, dict):
-            return False
-        parsed = cast("dict[str, object]", loaded)
-        return parsed.get("stop_after_active_phase") is True
+        return load_phasing(self.folder).stop_after_active_phase
 
     def _wrap_text_adapter(
         self, inner: TextStageAdapter, *, stage: str, route: ModelRoute

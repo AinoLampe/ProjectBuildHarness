@@ -2,15 +2,13 @@
 the UI."""
 
 from dataclasses import dataclass
-from typing import cast
-
-import yaml
 
 from harness.build_plan import load_tickets
 from harness.config import HarnessConfig
 from harness.core.errors import HarnessError
 from harness.folder import ProjectFolder
 from harness.journal import latest_gate_outcome, open_escalations, read_progress
+from harness.phases import parse_phasing, write_phasing
 
 
 class PhaseRefused(HarnessError):
@@ -35,19 +33,18 @@ def activate_phase(
     if not phasing_text:
         raise PhaseRefused("no phasing declared for this project (spec/phasing.yaml is empty)")
 
-    loaded = cast("dict[str, object]", yaml.safe_load(phasing_text) or {})
-    phases = cast("list[dict[str, object]]", loaded.get("phases") or [])
-    if not phases:
+    phasing = parse_phasing(phasing_text)
+    if not phasing.declares_phases:
         raise PhaseRefused("phasing.yaml declares no phases")
 
-    active_phase = next((p for p in phases if p.get("active") is True), None)
+    active_phase = phasing.active
     if active_phase is not None:
         ticket_ids = [spec.id for spec in load_tickets(folder)]
         done_ids = {entry.ticket for entry in read_progress(folder)}
         incomplete = [tid for tid in ticket_ids if tid not in done_ids]
         if incomplete:
             raise PhaseRefused(
-                f"the active phase {active_phase.get('id')!r} is not complete yet "
+                f"the active phase {active_phase.raw_id!r} is not complete yet "
                 f"(pending: {', '.join(incomplete)})"
             )
 
@@ -57,12 +54,11 @@ def activate_phase(
         raise PhaseRefused(f"resolve open escalations before activating the next phase:{listing}")
 
     if phase is not None:
-        target = next((p for p in phases if p.get("id") == phase), None)
+        target = next((p for p in phasing.phases if p.raw_id == phase), None)
     else:
-        current_index = phases.index(active_phase) if active_phase is not None else -1
-        target = phases[current_index + 1] if current_index + 1 < len(phases) else None
+        target = phasing.next
 
-    if target is None:
+    if target is None or not phasing.well_formed:
         raise PhaseRefused("no phase to activate")
 
     # activating changes these results, which would pass for an edit by the
@@ -75,12 +71,11 @@ def activate_phase(
                 "run `harness run` first"
             )
 
-    for candidate in phases:
-        candidate["active"] = candidate is target
-    loaded["phases"] = phases
-    folder.write_text(folder.spec_phasing_yaml, yaml.safe_dump(loaded, sort_keys=False))
+    for candidate in phasing.phases:
+        candidate.data["active"] = candidate.data is target.data
+    write_phasing(folder, phasing)
 
-    target_id = str(target.get("id"))
+    target_id = target.id
     deferred_dir = folder.spec_tickets_deferred_phase_dir(target_id)
     promoted: list[str] = []
     if deferred_dir.is_dir():

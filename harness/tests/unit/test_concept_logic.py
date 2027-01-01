@@ -11,10 +11,8 @@ from harness.contracts import (
     parse_structured,
 )
 from harness.core.errors import StageError
-from harness.stages.concept import (
-    extract_phasing_yaml,
-    run_bounded_resolution_loop,
-)
+from harness.phases import extract_phasing_yaml
+from harness.stages.concept import run_bounded_resolution_loop
 from tests.fakes.fake_interview import (
     NO_BLOCKING_JSON,
     WITH_BLOCKING_JSON,
