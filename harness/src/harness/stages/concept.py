@@ -22,7 +22,6 @@ from harness.contracts import (
     OpenQuestions,
     QuestionItem,
     ReadinessSelfCheck,
-    parse_structured,
     render_open_questions_md,
 )
 from harness.core.clock import Clock, SystemClock, archive_stamp
@@ -34,6 +33,7 @@ from harness.phases import extract_phasing_yaml, parse_phasing, phasing_notice
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.stages.base import StageResult, declared_io_for
 from harness.stages.requirements import parse_ambiguity_lines
+from harness.stages.text_call import TextCall, rejection_feedback, with_rejection_feedback
 
 _SINGLE_PHASING_INSTRUCTION = (
     "Everything in the requirements is in scope for this increment. Declare **no** phasing: "
@@ -317,6 +317,9 @@ class ConceptStage:
     def _render(self, name: str, variables: dict[str, str]) -> str:
         return render_prompt(name, self.prompt_version, variables, template_dir=self.template_dir)
 
+    def _text(self, adapter: TextStageAdapter) -> TextCall:
+        return TextCall(adapter, self.prompt_version, self.template_dir)
+
     def _record(self, text: str) -> None:
         if self._recorded[text] > 0:
             self._recorded[text] -= 1
@@ -430,15 +433,10 @@ class ConceptStage:
         resolved: list[str] = []
 
         def structured(prompt: str, files: dict[str, str], template: str) -> OpenQuestions:
-            def call(text: str) -> str:
-                return adapter.generate(
-                    text, files, template_name=template, template_version=self.prompt_version
-                ).text
-
             return recorder.step(
                 "model",
                 template,
-                lambda: parse_structured(call(prompt), OpenQuestions, re_ask=call, task=prompt),
+                lambda: self._text(adapter).structured(template, prompt, files, OpenQuestions),
                 dump=OpenQuestions.model_dump_json,
                 load=OpenQuestions.model_validate_json,
             )
@@ -491,10 +489,7 @@ class ConceptStage:
             concept_text = draft_text
             changes = list(resolved)
             if self.regeneration_feedback is not None:
-                changes.append(
-                    "Human feedback from a rejected prior attempt — address it:\n"
-                    f"{self.regeneration_feedback}"
-                )
+                changes.append(rejection_feedback(self.regeneration_feedback))
             if changes:
                 concept_text = self._revise(recorder, adapter, concept_text, changes, draft_text)
         else:
@@ -510,11 +505,7 @@ class ConceptStage:
                     "phasing_instruction": self._phasing_instruction(),
                 },
             )
-            if self.regeneration_feedback is not None:
-                concept_prompt += (
-                    "\n\n## Human feedback from a rejected prior attempt — address it:\n"
-                    f"{self.regeneration_feedback}"
-                )
+            concept_prompt = with_rejection_feedback(concept_prompt, self.regeneration_feedback)
             files = {
                 "requirements-normalised.md": requirements,
                 "requirements.md": original_requirements,
@@ -621,18 +612,12 @@ class ConceptStage:
             {"concept": concept_text, "phasing_instruction": self._phasing_instruction()},
         )
 
-        def call(text: str) -> str:
-            return adapter.generate(
-                text,
-                {"concept.md": concept_text},
-                template_name="concept_readiness",
-                template_version=self.prompt_version,
-            ).text
-
         return recorder.step(
             "model",
             "concept_readiness",
-            lambda: parse_structured(call(prompt), ReadinessSelfCheck, re_ask=call, task=prompt),
+            lambda: self._text(adapter).structured(
+                "concept_readiness", prompt, {"concept.md": concept_text}, ReadinessSelfCheck
+            ),
             dump=ReadinessSelfCheck.model_dump_json,
             load=ReadinessSelfCheck.model_validate_json,
         )

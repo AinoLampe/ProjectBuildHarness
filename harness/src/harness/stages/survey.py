@@ -28,6 +28,7 @@ from harness.folder import ProjectFolder
 from harness.journal import DecisionRecord, record_decision
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.stages.base import StageResult, declared_io_for
+from harness.stages.text_call import with_rejection_feedback
 from harness.tree import (
     HARNESS_SPEC_ENTRIES,
     MANIFESTS,
@@ -269,11 +270,7 @@ class SurveyStage:
                 {"inventory": render_inventory_md(inventory), "requirements": requirements},
                 template_dir=self.template_dir,
             )
-            if self.regeneration_feedback is not None:
-                prompt += (
-                    "\n\n## Human feedback from a rejected prior attempt — address it:\n"
-                    f"{self.regeneration_feedback}"
-                )
+            prompt = with_rejection_feedback(prompt, self.regeneration_feedback)
             result = adapter.inspect(prompt)
             try:
                 if not result.success:
