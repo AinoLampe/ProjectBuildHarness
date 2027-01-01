@@ -12,6 +12,7 @@ from typing import Literal, cast
 
 from pydantic import BaseModel
 
+from harness.artifacts import stage_artifacts
 from harness.contracts import Finding, OpenQuestion, Proposal, ResolutionReport, ReviewFindings
 from harness.core.ids import format_increment_id
 from harness.core.session import current_session
@@ -126,20 +127,8 @@ class GateOutcome(BaseModel):
 def stage_files(folder: ProjectFolder, stage: str) -> dict[str, str]:
     """A hash of every file of `stage`'s result that a user may edit, by its
     path in the project. Line ends do not count as a change."""
-    paths = {
-        "requirements": [
-            folder.spec_requirements_normalised_md,
-            folder.spec_requirements_normalised_json,
-        ],
-        "survey": [folder.spec_project_state_md, folder.spec_project_state_json],
-        "concept": [
-            folder.spec_concept_md,
-            folder.spec_open_questions_md,
-            folder.spec_phasing_yaml,
-        ],
-        "guidelines": [folder.spec_guidelines_md, folder.spec_checks_yaml],
-        "tickets": sorted(folder.spec_tickets_dir.rglob("*")),
-    }.get(stage, [])
+    artifacts = stage_artifacts(folder).get(stage)
+    paths = artifacts.editable_files() if artifacts else []
     return {
         path.relative_to(folder.root).as_posix(): content_hash(path.read_bytes())
         for path in paths

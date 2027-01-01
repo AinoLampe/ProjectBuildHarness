@@ -22,6 +22,7 @@ from harness.adapters.text import (
     TokenUsage,
     compose_message,
 )
+from harness.artifacts import rebuilt_from, stage_artifacts
 from harness.budget import BudgetGuard, estimate_tokens_from_text
 from harness.completion import (
     approval_state,
@@ -57,7 +58,7 @@ from harness.core.errors import (
 from harness.core.hashing import sha256_bytes, sha256_text
 from harness.drift import ADD_TICKETS, GapTickets, is_open, latest_drift
 from harness.folder import ProjectFolder, content_hash
-from harness.freeze import freeze_spec, latest_version, read_frozen
+from harness.freeze import differs_from_spec, freeze_spec, latest_version, read_frozen
 from harness.gates import ApprovalRequest, GateIO, GatePolicy, apply_gate
 from harness.journal import (
     DecisionRecord,
@@ -590,10 +591,11 @@ class Orchestrator:
                 warnings=[str(exc)],
             )
 
+        artifacts = stage_artifacts(self.folder)
         with self._reported("requirements", completed):
             self._ensure_stage_gated(
                 "requirements",
-                self.folder.spec_requirements_normalised_md,
+                artifacts["requirements"].gate,
                 self.config.gates.requirements,
                 self._generate_requirements,
             )
@@ -604,7 +606,7 @@ class Orchestrator:
         with self._reported("concept", completed):
             self._ensure_stage_gated(
                 "concept",
-                self.folder.spec_concept_md,
+                artifacts["concept"].gate,
                 self.config.gates.concept,
                 self._generate_concept,
             )
@@ -612,7 +614,7 @@ class Orchestrator:
         with self._reported("guidelines", completed):
             self._ensure_stage_gated(
                 "guidelines",
-                self.folder.spec_guidelines_md,
+                artifacts["guidelines"].gate,
                 self.config.gates.guidelines,
                 self._generate_guidelines,
                 before_gate=self._settle_concept_change,
@@ -624,7 +626,7 @@ class Orchestrator:
         with self._reported("tickets", completed):
             self._ensure_stage_gated(
                 "tickets",
-                self.folder.spec_tickets_dir / "000-overview.md",
+                artifacts["tickets"].gate,
                 self.config.gates.tickets,
                 lambda feedback: self._generate_tickets(feedback, version),
             )
@@ -712,20 +714,9 @@ class Orchestrator:
                 f"increment can start: {listing} (use `harness resolve`)"
             )
         archive = self.folder.spec_history_increment_dir(old.id)
-        spec, journal = self.folder.spec_dir, self.folder.journal_dir
+        journal = self.folder.journal_dir
         for path in (
-            spec / "concept.md",
-            spec / "guidelines.md",
-            spec / "open-questions.md",
-            spec / "interview.json",
-            spec / "phasing.yaml",
-            spec / "project-state.md",
-            spec / "project-state.json",
-            spec / "requirements-normalised.md",
-            spec / "requirements-normalised.json",
-            spec / "checks.yaml",
-            self.folder.spec_tickets_dir,
-            self.folder.root / "tickets.zip",
+            *(p for stage in stage_artifacts(self.folder).values() for p in stage.all_files),
             self.folder.spec_lock_dir,
             journal / "build.json",
             journal / "concept-change.json",
@@ -773,30 +764,7 @@ class Orchestrator:
             return freeze_spec(self.folder, self.clock).version
 
         frozen = read_frozen(self.folder, current_version)
-        concept_text = self.folder.read_text(self.folder.spec_concept_md) or ""
-        guidelines_text = self.folder.read_text(self.folder.spec_guidelines_md) or ""
-        project_state_text = self.folder.read_text(
-            self.folder.spec_project_state_md, required=False
-        )
-        project_state_hash = (
-            sha256_text(project_state_text) if project_state_text is not None else None
-        )
-        requirements_text = self.folder.read_text(
-            self.folder.spec_requirements_normalised_md, required=False
-        )
-        requirements_hash = (
-            sha256_text(requirements_text) if requirements_text is not None else None
-        )
-        checks_text = self.folder.read_text(self.folder.spec_checks_yaml, required=False)
-        checks_hash = sha256_text(checks_text) if checks_text is not None else None
-        unchanged = (
-            sha256_text(concept_text) == frozen.concept_hash
-            and sha256_text(guidelines_text) == frozen.guidelines_hash
-            and project_state_hash == frozen.project_state_hash
-            and requirements_hash == frozen.requirements_hash
-            and checks_hash == frozen.checks_hash
-        )
-        if unchanged:
+        if not differs_from_spec(frozen, self.folder):
             return current_version
 
         # invalidate before the freeze is committed: an interruption in between
@@ -814,8 +782,7 @@ class Orchestrator:
         disk (T-330). Stage 2 will regenerate them against the new freeze;
         any Stage-3 progress recorded against `old_version` no longer
         counts as done (`resume_state(..., frozen_version=...)`, T-330)."""
-        self._move_aside(new_version, self.folder.spec_tickets_dir, "tickets")
-        self._move_aside(new_version, self.folder.root / "tickets.zip", "tickets.zip")
+        self._move_stages_aside(new_version, ["tickets"])
         record_decision(
             self.folder,
             DecisionRecord(
@@ -845,6 +812,12 @@ class Orchestrator:
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(path), str(destination))
 
+    def _move_stages_aside(self, version: str, stages: list[str]) -> None:
+        artifacts = stage_artifacts(self.folder)
+        for stage in stages:
+            for path in artifacts[stage].moved_on_rebuild:
+                self._move_aside(version, path, path.name)
+
     def invalidate_from(self, stage: str) -> None:
         """Force a full regeneration from `stage` onward, for `harness run
         --from <stage>` (T-330, concept §17): move `stage`'s artifact(s) —
@@ -856,35 +829,8 @@ class Orchestrator:
         for unfinished in unfinished_stages(self.folder):
             self._set_aside_partial_output(unfinished)
         version = f"manual-{archive_stamp(self.clock.now())}"
-        if stage == "requirements":
-            self._move_aside(
-                version,
-                self.folder.spec_requirements_normalised_md,
-                "requirements-normalised.md",
-            )
-            self._move_aside(
-                version,
-                self.folder.spec_requirements_normalised_json,
-                "requirements-normalised.json",
-            )
-            self._move_aside(version, self.folder.spec_project_state_md, "project-state.md")
-            self._move_aside(version, self.folder.spec_project_state_json, "project-state.json")
-        if stage in ("requirements", "concept"):
-            self._move_aside(version, self.folder.spec_interview_json, "interview.json")
-            self._move_aside(version, self.folder.spec_concept_md, "concept.md")
-            self._move_aside(version, self.folder.spec_open_questions_md, "open-questions.md")
-            self._move_aside(version, self.folder.spec_phasing_yaml, "phasing.yaml")
-            self._move_aside(version, self.folder.spec_guidelines_md, "guidelines.md")
-            self._move_aside(version, self.folder.spec_tickets_dir, "tickets")
-            self._move_aside(version, self.folder.root / "tickets.zip", "tickets.zip")
-        elif stage == "guidelines":
-            self._move_aside(version, self.folder.spec_guidelines_md, "guidelines.md")
-            self._move_aside(version, self.folder.spec_tickets_dir, "tickets")
-            self._move_aside(version, self.folder.root / "tickets.zip", "tickets.zip")
-        elif stage == "tickets":
-            self._move_aside(version, self.folder.spec_tickets_dir, "tickets")
-            self._move_aside(version, self.folder.root / "tickets.zip", "tickets.zip")
-        elif stage == "implement":
+        self._move_stages_aside(version, rebuilt_from(stage))
+        if stage == "implement":
             set_aside_results(self.folder, self.folder.spec_invalidated_dir / version)
 
     def _should_stop_at_phase_boundary(self) -> bool:
@@ -1073,13 +1019,12 @@ class Orchestrator:
     def _keep_derived_edit(self, stage: str, rejected: GateOutcome) -> None:
         """`checks.yaml` and `phasing.yaml` are written from the approved
         text, so an edit to them does not last: keep a copy and say so."""
-        derived = {
-            "guidelines": (self.folder.spec_checks_yaml, "guidelines.md"),
-            "concept": (self.folder.spec_phasing_yaml, "concept.md"),
-        }.get(stage)
-        if derived is None or rejected.files is None:
+        artifacts = stage_artifacts(self.folder).get(stage)
+        if artifacts is None or rejected.files is None:
             return
-        path, source = derived
+        path, source = artifacts.derived_from_gate, artifacts.gate.name
+        if path is None:
+            return
         name = path.relative_to(self.folder.root).as_posix()
         if stage_files(self.folder, stage).get(name) == rejected.files.get(name):
             return
@@ -1176,8 +1121,7 @@ class Orchestrator:
     def _set_aside_rejected_tickets(self) -> None:
         """Ticket files of a rejected attempt must not mix with the new ones."""
         version = f"rejected-{archive_stamp(self.clock.now(), microseconds=True)}"
-        self._move_aside(version, self.folder.spec_tickets_dir, "tickets")
-        self._move_aside(version, self.folder.root / "tickets.zip", "tickets.zip")
+        self._move_stages_aside(version, ["tickets"])
         self.on_notice(f"the rejected tickets are in spec/.invalidated/{version}/")
 
     def _rejection_feedback(self, stage: str) -> str | None:
@@ -1192,20 +1136,8 @@ class Orchestrator:
         """An interrupted stage (PBH-43) starts over; what it had written is
         moved to `spec/.invalidated/`, never deleted."""
         folder = self.folder
-        outputs = {
-            "requirements": [
-                folder.spec_requirements_normalised_md,
-                folder.spec_requirements_normalised_json,
-            ],
-            "survey": [folder.spec_project_state_md, folder.spec_project_state_json],
-            "concept": [
-                folder.spec_concept_md,
-                folder.spec_open_questions_md,
-                folder.spec_phasing_yaml,
-            ],
-            "guidelines": [folder.spec_guidelines_md, folder.spec_checks_yaml],
-            "tickets": [folder.spec_tickets_dir, folder.root / "tickets.zip"],
-        }.get(stage, [])
+        artifacts = stage_artifacts(folder).get(stage)
+        outputs = artifacts.outputs if artifacts else ()
         version = f"interrupted-{archive_stamp(self.clock.now())}"
         partial = [path for path in outputs if path.exists()]
         if not partial:
@@ -1219,7 +1151,7 @@ class Orchestrator:
                     continue
                 name = file.relative_to(folder.root).as_posix()
                 if (
-                    name == "tickets.zip"
+                    name == folder.tickets_zip.name
                     or name not in written
                     and (file.name.startswith(".") or name.endswith("~"))
                     or written.get(name) == content_hash(file.read_bytes())
@@ -1250,7 +1182,7 @@ class Orchestrator:
     def _ensure_survey(self) -> None:
         self._ensure_stage_gated(
             "survey",
-            self.folder.spec_project_state_md,
+            stage_artifacts(self.folder)["survey"].gate,
             self._survey_policy,
             self._generate_survey,
         )

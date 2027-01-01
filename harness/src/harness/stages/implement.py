@@ -261,11 +261,7 @@ def current_unit_bases(folder: ProjectFolder) -> tuple[dict[str, str], dict[str,
     ticket or epic file that cannot be read."""
     specs = {
         spec.id: spec
-        for spec in (
-            parse_ticket_file(p, folder.read_text(p) or "")
-            for p in sorted(folder.spec_tickets_dir.glob("*.md"))
-            if p.name != "000-overview.md"
-        )
+        for spec in (parse_ticket_file(p, folder.read_text(p) or "") for p in folder.ticket_files())
     }
     epics = [
         parse_epic_file(p, folder.read_text(p) or "")
@@ -609,9 +605,7 @@ class ImplementStage:
     @property
     def inputs(self) -> list[Path]:
         version_dir = self.folder.spec_lock_dir / self.frozen_version
-        ticket_paths = sorted(
-            p for p in self.folder.spec_tickets_dir.glob("*.md") if p.name != "000-overview.md"
-        )
+        ticket_paths = self.folder.ticket_files()
         return [
             version_dir / "concept.md",
             version_dir / "guidelines.md",
@@ -652,7 +646,7 @@ class ImplementStage:
                 "ticket_text": ticket_text,
                 "frozen_concept_path": str(self._frozen_version_dir / "concept.md"),
                 "frozen_guidelines_path": str(self._frozen_version_dir / "guidelines.md"),
-                "overview_path": str(self.folder.spec_tickets_dir / "000-overview.md"),
+                "overview_path": str(self.folder.spec_tickets_overview_md),
                 "epic_file_path": self._epic_file_path(epic_id),
                 "pending_acceptance_dir": self._pending_dir_text(epic_id),
             },
@@ -1595,7 +1589,7 @@ class ImplementStage:
                 "epic_text": epic.text,
                 "pending_dir": str(pending),
                 "project_state_path": str(self._frozen_version_dir / "project-state.md"),
-                "overview_path": str(self.folder.spec_tickets_dir / "000-overview.md"),
+                "overview_path": str(self.folder.spec_tickets_overview_md),
                 "frozen_concept_path": str(self._frozen_version_dir / "concept.md"),
                 "frozen_guidelines_path": str(self._frozen_version_dir / "guidelines.md"),
             },
@@ -2020,9 +2014,7 @@ class ImplementStage:
         self._checks = frozen.checks
         requirements_text = guard.read_text(folder.requirements_md) or ""
 
-        ticket_paths = sorted(
-            p for p in folder.spec_tickets_dir.glob("*.md") if p.name != "000-overview.md"
-        )
+        ticket_paths = folder.ticket_files()
         specs = {
             spec.id: spec
             for spec in (parse_ticket_file(p, guard.read_text(p) or "") for p in ticket_paths)

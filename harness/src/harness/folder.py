@@ -93,6 +93,19 @@ class ProjectFolder:
         return self.spec_dir / "tickets"
 
     @property
+    def spec_tickets_overview_md(self) -> Path:
+        return self.spec_tickets_dir / "000-overview.md"
+
+    @property
+    def tickets_zip(self) -> Path:
+        return self.root / "tickets.zip"
+
+    def ticket_files(self) -> list[Path]:
+        """The ticket files, without the overview."""
+        overview = self.spec_tickets_overview_md.name
+        return [p for p in sorted(self.spec_tickets_dir.glob("*.md")) if p.name != overview]
+
+    @property
     def spec_tickets_epics_dir(self) -> Path:
         return self.spec_tickets_dir / "epics"
 

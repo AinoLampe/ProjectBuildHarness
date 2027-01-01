@@ -42,9 +42,7 @@ def activate_phase(
 
     active_phase = next((p for p in phases if p.get("active") is True), None)
     if active_phase is not None:
-        ticket_paths = sorted(
-            p for p in folder.spec_tickets_dir.glob("*.md") if p.name != "000-overview.md"
-        )
+        ticket_paths = folder.ticket_files()
         ticket_ids = [parse_ticket_file(p, folder.read_text(p) or "").id for p in ticket_paths]
         done_ids = {entry.ticket for entry in read_progress(folder)}
         incomplete = [tid for tid in ticket_ids if tid not in done_ids]

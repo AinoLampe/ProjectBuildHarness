@@ -256,8 +256,8 @@ class TicketsStage:
     @property
     def outputs(self) -> list[Path]:
         return [
-            self.folder.spec_tickets_dir / "000-overview.md",
-            self.folder.root / "tickets.zip",
+            self.folder.spec_tickets_overview_md,
+            self.folder.tickets_zip,
             self.folder.journal_decisions_md,
             self.folder.journal_decisions_json,
         ]
@@ -396,7 +396,7 @@ class TicketsStage:
             epic_id: [t.id for t in scoped_tickets if t.epic == epic_id] for epic_id in epic_order
         }
         # PBH-43: every file is rendered and checked before the first is written
-        overview_path = folder.spec_tickets_dir / "000-overview.md"
+        overview_path = folder.spec_tickets_overview_md
         overview = (overview_path, render_overview_md(plan, epic_order, tickets_by_epic))
         epic_files = [
             (
@@ -437,7 +437,7 @@ class TicketsStage:
         epic_paths = [path for path, _ in epic_files]
         deferred_written = [path for path, _ in deferred_files]
 
-        zip_path = folder.root / "tickets.zip"
+        zip_path = folder.tickets_zip
         with zipfile.ZipFile(zip_path, "w") as archive:
             for path in written:
                 archive.write(path, arcname=path.name)

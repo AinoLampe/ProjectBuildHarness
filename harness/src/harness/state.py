@@ -6,6 +6,7 @@ from pathlib import Path
 
 import yaml
 
+from harness.artifacts import stage_artifacts
 from harness.completion import approval_state
 from harness.config import HarnessConfig
 from harness.contracts import CheckCommands
@@ -110,13 +111,7 @@ class ProjectState:
 
 def gate_artifacts(folder: ProjectFolder) -> dict[str, Path]:
     """The file that is approved, per stage of `GATE_STAGES`."""
-    return {
-        "requirements": folder.spec_requirements_normalised_md,
-        "survey": folder.spec_project_state_md,
-        "concept": folder.spec_concept_md,
-        "guidelines": folder.spec_guidelines_md,
-        "tickets": folder.spec_tickets_dir / "000-overview.md",
-    }
+    return {stage: artifacts.gate for stage, artifacts in stage_artifacts(folder).items()}
 
 
 def read_state(folder: ProjectFolder, config: HarnessConfig) -> ProjectState:
@@ -280,11 +275,7 @@ def _batches(folder: ProjectFolder) -> list[tuple[str, list[list[str]]]]:
     if not (folder.spec_tickets_dir.is_dir() and folder.spec_tickets_epics_dir.is_dir()):
         return []
     try:
-        specs = [
-            parse_ticket_file(p, folder.read_text(p) or "")
-            for p in sorted(folder.spec_tickets_dir.glob("*.md"))
-            if p.name != "000-overview.md"
-        ]
+        specs = [parse_ticket_file(p, folder.read_text(p) or "") for p in folder.ticket_files()]
         epics = [
             parse_epic_file(p, folder.read_text(p) or "")
             for p in sorted(folder.spec_tickets_epics_dir.glob("E*.md"))
