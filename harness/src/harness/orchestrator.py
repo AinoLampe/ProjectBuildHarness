@@ -4,7 +4,6 @@ sequences stages and applies, *around* each one, model routing, prompt
 rendering, gates, recording, and budget tracking.
 """
 
-import shutil
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -15,25 +14,12 @@ from harness.adapters.coding import CodingAgentAdapter, InspectorAdapter
 from harness.adapters.text import (
     TextStageAdapter,
 )
-from harness.artifacts import rebuilt_from, stage_artifacts
+from harness.approvals import Approvals
+from harness.artifacts import stage_artifacts
 from harness.budget import BudgetGuard
 from harness.completion import (
-    approval_state,
-    edited_since,
     finish_set_aside,
     set_aside_results,
-    stage_steps,
-    unfinished_stages,
-)
-from harness.concept_change import (
-    ConceptChange,
-    approval_text,
-    concept_hash,
-    drop_change,
-    keep_concept_instruction,
-    read_change,
-    without_header,
-    write_change,
 )
 from harness.config import HarnessConfig, ModelRoute
 from harness.contracts import InterviewAnswers, InterviewRound
@@ -41,43 +27,28 @@ from harness.core.clock import Clock, archive_stamp
 from harness.core.errors import (
     AdapterError,
     EscalationRequired,
-    GateRejected,
     SandboxSetupError,
     StageError,
 )
-from harness.core.hashing import sha256_bytes, sha256_text
+from harness.core.hashing import sha256_bytes
 from harness.drift import ADD_TICKETS, GapTickets, is_open, latest_drift
-from harness.folder import ProjectFolder, content_hash
-from harness.freeze import differs_from_spec, freeze_spec, latest_version, read_frozen
-from harness.gates import ApprovalRequest, GateIO, GatePolicy, apply_gate
+from harness.folder import ProjectFolder
+from harness.gates import GateIO, GatePolicy
+from harness.increments import SpecArchive
 from harness.journal import (
     DecisionRecord,
-    GateOutcome,
-    IncrementRecord,
     RunLogEntry,
-    active_increment,
     append_run_log,
     begin_run,
-    edited_before_rerun,
-    latest_gate_outcome,
-    next_increment_id,
     open_escalations,
     read_decisions,
-    read_increment,
     record_decision,
-    record_gate_outcome,
-    set_edited_before_rerun,
-    stage_files,
-    write_increment,
 )
 from harness.models_catalog import max_output_tokens
 from harness.phases import (
-    check_phasing,
     later_phase_waits,
     left_over_warning,
     load_phasing,
-    phasing_notice,
-    sync_phasing,
 )
 from harness.protected import check_interrupted
 from harness.recording import (
@@ -89,7 +60,7 @@ from harness.recording import (
 )
 from harness.sandbox import Sandbox
 from harness.stages.concept import ConceptStage
-from harness.stages.guidelines import GuidelinesStage, sync_checks_yaml
+from harness.stages.guidelines import GuidelinesStage
 from harness.stages.implement import ImplementStage
 from harness.stages.requirements import RequirementsStage
 from harness.stages.review import ReviewerAdapter
@@ -118,6 +89,18 @@ class OrchestratorResult:
 
 def _ignore_stage(_stage: str, _event: str) -> None:
     return None
+
+
+def _halted(
+    completed: list[str], reason: str, warnings: list[str], *, problem: str | None = None
+) -> OrchestratorResult:
+    return OrchestratorResult(
+        completed_stages=completed,
+        halted=True,
+        halt_reason=reason,
+        warnings=warnings,
+        problem=problem,
+    )
 
 
 @dataclass
@@ -157,12 +140,7 @@ class Orchestrator:
         # before this run writes anything itself (PBH-70)
         stamp = archive_stamp(self.clock.now())
         if changed := check_interrupted(self.folder.root, stamp):
-            return OrchestratorResult(
-                completed_stages=completed,
-                halted=True,
-                halt_reason="not_ready",
-                warnings=[changed],
-            )
+            return _halted(completed, "not_ready", [changed])
         self._record_backend()
         try:
             return self._run_stages(completed)
@@ -171,22 +149,11 @@ class Orchestrator:
         except AdapterError as problem:
             # PBH-42: the call gave no answer to judge; finished work and
             # review rounds are on disk and the next run retries
-            return OrchestratorResult(
-                completed_stages=completed,
-                halted=True,
-                halt_reason="call_failed",
-                warnings=[str(problem)],
-            )
+            return _halted(completed, "call_failed", [str(problem)])
         except (ProjectNotReady, SandboxSetupError) as problem:
             # PBH-40: nothing was judged and no review round is recorded, so
             # the next `harness run` simply retries
-            return OrchestratorResult(
-                completed_stages=completed,
-                halted=True,
-                halt_reason="setup_error",
-                warnings=[str(problem)],
-                problem=type(problem).__name__,
-            )
+            return _halted(completed, "setup_error", [str(problem)], problem=type(problem).__name__)
 
     def _record_backend(self) -> None:
         """Journal the chosen backend whenever it differs from the last
@@ -230,28 +197,18 @@ class Orchestrator:
                 ),
             ),
         )
-        return OrchestratorResult(
-            completed_stages=completed,
-            halted=True,
-            halt_reason="usage_limit",
-            warnings=[str(limit)],
-        )
+        return _halted(completed, "usage_limit", [str(limit)])
 
     def _run_stages(self, completed: list[str]) -> OrchestratorResult:
         finish_set_aside(self.folder)
         try:
-            self._ensure_increment()
+            self._archive.ensure_increment()
         except EscalationRequired as exc:
-            return OrchestratorResult(
-                completed_stages=completed,
-                halted=True,
-                halt_reason="escalation",
-                warnings=[str(exc)],
-            )
+            return _halted(completed, "escalation", [str(exc)])
 
         artifacts = stage_artifacts(self.folder)
         with self._reported("requirements", completed):
-            self._ensure_stage_gated(
+            self._approvals.ensure_stage_gated(
                 "requirements",
                 artifacts["requirements"].gate,
                 self.config.gates.requirements,
@@ -262,7 +219,7 @@ class Orchestrator:
             self._ensure_survey()
 
         with self._reported("concept", completed):
-            self._ensure_stage_gated(
+            self._approvals.ensure_stage_gated(
                 "concept",
                 artifacts["concept"].gate,
                 self.config.gates.concept,
@@ -270,19 +227,21 @@ class Orchestrator:
             )
 
         with self._reported("guidelines", completed):
-            self._ensure_stage_gated(
+            self._approvals.ensure_stage_gated(
                 "guidelines",
                 artifacts["guidelines"].gate,
                 self.config.gates.guidelines,
                 self._generate_guidelines,
-                before_gate=self._settle_concept_change,
+                before_gate=lambda: self._approvals.settle_concept_change(
+                    self._generate_guidelines
+                ),
             )
 
         with self._reported("freeze", completed):
-            version = self._ensure_frozen()
+            version = self._archive.ensure_frozen()
 
         with self._reported("tickets", completed):
-            self._ensure_stage_gated(
+            self._approvals.ensure_stage_gated(
                 "tickets",
                 artifacts["tickets"].gate,
                 self.config.gates.tickets,
@@ -295,12 +254,7 @@ class Orchestrator:
         except EscalationRequired as exc:
             # T-530: a clean halt, not a traceback — the caller (CLI) prints
             # this and points at `harness resolve` / `harness status`.
-            return OrchestratorResult(
-                completed_stages=completed,
-                halted=True,
-                halt_reason="escalation",
-                warnings=[str(exc)],
-            )
+            return _halted(completed, "escalation", [str(exc)])
         # parallel mode goes on past an escalated unit and returns: that run
         # needs the user just as much (the drift question has no ticket)
         # without a warning, an open record is a leftover that blocked nothing
@@ -309,12 +263,7 @@ class Orchestrator:
             and self.config.implementation.parallel_active
             and any(e.ticket for e in open_escalations(self.folder))
         ):
-            return OrchestratorResult(
-                completed_stages=completed,
-                halted=True,
-                halt_reason="escalation",
-                warnings=warnings,
-            )
+            return _halted(completed, "escalation", warnings)
         completed.append("implement")
         self.on_stage("implement", "end")
 
@@ -325,12 +274,7 @@ class Orchestrator:
 
         # an unanswered difference ends the run with its warning, not the boundary
         if not is_open(latest_drift(self.folder)) and self._should_stop_at_phase_boundary():
-            return OrchestratorResult(
-                completed_stages=completed,
-                halted=True,
-                halt_reason="phase_boundary",
-                warnings=warnings,
-            )
+            return _halted(completed, "phase_boundary", warnings)
 
         return OrchestratorResult(
             completed_stages=completed, halted=False, halt_reason=None, warnings=warnings
@@ -343,153 +287,20 @@ class Orchestrator:
         completed.append(stage)
         self.on_stage(stage, "end")
 
-    def _ensure_increment(self) -> IncrementRecord:
-        """Every run belongs to exactly one increment, identified by the
-        content hash of `requirements.md` (T-620): none yet -> `inc-0001`;
-        same hash -> continue; changed hash -> archive the previous spec and
-        start the next increment (refused while an escalation is open)."""
-        requirements_hash = sha256_text(self.folder.read_text(self.folder.requirements_md) or "")
-        current = read_increment(self.folder)
-        if current is None:
-            record = IncrementRecord(
-                id=next_increment_id(self.folder),
-                requirements_sha256=requirements_hash,
-                started_at=self.clock.now(),
-            )
-            write_increment(self.folder, record)
-            self.on_notice(f"starting increment {record.id}")
-            return record
-        if current.requirements_sha256 == requirements_hash:
-            return current
-        return self._start_new_increment(current, requirements_hash)
+    @property
+    def _archive(self) -> SpecArchive:
+        # built on each use: the callbacks can be replaced after construction
+        return SpecArchive(self.folder, self.clock, self.on_notice)
 
-    def _start_new_increment(self, old: IncrementRecord, new_hash: str) -> IncrementRecord:
-        pending = open_escalations(self.folder)
-        if pending:
-            listing = "; ".join(f"[{e.kind}] {e.ticket or 'run'}" for e in pending)
-            raise EscalationRequired(
-                "requirements.md changed, but open escalation(s) must be resolved before a new "
-                f"increment can start: {listing} (use `harness resolve`)"
-            )
-        archive = self.folder.spec_history_increment_dir(old.id)
-        journal = self.folder.journal_dir
-        for path in (
-            *(p for stage in stage_artifacts(self.folder).values() for p in stage.all_files),
-            self.folder.spec_lock_dir,
-            journal / "build.json",
-            journal / "concept-change.json",
-            journal / "edited-before-rerun.json",
-            journal / "PROGRESS.md",
-            journal / "progress.json",
-            journal / "tickets",
-            journal / "epics",
-        ):
-            self._move_into(archive, path, path.relative_to(self.folder.root).as_posix())
-        archived = old.model_copy(update={"status": "archived"})
-        self.folder.write_json_atomic(archive / "increment.json", archived.model_dump(mode="json"))
-        new = IncrementRecord(
-            id=next_increment_id(self.folder),
-            requirements_sha256=new_hash,
-            started_at=self.clock.now(),
+    @property
+    def _approvals(self) -> Approvals:
+        return Approvals(
+            self.folder, self.config, self.clock, self.gate_io, self.on_notice, self._archive
         )
-        write_increment(self.folder, new)
-        record_decision(
-            self.folder,
-            DecisionRecord(
-                timestamp=self.clock.now(),
-                ticket=None,
-                conflict="requirements.md changed since the previous increment",
-                resolution=f"requirements changed: increment {new.id} started, {old.id} archived",
-                reasoning=(
-                    "a changed requirements document is a new increment (concept §1); the "
-                    f"previous spec is archived under spec/.history/{old.id}/ and the project "
-                    "folder (src/, tests/) is the next survey's input"
-                ),
-            ),
-        )
-        self.on_notice(f"starting increment {new.id}")
-        return new
-
-    def _ensure_frozen(self) -> str:
-        """Freeze the spec if nothing is frozen yet; if a frozen version
-        already exists, compare it against the *current* concept/guidelines
-        content and re-freeze — invalidating downstream outputs — only if
-        they no longer match (T-330, concept §8/§16). An unchanged spec
-        reuses the existing version (idempotent)."""
-        sync_checks_yaml(self.folder)  # a hand-edited guidelines gate can change them (T-700)
-        current_version = latest_version(self.folder)
-        if current_version is None:
-            return freeze_spec(self.folder, self.clock).version
-
-        frozen = read_frozen(self.folder, current_version)
-        if not differs_from_spec(frozen, self.folder):
-            return current_version
-
-        # invalidate before the freeze is committed: an interruption in between
-        # leaves an incomplete freeze, and the next run does both again (PBH-43)
-        return freeze_spec(
-            self.folder,
-            self.clock,
-            before_commit=lambda new: self._invalidate_downstream_of_freeze(current_version, new),
-        ).version
-
-    def _invalidate_downstream_of_freeze(self, old_version: str, new_version: str) -> None:
-        """Move tickets and `tickets.zip` aside into
-        `spec/.invalidated/<new_version>/` — never delete — because they
-        were built against a frozen spec that no longer matches what's on
-        disk (T-330). Stage 2 will regenerate them against the new freeze;
-        any Stage-3 progress recorded against `old_version` no longer
-        counts as done (`resume_state(..., frozen_version=...)`, T-330)."""
-        self._move_stages_aside(new_version, ["tickets"])
-        record_decision(
-            self.folder,
-            DecisionRecord(
-                timestamp=self.clock.now(),
-                ticket=None,
-                conflict=f"concept/guidelines changed after spec was frozen as {old_version}",
-                resolution=(
-                    f"re-froze as {new_version}; prior tickets/implementation progress for "
-                    f"{old_version} invalidated (moved aside, not deleted) and will be rebuilt"
-                ),
-                reasoning=(
-                    "the frozen spec is the build's source of truth (concept §8); once it "
-                    "drifts from what's on disk, everything built against the old version "
-                    "must be treated as stale rather than silently reused (concept §16)"
-                ),
-            ),
-        )
-
-    def _move_aside(self, version: str, path: Path, name: str) -> None:
-        self._move_into(self.folder.spec_invalidated_dir / version, path, name)
-
-    def _move_into(self, directory: Path, path: Path, name: str) -> None:
-        """Move `path` to `directory/name` — never delete (concept §16)."""
-        if not path.exists():
-            return
-        destination = directory / name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(path), str(destination))
-
-    def _move_stages_aside(self, version: str, stages: list[str]) -> None:
-        artifacts = stage_artifacts(self.folder)
-        for stage in stages:
-            for path in artifacts[stage].moved_on_rebuild:
-                self._move_aside(version, path, path.name)
 
     def invalidate_from(self, stage: str) -> None:
-        """Force a full regeneration from `stage` onward, for `harness run
-        --from <stage>` (T-330, concept §17): move `stage`'s artifact(s) —
-        and everything they gate — aside into `spec/.invalidated/`, never
-        deleting. The next `run()` regenerates them; re-freezing (and its
-        own downstream invalidation) happens automatically once the concept/
-        guidelines content actually changes."""
-        # what an interrupted stage had written is looked at for edits first
-        for unfinished in unfinished_stages(self.folder):
-            self._set_aside_partial_output(unfinished)
-        version = f"manual-{archive_stamp(self.clock.now())}"
-        self._move_stages_aside(version, rebuilt_from(stage))
-        if stage == "implement":
-            set_aside_results(self.folder, self.folder.spec_invalidated_dir / version)
+        """`harness run --from <stage>`: see `SpecArchive.invalidate_from`."""
+        self._archive.invalidate_from(stage)
 
     def _should_stop_at_phase_boundary(self) -> bool:
         if self.config.implementation.phasing == "single":
@@ -545,285 +356,6 @@ class Orchestrator:
             ),
         )
 
-    def _stage_is_approved(self, stage: str, path: Path) -> bool:
-        """A stage is complete only when its artifact was generated *and*
-        approved (T-320) — not merely present on disk. A crash between
-        generation and gate approval, or an artifact edited after approval,
-        both fall through to `False` and re-run the gate (or the stage)."""
-        return approval_state(self.folder, stage, path) in ("approve", "edit")
-
-    def _approval_request(
-        self, stage: str, path: Path, text: str, edited: list[str], last_attempt: bool
-    ) -> ApprovalRequest:
-        last = latest_gate_outcome(self.folder, stage)
-        rejected = (
-            last
-            if last is not None
-            and last.decision == "reject"
-            and last.feedback_used
-            and last.increment in (None, active_increment(self.folder))
-            else None
-        )
-        return ApprovalRequest(
-            text=text,
-            stage=stage,
-            path=path,
-            second_attempt=rejected is not None,
-            feedback=rejected.feedback if rejected else None,
-            rejected_text=rejected.rejected_text if rejected else None,
-            replaced_edits=tuple(edited),
-            last_attempt=last_attempt,
-        )
-
-    def _record_gate_outcome(
-        self, stage: str, *, decision: str, artifact_text: str, feedback: str | None
-    ) -> None:
-        record_gate_outcome(
-            self.folder,
-            GateOutcome(
-                timestamp=self.clock.now(),
-                stage=stage,
-                decision=decision,
-                artifact_hash=sha256_text(artifact_text),
-                feedback=feedback,
-                rejected_text=artifact_text if decision == "reject" else None,
-            ),
-        )
-
-    def _apply_gate_to_file(
-        self, stage: str, path: Path, policy: GatePolicy, *, last_attempt: bool = False
-    ) -> None:
-        text = self.folder.read_text(path) or ""
-        edited = edited_before_rerun(self.folder, stage)
-        if edited:
-            # an edit of theirs was replaced: the user decides, also where the
-            # gate would approve on its own (PBH-78)
-            self.on_notice(
-                f"before you approve the new {stage} result: {'; '.join(edited)}. It is not "
-                "part of the new result"
-            )
-            policy = "interactive"
-        phasing = self.config.implementation.phasing
-        if stage == "concept" and phasing != "single" and (unsaid := phasing_notice(text)):
-            self.on_notice(unsaid)
-        try:
-            approved = apply_gate(
-                self._approval_request(stage, path, text, edited, last_attempt),
-                policy=policy,
-                io=self.gate_io,
-            )
-        except GateRejected as exc:
-            self._record_gate_outcome(
-                stage, decision="reject", artifact_text=text, feedback=str(exc)
-            )
-            raise
-
-        if stage == "concept":
-            check_phasing(self.folder, approved, phasing)
-        if approved != text:
-            self.folder.write_text(path, approved)
-        if stage == "concept":
-            sync_phasing(self.folder, phasing)
-        decision = "approve" if approved == text else "edit"
-        self._record_gate_outcome(stage, decision=decision, artifact_text=approved, feedback=None)
-
-    def _ensure_stage_gated(
-        self,
-        stage: str,
-        path: Path,
-        policy: GatePolicy | Callable[[], GatePolicy],
-        generate: Callable[[str | None], None],
-        before_gate: Callable[[], None] = lambda: None,
-    ) -> None:
-        """Ensure `stage`'s artifact exists, generating it if not (T-320). If
-        it is not yet approved against its *current* content — never gated,
-        or edited by hand since the last approval — apply the gate directly
-        to what is already on disk, without regenerating. Only a rejection
-        triggers regeneration with its feedback, also one recorded by
-        `harness gate` or by an earlier run (PBH-37), and only once: a second
-        rejection in the same run propagates and halts it (bounded, no
-        thrashing)."""
-        feedback = self._rejection_feedback(stage)
-        if stage in unfinished_stages(self.folder):
-            # an interrupted regeneration keeps its feedback
-            self._set_aside_partial_output(stage)
-        elif feedback is not None and path.is_file():
-            rejected = latest_gate_outcome(self.folder, stage)
-            if rejected is not None and edited_since(self.folder, stage, path, rejected):
-                feedback = None  # edited since: the user's version is gated
-                self._keep_derived_edit(stage, rejected)
-        if feedback is not None or not path.exists():
-            self._generate_stage(stage, generate, feedback)
-        before_gate()
-        if self._stage_is_approved(stage, path):
-            return
-        # a callable policy is resolved *after* generation (the survey's
-        # gate depends on what the survey found)
-        resolve = policy if callable(policy) else (lambda: policy)
-        try:
-            self._apply_gate_to_file(stage, path, resolve())
-        except GateRejected as exc:
-            self._generate_stage(stage, generate, str(exc))
-            before_gate()
-            self._apply_gate_to_file(stage, path, resolve(), last_attempt=True)
-
-    def _keep_derived_edit(self, stage: str, rejected: GateOutcome) -> None:
-        """`checks.yaml` and `phasing.yaml` are written from the approved
-        text, so an edit to them does not last: keep a copy and say so."""
-        artifacts = stage_artifacts(self.folder).get(stage)
-        if artifacts is None or rejected.files is None:
-            return
-        path, source = artifacts.derived_from_gate, artifacts.gate.name
-        if path is None:
-            return
-        name = path.relative_to(self.folder.root).as_posix()
-        if stage_files(self.folder, stage).get(name) == rejected.files.get(name):
-            return
-        if not path.is_file():
-            return
-        version = f"edited-{archive_stamp(self.clock.now(), microseconds=True)}"
-        target = self.folder.spec_invalidated_dir / version / path.name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, target)
-        self.on_notice(
-            f"{name} is written from {source}, so your change to it does not last: make it "
-            f"in {source}. A copy is in spec/.invalidated/{version}/"
-        )
-
-    def _settle_concept_change(self) -> None:
-        """PBH-47: ask before the concept is changed. A rejection keeps the
-        concept and has the guidelines adapted to it."""
-        change = read_change(self.folder)
-        if change is None:
-            return
-        concept = self.folder.read_text(self.folder.spec_concept_md) or ""
-        if change.base != concept_hash(concept):
-            drop_change(self.folder)  # proposed for a concept that has changed since
-            return
-        if change.rejected:
-            if not change.adapted:  # an earlier rewrite was interrupted
-                self._generate_stage("guidelines", self._generate_guidelines, None)
-            return
-        shown = approval_text(concept, change)
-        phasing = self.config.implementation.phasing
-        try:
-            request = ApprovalRequest(
-                text=shown,
-                stage="concept",
-                path=self.folder.spec_concept_md,
-                change_reason=f"Conflict: {change.conflict}\nResolution: {change.resolution}",
-                approved_before=concept,
-            )
-            approved = apply_gate(request, policy=self.config.gates.concept, io=self.gate_io)
-            unchanged = approved == shown
-            text = change.revised_concept if unchanged else without_header(approved)
-            if text.strip() == concept.strip():
-                raise GateRejected("the change was edited away")
-            try:
-                check_phasing(self.folder, text, phasing)
-            except StageError as exc:
-                if not unchanged:
-                    raise
-                raise GateRejected(f"the proposed concept cannot be used: {exc}") from exc
-        except GateRejected as exc:
-            self._keep_concept(change, str(exc))
-            return
-        self.folder.write_text(self.folder.spec_concept_md, text)
-        sync_phasing(self.folder, phasing)
-        self._record_gate_outcome("concept", decision="approve", artifact_text=text, feedback=None)
-        drop_change(self.folder)
-        if not unchanged:
-            # the guidelines were checked against the proposal, not this text
-            self._generate_stage("guidelines", self._generate_guidelines, None)
-            # that check may propose again; only an edit leads here, so the
-            # user ends it by approving or rejecting
-            self._settle_concept_change()
-
-    def _keep_concept(self, change: ConceptChange, reason: str) -> None:
-        instruction = keep_concept_instruction(change, reason)
-        # feedback on the guidelines that led here still applies
-        earlier = latest_gate_outcome(self.folder, "guidelines")
-        if earlier is not None and earlier.decision == "reject" and earlier.feedback:
-            instruction += f"\nAlso still to address: {earlier.feedback}"
-        write_change(
-            self.folder,
-            change.model_copy(update={"rejected": True, "instruction": instruction}),
-        )
-        self._generate_stage("guidelines", self._generate_guidelines, None)
-
-    def _generate_stage(
-        self, stage: str, generate: Callable[[str | None], None], feedback: str | None
-    ) -> None:
-        with stage_steps(self.folder, stage):
-            if feedback is not None and stage == "tickets":
-                self._set_aside_rejected_tickets()
-            generate(feedback)
-        # only now is the feedback used up: an interruption above keeps it
-        if feedback is not None:
-            rejected = latest_gate_outcome(self.folder, stage)
-            if rejected is not None and rejected.decision == "reject":
-                record_gate_outcome(
-                    self.folder,
-                    rejected.model_copy(
-                        update={"timestamp": self.clock.now(), "feedback_used": True}
-                    ),
-                )
-
-    def _set_aside_rejected_tickets(self) -> None:
-        """Ticket files of a rejected attempt must not mix with the new ones."""
-        version = f"rejected-{archive_stamp(self.clock.now(), microseconds=True)}"
-        self._move_stages_aside(version, ["tickets"])
-        self.on_notice(f"the rejected tickets are in spec/.invalidated/{version}/")
-
-    def _rejection_feedback(self, stage: str) -> str | None:
-        outcome = latest_gate_outcome(self.folder, stage)
-        if outcome is None or outcome.decision != "reject" or outcome.feedback_used:
-            return None
-        if outcome.increment not in (None, active_increment(self.folder)):
-            return None
-        return outcome.feedback
-
-    def _set_aside_partial_output(self, stage: str) -> None:
-        """An interrupted stage (PBH-43) starts over; what it had written is
-        moved to `spec/.invalidated/`, never deleted."""
-        folder = self.folder
-        artifacts = stage_artifacts(folder).get(stage)
-        outputs = artifacts.outputs if artifacts else ()
-        version = f"interrupted-{archive_stamp(self.clock.now())}"
-        partial = [path for path in outputs if path.exists()]
-        if not partial:
-            return
-        written = folder.written_hashes()
-        named: list[str] = []
-        edited = edited_before_rerun(folder, stage)
-        for path in partial:
-            for file in sorted(path.rglob("*")) if path.is_dir() else [path]:
-                if not file.is_file():
-                    continue
-                name = file.relative_to(folder.root).as_posix()
-                if (
-                    name == folder.tickets_zip.name
-                    or name not in written
-                    and (file.name.startswith(".") or name.endswith("~"))
-                    or written.get(name) == content_hash(file.read_bytes())
-                ):
-                    named.append(name)
-                else:
-                    moved = (Path(version) / file.relative_to(path.parent)).as_posix()
-                    if name in written:
-                        named.append(f"{name} (changed after the stage wrote it)")
-                        edited.append(f"your version of {name} is in spec/.invalidated/{moved}")
-                    else:  # an older harness, or a file it did not write
-                        named.append(f"{name} (no record of the stage writing it)")
-                        edited.append(f"what may be your {name} is in spec/.invalidated/{moved}")
-        set_edited_before_rerun(folder, stage, edited)
-        for path in partial:
-            self._move_aside(version, path, path.name)
-        self.on_notice(
-            f"the {stage} stage did not finish last time and runs again; moved to "
-            f"spec/.invalidated/{version}/: {', '.join(named)}"
-        )
-
     def _survey_policy(self) -> GatePolicy:
         """The survey gate is skipped for a greenfield folder (T-610)."""
         if read_survey_mode(self.folder) == "greenfield":
@@ -831,7 +363,7 @@ class Orchestrator:
         return self.config.gates.survey
 
     def _ensure_survey(self) -> None:
-        self._ensure_stage_gated(
+        self._approvals.ensure_stage_gated(
             "survey",
             stage_artifacts(self.folder)["survey"].gate,
             self._survey_policy,
@@ -842,7 +374,7 @@ class Orchestrator:
         """`harness survey`: move the previous survey aside (never delete)
         and run Stage 0 again."""
         version = f"manual-{archive_stamp(self.clock.now())}"
-        self._move_stages_aside(version, ["survey"])
+        self._archive.move_stages_aside(version, ["survey"])
         self._ensure_survey()
 
     def _resolve_inspector(self) -> InspectorAdapter:
@@ -893,11 +425,7 @@ class Orchestrator:
             prompt_version=self.config.prompts.version,
             template_dir=self.config.prompts.template_dir,
             regeneration_feedback=feedback,
-            concept_draft=(
-                self.folder.resolve_project_path(self.config.project.concept_draft)
-                if self.config.project.concept_draft is not None
-                else None
-            ),
+            concept_draft=self.config.concept_draft_path(self.folder),
         )
         stage.run(self.folder, adapter)
         self._record_stage_artifacts("requirements", stage.outputs)
@@ -917,11 +445,7 @@ class Orchestrator:
             clock=self.clock,
             on_warning=self.on_warning,
             on_notice=self.on_notice,
-            concept_draft=(
-                self.folder.resolve_project_path(self.config.project.concept_draft)
-                if self.config.project.concept_draft is not None
-                else None
-            ),
+            concept_draft=self.config.concept_draft_path(self.folder),
         )
         stage.run(self.folder, adapter)
         self._record_stage_artifacts("concept", stage.outputs)
@@ -1011,6 +535,7 @@ class Orchestrator:
                 template="review_proposals",
                 effort=self.config.models.review.effort,
             )
+        draft = self.config.concept_draft_path(self.folder)
         stage = ImplementStage(
             folder=self.folder,
             frozen_version=frozen_version,
@@ -1032,11 +557,7 @@ class Orchestrator:
             parallel_link_paths=tuple(self.config.implementation.parallel_link_paths),
             budget=self.budget_guard,
             notify=self.on_warning,
-            input_files=(
-                (self.folder.resolve_project_path(self.config.project.concept_draft),)
-                if self.config.project.concept_draft is not None
-                else ()
-            ),
+            input_files=(draft,) if draft is not None else (),
             session_reserve_usd=self.config.budget.session_reserve_usd,
         )
         result = stage.run(self.folder, coding_adapter)

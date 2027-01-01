@@ -114,7 +114,7 @@ def test_a_hand_edit_of_the_survey_refreezes_the_spec(tmp_path: Path) -> None:
     orchestrator.clock = FrozenClock(FIXED.replace(hour=5))
     # approves the edit (auto_approve in CONFIG)
     orchestrator._ensure_survey()  # pyright: ignore[reportPrivateUsage]
-    after = orchestrator._ensure_frozen()  # pyright: ignore[reportPrivateUsage]
+    after = orchestrator._archive.ensure_frozen()  # pyright: ignore[reportPrivateUsage]
 
     assert after != before
 

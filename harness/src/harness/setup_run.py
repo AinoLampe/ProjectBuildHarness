@@ -146,11 +146,8 @@ def preflight_parallel(folder: ProjectFolder, config: HarnessConfig) -> None:
     found before the first paid call (PBH-59). Raises `ProjectNotReady`."""
     if not config.implementation.parallel_active:
         return
-    draft = config.project.concept_draft
-    Workspace(
-        folder.root,
-        input_files=(folder.resolve_project_path(draft),) if draft is not None else (),
-    ).check_ready()
+    draft = config.concept_draft_path(folder)
+    Workspace(folder.root, input_files=(draft,) if draft is not None else ()).check_ready()
 
 
 def _nobody_to_approve(request: ApprovalRequest) -> GateResponse:

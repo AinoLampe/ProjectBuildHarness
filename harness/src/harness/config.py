@@ -18,6 +18,7 @@ from harness.adapters.claude_cli import API_CREDENTIAL_ENV_VARS
 from harness.budget import RATE_TABLE
 from harness.contracts import Severity
 from harness.core.errors import ConfigError
+from harness.folder import ProjectFolder
 from harness.models_catalog import EffortLevel, find_model, unsupported_effort
 from harness.sandbox import DEFAULT_IMAGE, NetworkAccess
 
@@ -403,6 +404,11 @@ class HarnessConfig(_Strict):
         if self.subscription_mode and "agent_env_passthrough" not in self.sandbox.model_fields_set:
             return ["CLAUDE_CODE_OAUTH_TOKEN"]
         return list(self.sandbox.agent_env_passthrough)
+
+    def concept_draft_path(self, folder: ProjectFolder) -> Path | None:
+        """The configured concept draft inside the project, if there is one."""
+        draft = self.project.concept_draft
+        return folder.resolve_project_path(draft) if draft is not None else None
 
     @property
     def subscription_mode(self) -> bool:
