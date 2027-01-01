@@ -361,7 +361,8 @@ class Workspace:
         `harness/escalated-<slug>[-n]`, which `cleanup_stale` never deletes —
         so a user can still merge an escalated unit by hand. An existing branch
         is never overwritten (PBH-56). Returns the name."""
-        self._remove_worktree(session.path)
+        if session.path.exists():  # a moved worktree keeps git's record of it
+            self._remove_worktree(session.path)
         commit = self.git("rev-parse", session.branch)
 
         def exists(name: str) -> bool:
@@ -444,7 +445,9 @@ class Workspace:
                 f"{session.unit_id}: its worktree has files that are not committed; it was "
                 f"moved to {target}"
             )
-        self._remove_worktree(session.path)
+        else:
+            self._remove_worktree(session.path)
+        self.git("worktree", "prune", check=False)
 
     def _has_uncommitted_files(self, worktree: Path) -> bool:
         listing = self.git(
@@ -529,12 +532,14 @@ class Workspace:
             self.git("branch", "-D", branch)
 
     def _remove_worktree(self, path: Path) -> None:
-        """Remove the worktree at `path`, if there is one, and git's record of it."""
+        """Remove the worktree at `path`, if there is one, and prune git's
+        records. A folder git could not remove is deleted after the pruning, so
+        its record stays until the next one and its branch cannot be deleted."""
         if path.exists():
             self.git("worktree", "remove", "--force", str(path), check=False)
-            if path.exists():  # not a registered worktree any more, plain leftover
-                _rmtree(path)
         self.git("worktree", "prune", check=False)
+        if path.exists():  # not a registered worktree any more, plain leftover
+            _rmtree(path)
 
     def _discard(self, path: Path, branch: str) -> None:
         self._remove_worktree(path)
@@ -602,6 +607,7 @@ class Workspace:
         if self.worktrees_dir.is_dir():
             for entry in sorted(self.worktrees_dir.iterdir()):
                 self._remove_worktree(entry)
+        self.git("worktree", "prune", check=False)
         removed: list[str] = []
         listing = self.git("for-each-ref", "--format=%(refname:short)", "refs/heads/harness/")
         for branch in listing.splitlines():
