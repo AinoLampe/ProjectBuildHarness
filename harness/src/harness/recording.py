@@ -27,7 +27,8 @@ _AGENT = "claude-code"
 
 @dataclass(frozen=True)
 class CallRecorder:
-    """Writes the run-log entries of the calls one stage makes to one model."""
+    """Records the calls one stage makes to one model: run-log entries and, for
+    an agent, the budget check before and the accounting after."""
 
     folder: ProjectFolder
     clock: Clock
@@ -47,22 +48,23 @@ class CallRecorder:
         wall_time_s: float,
         event: str | None = None,
     ) -> None:
-        entry = RunLogEntry(
-            timestamp=self.clock.now(),
-            stage=self.stage,
-            provider_or_agent=self.provider,
-            model=self.model,
-            effort=self.effort,
-            prompt_template=template,
-            prompt_version=version,
-            input_tokens=usage.input_tokens,
-            output_tokens=usage.output_tokens,
-            estimated_cost_usd=cost_usd,
-            wall_time_s=wall_time_s,
+        append_run_log(
+            self.folder,
+            RunLogEntry(
+                timestamp=self.clock.now(),
+                stage=self.stage,
+                provider_or_agent=self.provider,
+                model=self.model,
+                effort=self.effort,
+                prompt_template=template,
+                prompt_version=version,
+                input_tokens=usage.input_tokens,
+                output_tokens=usage.output_tokens,
+                estimated_cost_usd=cost_usd,
+                wall_time_s=wall_time_s,
+                event=event,
+            ),
         )
-        if event is not None:
-            entry = entry.model_copy(update={"event": event})
-        append_run_log(self.folder, entry)
 
     def agent_call[R](
         self,
