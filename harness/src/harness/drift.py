@@ -150,13 +150,8 @@ class GapTickets:
         """Write the epic and its tickets, once. Returns the epic id."""
         folder = self.folder
         marker = f"the final check of {record.timestamp.isoformat()}"
-        epics_dir = folder.spec_tickets_epics_dir
         epic_id = next(
-            (
-                p.name[:3]
-                for p in sorted(epics_dir.glob("E*.md"))
-                if marker in (folder.read_text(p) or "")
-            ),
+            (p.name[:3] for p in folder.epic_files() if marker in (folder.read_text(p) or "")),
             None,
         )
         if epic_id is None:
@@ -177,7 +172,7 @@ class GapTickets:
 
     def _write(self, record: EscalationRecord, marker: str) -> str:
         folder = self.folder
-        epics = [p.name[:3] for p in folder.spec_tickets_epics_dir.glob("E*.md")]
+        epics = [p.name[:3] for p in folder.epic_files()]
         epic_id = f"E{max((int(e[1:]) for e in epics), default=0) + 1:02d}"
         self._discard_leftovers(epic_id)
         missing = [f for f in record.ledger if f.is_unresolved]

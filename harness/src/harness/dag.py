@@ -18,7 +18,7 @@ _EPIC_SECTION_RE = re.compile(r"###\s*Epic\s*\n\s*(E\d{2})\b", re.IGNORECASE)
 def normalise_ticket_id(raw: str) -> str:
     """Canonicalise a ticket-id reference to its bare 3-digit form: `T-010`,
     `010`, and `010-some-slug` all normalise to `010` (T-360) — so the
-    stages that parse Connections (`tickets.py`, `implement.py`) agree on
+    modules that parse Connections (`tickets.py`, `build_plan.py`) agree on
     one id shape regardless of how a model spells the reference."""
     stripped = _ID_PREFIX_RE.sub("", raw.strip())
     match = _ID_NUMBER_RE.match(stripped)

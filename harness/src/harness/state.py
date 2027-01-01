@@ -23,6 +23,7 @@ from harness.drift import is_open, latest_drift
 from harness.folder import ProjectFolder
 from harness.freeze import latest_version
 from harness.journal import (
+    FINAL_ACCEPTANCE_MARKER,
     DecisionRecord,
     EscalationRecord,
     IncrementRecord,
@@ -43,7 +44,6 @@ from harness.journal import (
     spend_by_stage,
     spend_total,
 )
-from harness.stages.implement import FINAL_ACCEPTANCE_MARKER
 from harness.stages.requirements import parse_ambiguity_lines, parse_requirement_lines
 from harness.stages.survey import is_greenfield, read_survey_mode
 

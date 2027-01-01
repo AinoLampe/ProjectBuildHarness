@@ -5,10 +5,13 @@ import pytest
 from harness.core.errors import DagCycleError, DagReferenceError
 from harness.dag import (
     TicketNode,
+    check_references,
+    edges_within,
     normalise_ticket_id,
     parallel_batches,
     parallel_batches_grouped,
     ready_nodes,
+    ticket_epic_id,
     topological_order,
     topological_order_grouped,
     transitive_dependents,
@@ -258,3 +261,23 @@ def test_grouped_batches_epic_cycle_raises() -> None:
     groups = {"E01": [_n("001")], "E02": [_n("002")]}
     with pytest.raises(DagCycleError):
         parallel_batches_grouped(groups, {"E01": ["E02"], "E02": ["E01"]})
+
+
+def test_ticket_epic_id_reads_the_epic_section() -> None:
+    assert ticket_epic_id("### Epic\ne02\n") == "E02"
+    assert ticket_epic_id("### Goal\nE02\n") is None
+    assert ticket_epic_id("### Epic\nE012\n") is None
+
+
+def test_edges_within_drops_edges_to_other_nodes() -> None:
+    node = TicketNode(id="001", depends_on=["002", "009"], blocks=["009", "003"])
+    assert edges_within([node], {"001", "002", "003"}) == [
+        TicketNode(id="001", depends_on=["002"], blocks=["003"])
+    ]
+
+
+def test_check_references_names_the_first_unknown_id() -> None:
+    node = TicketNode(id="001", depends_on=["001"], blocks=["009"])
+    with pytest.raises(DagReferenceError) as caught:
+        check_references([node], {"001"}, " — detail")
+    assert str(caught.value) == "ticket '001' references unknown ticket id '009' — detail"
