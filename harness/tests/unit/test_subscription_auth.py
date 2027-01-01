@@ -258,7 +258,7 @@ def test_preflight_backend_is_a_noop_for_the_api_backend(
     setup_run.preflight_backend(config)
 
 
-def test_preflight_backend_exits_with_the_instruction_on_failure(
+def test_preflight_backend_says_what_to_do_on_failure(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def fail() -> LoginStatus:
@@ -298,4 +298,7 @@ def test_run_command_aborts_before_building_when_preflight_fails(
     for command in ("run", "survey"):
         result = CliRunner().invoke(app, [command, "--project", str(tmp_path)])
         assert result.exit_code == 1
-        assert "Preflight failed" in result.output
+        assert (
+            "Preflight failed (runtime.backend: claude_subscription): claude is not logged in"
+            in result.output
+        )
