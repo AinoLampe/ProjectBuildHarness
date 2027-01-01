@@ -12,7 +12,7 @@ from harness.contracts import (
 )
 from harness.core.errors import StageError
 from harness.phases import extract_phasing_yaml
-from harness.stages.concept import run_bounded_resolution_loop
+from harness.stages.interview import run_bounded_resolution_loop
 from tests.fakes.fake_interview import (
     NO_BLOCKING_JSON,
     WITH_BLOCKING_JSON,

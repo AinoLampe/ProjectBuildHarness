@@ -23,6 +23,7 @@ from harness.completion import (
 )
 from harness.config import HarnessConfig, ModelRoute
 from harness.contracts import InterviewAnswers, InterviewRound
+from harness.core.callbacks import ignore
 from harness.core.clock import Clock, archive_stamp
 from harness.core.errors import (
     AdapterError,
@@ -71,10 +72,6 @@ from harness.workspace import ProjectNotReady
 _BACKEND_DECISION_PREFIX = "runtime.backend: "
 
 
-def _no_op_warning(message: str) -> None:
-    return None
-
-
 @dataclass(frozen=True)
 class OrchestratorResult:
     completed_stages: list[str]
@@ -85,10 +82,6 @@ class OrchestratorResult:
     warnings: list[str] = field(default_factory=list[str])
     # the class of the error behind `setup_error`
     problem: str | None = None
-
-
-def _ignore_stage(_stage: str, _event: str) -> None:
-    return None
 
 
 def _halted(
@@ -117,11 +110,11 @@ class Orchestrator:
     gate_io: GateIO
     ask_user: Callable[[InterviewRound], InterviewAnswers]
     budget_guard: BudgetGuard
-    on_warning: Callable[[str], None] = field(default=_no_op_warning)
+    on_warning: Callable[[str], None] = field(default=ignore)
     # Informational notices (e.g. "starting increment inc-0002"), T-620.
-    on_notice: Callable[[str], None] = field(default=_no_op_warning)
+    on_notice: Callable[[str], None] = field(default=ignore)
     # reports "start" and "end" of each stage of a run
-    on_stage: Callable[[str, str], None] = field(default=_ignore_stage)
+    on_stage: Callable[[str, str], None] = field(default=ignore)
     # Read-only agent for the Stage 0 survey (T-610); falls back to the
     # reviewer adapter when it can `inspect()`.
     inspector_adapter: InspectorAdapter | None = None
