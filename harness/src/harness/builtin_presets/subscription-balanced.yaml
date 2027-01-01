@@ -3,7 +3,7 @@ description: Claude subscription; Opus for planning and review, Sonnet for requi
 config:
   runtime: { backend: claude_subscription }
   models:
-    requirements: { model: sonnet, max_tokens: 32000 }
+    requirements: { model: sonnet }
     survey: { agent: claude-code, model: sonnet, effort: medium }
     concept: { model: opus, effort: high }
     guidelines: { model: sonnet }

@@ -3,11 +3,11 @@ description: API key; Claude Opus 5.6 for planning and review, Sonnet 5.6 for re
 config:
   runtime: { backend: api }
   models:
-    requirements: { provider: anthropic, model: claude-sonnet-5-6, max_tokens: 32000 }
+    requirements: { provider: anthropic, model: claude-sonnet-5-6 }
     survey: { agent: claude-code, model: claude-sonnet-5-6, effort: medium }
-    concept: { provider: anthropic, model: claude-opus-5-6, effort: high, max_tokens: 32000 }
+    concept: { provider: anthropic, model: claude-opus-5-6, effort: high }
     guidelines: { provider: anthropic, model: claude-sonnet-5-6 }
-    tickets: { provider: anthropic, model: claude-opus-5-6, effort: high, max_tokens: 32000 }
+    tickets: { provider: anthropic, model: claude-opus-5-6, effort: high }
     implement: { agent: claude-code, model: claude-sonnet-5-6, effort: medium }
     review: { agent: claude-code, model: claude-opus-5-6, effort: high }
   budget: { max_usd_per_run: 25, warn_at_usd: 15 }

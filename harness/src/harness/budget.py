@@ -182,7 +182,9 @@ class BudgetGuard:
             raise BudgetExceeded(
                 f"worst-case cost ${worst_case_cost:.4f} for the next {model} call would "
                 f"bring projected spend to ${projected:.4f}, exceeding "
-                f"max_usd_per_run=${self._max_usd_per_run:.4f} — call not made"
+                f"max_usd_per_run=${self._max_usd_per_run:.4f} — call not made. The worst case "
+                "assumes the longest possible answer; for a text stage, "
+                "models.<stage>.max_tokens lowers it"
             )
 
     def _record_usage(self, model: str, *, input_tokens: int, output_tokens: int) -> UsageResult:

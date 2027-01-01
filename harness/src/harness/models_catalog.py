@@ -25,6 +25,8 @@ class CatalogModel:
     input_per_mtok_usd: float
     output_per_mtok_usd: float
     effort_levels: tuple[EffortLevel, ...] = EFFORT_LEVELS
+    # the longest answer the model can give
+    max_output_tokens: int = 128_000
 
 
 MODELS: tuple[CatalogModel, ...] = (
@@ -43,7 +45,7 @@ MODELS: tuple[CatalogModel, ...] = (
     CatalogModel("claude-sonnet-5-5", "Claude Sonnet 5.5", 2.0, 10.0),
     CatalogModel("claude-sonnet-5", "Claude Sonnet 5", 2.0, 10.0),
     CatalogModel("claude-sonnet-4-6", "Claude Sonnet 4.6", 3.0, 15.0, _WITHOUT_XHIGH),
-    CatalogModel("claude-haiku-4-5", "Claude Haiku 4.5", 1.0, 5.0, ()),
+    CatalogModel("claude-haiku-4-5", "Claude Haiku 4.5", 1.0, 5.0, (), 64_000),
 )
 
 # Names that `claude` resolves to its current model of that family. They have no
@@ -67,6 +69,22 @@ _BY_ID = {model.id: model for model in MODELS}
 
 def find_model(model_id: str) -> CatalogModel | None:
     return _BY_ID.get(model_id)
+
+
+# The limit assumed for a model that is not listed here. The API refuses a
+# `max_tokens` above the model's own maximum, so it must not be guessed too
+# high there; `claude` lowers a too high value to the model's maximum itself.
+UNLISTED_API_MAX_OUTPUT_TOKENS = 64_000
+UNLISTED_CLI_MAX_OUTPUT_TOKENS = 128_000
+
+
+def max_output_tokens(model_id: str, *, subscription: bool) -> int:
+    """What "no limit" means for `model_id`: the longest answer it can give
+    (PBH-93). `subscription` is the `claude` CLI, else the API."""
+    model = find_model(model_id)
+    if model is not None:
+        return model.max_output_tokens
+    return UNLISTED_CLI_MAX_OUTPUT_TOKENS if subscription else UNLISTED_API_MAX_OUTPUT_TOKENS
 
 
 def unsupported_effort(model_id: str, effort: str) -> bool:

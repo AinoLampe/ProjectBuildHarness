@@ -26,7 +26,7 @@ from harness.adapters.claude_cli import (
 )
 from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.adapters.claude_code_text import ClaudeCodeTextAdapter
-from harness.adapters.text import DEFAULT_MAX_TOKENS, TextStageAdapter
+from harness.adapters.text import TextStageAdapter
 from harness.budget import RATE_TABLE, BudgetGuard, ModelRate
 from harness.completion import unfinished_stages
 from harness.config import HarnessConfig, ModelRoute, load_config
@@ -239,18 +239,14 @@ def _merged_rate_table(config: HarnessConfig) -> dict[str, ModelRate]:
 
 
 def _from_route(route: ModelRoute) -> AnthropicTextAdapter:
-    return AnthropicTextAdapter.from_api_key(
-        route.model, route.max_tokens or DEFAULT_MAX_TOKENS, route.effort
-    )
+    return AnthropicTextAdapter.from_api_key(route.model, route.max_tokens, route.effort)
 
 
 def _text_adapter(config: HarnessConfig, route: ModelRoute) -> TextStageAdapter:
     """The text adapter for one stage route under the configured backend: the
     Anthropic API (`api`) or the `claude` CLI on the subscription (PBH-3)."""
     if config.subscription_mode:
-        return ClaudeCodeTextAdapter(
-            route.model, route.max_tokens or DEFAULT_MAX_TOKENS, effort=route.effort
-        )
+        return ClaudeCodeTextAdapter(route.model, route.max_tokens, effort=route.effort)
     return _from_route(route)
 
 

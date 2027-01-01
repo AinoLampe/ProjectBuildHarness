@@ -7,11 +7,6 @@ generated text *and* token usage, which the run log and budget guard need.
 from dataclasses import dataclass
 from typing import Protocol
 
-# The generation ceiling a text stage uses when `models.<stage>.max_tokens`
-# is unset; also the worst-case output the pre-call headroom check assumes.
-# A concept or all tickets of an epic do not fit into a few thousand (PBH-50).
-DEFAULT_MAX_TOKENS = 16_000
-
 
 def compose_message(prompt: str, files: dict[str, str]) -> str:
     """The message of a text call: the declared documents, then the prompt. A

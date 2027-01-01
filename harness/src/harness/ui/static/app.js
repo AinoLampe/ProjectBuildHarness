@@ -691,7 +691,7 @@ function stageRow(stage) {
     effort.disabled = inactive;
     if (maxTokens) {
       maxTokens.disabled = inactive;
-      maxTokens.placeholder = inactive ? "" : "default: 16000";
+      maxTokens.placeholder = inactive ? "" : "no limit";
     }
     const api = backend() === "api";
     price.textContent = api && known

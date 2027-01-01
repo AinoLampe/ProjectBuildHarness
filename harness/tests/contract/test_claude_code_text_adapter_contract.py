@@ -158,13 +158,13 @@ def test_non_json_output_is_retried_then_succeeds() -> None:
     assert len(sleeps) == 1
 
 
-def test_timeout_is_retried_and_exhaustion_raises_adapter_error() -> None:
+def test_a_timeout_is_not_retried() -> None:
     runner = FakeRunner(subprocess.TimeoutExpired("claude", 1))
     sleeps: list[float] = []
-    with pytest.raises(AdapterError, match="3 attempts"):
+    with pytest.raises(AdapterError, match="timed out"):
         make(runner, sleeps).generate("hi", {})
-    assert len(runner.calls) == 3
-    assert len(sleeps) == 2
+    assert len(runner.calls) == 1
+    assert sleeps == []
 
 
 def test_nonzero_exit_without_envelope_is_transient() -> None:
@@ -243,7 +243,7 @@ def test_default_runner_passes_stdin_cwd_and_env(
     adapter = ClaudeCodeTextAdapter("opus", environ={"ANTHROPIC_API_KEY": "k", "X": "1"})
     adapter.generate("hello", {})
     assert seen["input"] == "hello"
-    assert seen["timeout"] == 600.0
+    assert seen["timeout"] == 3600.0
     env = seen["env"]
     assert isinstance(env, dict)
     assert "ANTHROPIC_API_KEY" not in env
