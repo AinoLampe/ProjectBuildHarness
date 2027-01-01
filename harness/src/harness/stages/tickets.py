@@ -7,21 +7,24 @@ renders the files, so the mandatory `### Epic`, `### Tests` and
 """
 
 import zipfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from harness.adapters.text import TextStageAdapter
-from harness.contracts import Epic, EpicPlan, TicketItem, TicketSet, parse_structured
+from harness.contracts import Epic, EpicPlan, TicketItem, TicketSet
 from harness.core.clock import Clock
 from harness.core.errors import EpicClosureError, StageError
 from harness.dag import TicketNode, check_references, edges_within, topological_order
 from harness.folder import ProjectFolder
-from harness.freeze import is_stale, read_frozen
+from harness.freeze import FrozenSpecContent, is_stale, read_frozen
 from harness.journal import DecisionRecord, record_decision
 from harness.phases import parse_phasing
-from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
+from harness.prompts import DEFAULT_TEMPLATE_VERSION
 from harness.stages.base import StageResult, declared_io_for
 from harness.stages.requirements import parse_requirement_lines
+from harness.stages.text_call import TextCall, with_rejection_feedback
 
 _NOT_PRODUCED = " — no such ticket was produced by this stage"
 
@@ -149,6 +152,31 @@ def _ids_text(ids: list[str]) -> str:
     return ", ".join(ids)
 
 
+def next_ticket_number(taken: Iterable[int]) -> str:
+    """The first number of the next free block of ten."""
+    return f"{(max(taken, default=0) // 10 + 1) * 10:03d}"
+
+
+def ticket_file(directory: Path, item: TicketItem) -> tuple[Path, str]:
+    return directory / f"{item.id}-{item.slug}.md", render_ticket_md(item)
+
+
+def check_inside(path: Path, root: Path, named: str) -> None:
+    """Refuse a file name that leads out of `root`, which `named` describes."""
+    if not path.resolve().is_relative_to(root.resolve()):
+        raise StageError(f"refusing to write ticket file outside {named}: {path}")
+
+
+def add_to_tickets_zip(
+    folder: ProjectFolder, mode: Literal["w", "a"], files: list[Path], epics: list[Path]
+) -> None:
+    with zipfile.ZipFile(folder.tickets_zip, mode) as archive:
+        for path in files:
+            archive.write(path, arcname=path.name)
+        for path in epics:
+            archive.write(path, arcname=f"epics/{path.name}")
+
+
 def render_ticket_md(item: TicketItem) -> str:
     """The ticket file: the model's prose, then the harness-rendered
     mandatory `### Epic`, optional `### Phase`, `### Tests` and
@@ -247,23 +275,133 @@ class TicketsStage:
         model_cls: type[M],
         feedback: str | None = None,
     ) -> M:
-        prompt = render_prompt(
-            template, self.prompt_version, variables, template_dir=self.template_dir
+        text = TextCall(adapter, self.prompt_version, self.template_dir)
+        prompt = with_rejection_feedback(text.render(template, variables), feedback)
+        return text.structured(template, prompt, files, model_cls)
+
+    def _plan_epics(
+        self,
+        adapter: TextStageAdapter,
+        variables: dict[str, str],
+        files: dict[str, str],
+        requirements_text: str,
+    ) -> EpicPlan:
+        """The epic plan, with one bounded re-ask for `must` requirements it
+        leaves uncovered, then fail loudly naming the ids (T-680)."""
+
+        def plan_with(feedback: str | None) -> EpicPlan:
+            return self._generate(adapter, "epic_plan", variables, files, EpicPlan, feedback)
+
+        plan = plan_with(self.regeneration_feedback)
+        uncovered = uncovered_must_requirements(plan, requirements_text)
+        if not uncovered:
+            return plan
+        plan = plan_with(
+            (self.regeneration_feedback + "\n\n" if self.regeneration_feedback else "")
+            + "Your epic plan leaves these `must` requirements uncovered: "
+            + ", ".join(uncovered)
+            + ". Every `must` requirement id must appear in the `requirement_ids` of at "
+            "least one epic."
         )
-        if feedback is not None:
-            prompt += (
-                f"\n\n## Human feedback from a rejected prior attempt — address it:\n{feedback}"
+        still = uncovered_must_requirements(plan, requirements_text)
+        if still:
+            raise StageError(
+                "the epic plan leaves `must` requirement(s) uncovered: " + ", ".join(still)
             )
+        return plan
 
-        def call(text: str) -> str:
-            return adapter.generate(
-                text,
-                files,
-                template_name=template,
-                template_version=self.prompt_version,
-            ).text
+    def _generate_tickets(
+        self,
+        adapter: TextStageAdapter,
+        plan: EpicPlan,
+        epic_order: list[str],
+        frozen: FrozenSpecContent,
+        project_state: str,
+    ) -> list[TicketItem]:
+        """The tickets of every epic, one model call per epic in build order."""
+        epics = {e.id: e for e in plan.epics}
+        overview = render_overview_md(plan, epic_order)
+        all_tickets: list[TicketItem] = []
+        taken_ids: set[str] = set()
+        for epic_id in epic_order:
+            epic = epics[epic_id]
+            earlier = (
+                "\n".join(f"- {t.id} ({t.epic}): {_one_line_goal(t.body)}" for t in all_tickets)
+                or "(none — this is the first epic)"
+            )
+            epic_file = render_epic_md(epic)
+            ticket_set = self._generate(
+                adapter,
+                "epic_tickets",
+                {
+                    "concept": frozen.concept_text,
+                    "guidelines": frozen.guidelines_text,
+                    "project_state": project_state,
+                    "overview": overview,
+                    "epic_id": epic.id,
+                    "epic_file": epic_file,
+                    "earlier_tickets": earlier,
+                    "next_ticket_number": next_ticket_number(int(i) for i in taken_ids),
+                },
+                {
+                    "concept.md": frozen.concept_text,
+                    "guidelines.md": frozen.guidelines_text,
+                    "project-state.md": project_state,
+                    "overview.md": overview,
+                    f"{epic.id}.md": epic_file,
+                },
+                TicketSet,
+            )
+            validate_epic_tickets(epic, ticket_set.tickets, taken_ids)
+            all_tickets.extend(ticket_set.tickets)
+        return all_tickets
 
-        return parse_structured(call(prompt), model_cls, re_ask=call, task=prompt)
+    def _write_files(
+        self,
+        folder: ProjectFolder,
+        plan: EpicPlan,
+        epic_order: list[str],
+        scoped: list[TicketItem],
+        deferred: list[TicketItem],
+    ) -> list[Path]:
+        """Write the overview, epics, tickets and `tickets.zip`; returns what
+        was written."""
+        epics = {e.id: e for e in plan.epics}
+        tickets_by_epic = {e: [t.id for t in scoped if t.epic == e] for e in epic_order}
+        # PBH-43: every file is rendered and checked before the first is written
+        overview_path = folder.spec_tickets_overview_md
+        overview = (overview_path, render_overview_md(plan, epic_order, tickets_by_epic))
+        epic_files = [
+            (
+                folder.spec_epic_md(epics[e].id, epics[e].slug),
+                render_epic_md(epics[e], tickets_by_epic[e]),
+            )
+            for e in epic_order
+        ]
+        ticket_files = [ticket_file(folder.spec_tickets_dir, t) for t in scoped]
+        # T-540: a deferred-phase ticket is archived, not discarded, so
+        # `harness phase --next` can promote it later without re-generating
+        # Stage 2 output.
+        deferred_files = [
+            ticket_file(folder.spec_tickets_deferred_phase_dir(t.phase or "unphased"), t)
+            for t in deferred
+        ]
+        for files, root in (
+            (ticket_files, folder.spec_tickets_dir),
+            (epic_files, folder.spec_tickets_epics_dir),
+            (deferred_files, folder.spec_tickets_deferred_dir),
+        ):
+            for path, _text in files:
+                check_inside(path, root, str(root))
+                if len(path.name.encode("utf-8")) > _MAX_FILE_NAME_BYTES:
+                    raise StageError(f"ticket file name is too long: {path.name}")
+
+        for path, text in (overview, *epic_files, *ticket_files, *deferred_files):
+            folder.write_text(path, text)
+        written = [overview_path, *(path for path, _ in ticket_files)]
+        epic_paths = [path for path, _ in epic_files]
+        add_to_tickets_zip(folder, "w", written, epic_paths)
+        return [*written, *epic_paths, *(path for path, _ in deferred_files), folder.tickets_zip]
 
     def run(self, folder: ProjectFolder, adapter: TextStageAdapter) -> StageResult:
         guard = declared_io_for(self, folder)
@@ -296,72 +434,9 @@ class TicketsStage:
         }
         if frozen.requirements_text:
             base_files["requirements-normalised.md"] = frozen.requirements_text
-        plan = self._generate(
-            adapter,
-            "epic_plan",
-            plan_variables,
-            base_files,
-            EpicPlan,
-            self.regeneration_feedback,
-        )
-        uncovered = uncovered_must_requirements(plan, frozen.requirements_text)
-        if uncovered:
-            # one bounded re-ask, then fail loudly naming the ids (T-680)
-            plan = self._generate(
-                adapter,
-                "epic_plan",
-                plan_variables,
-                base_files,
-                EpicPlan,
-                (self.regeneration_feedback + "\n\n" if self.regeneration_feedback else "")
-                + "Your epic plan leaves these `must` requirements uncovered: "
-                + ", ".join(uncovered)
-                + ". Every `must` requirement id must appear in the `requirement_ids` of at "
-                "least one epic.",
-            )
-            still = uncovered_must_requirements(plan, frozen.requirements_text)
-            if still:
-                raise StageError(
-                    "the epic plan leaves `must` requirement(s) uncovered: " + ", ".join(still)
-                )
+        plan = self._plan_epics(adapter, plan_variables, base_files, frozen.requirements_text)
         epic_order = validate_epic_plan(plan)
-        epics = {e.id: e for e in plan.epics}
-        overview_for_prompts = render_overview_md(plan, epic_order)
-
-        all_tickets: list[TicketItem] = []
-        taken_ids: set[str] = set()
-        for epic_id in epic_order:
-            epic = epics[epic_id]
-            earlier = (
-                "\n".join(f"- {t.id} ({t.epic}): {_one_line_goal(t.body)}" for t in all_tickets)
-                or "(none — this is the first epic)"
-            )
-            epic_file = render_epic_md(epic)
-            next_number = f"{(max((int(i) for i in taken_ids), default=0) // 10 + 1) * 10:03d}"
-            ticket_set = self._generate(
-                adapter,
-                "epic_tickets",
-                {
-                    "concept": frozen.concept_text,
-                    "guidelines": frozen.guidelines_text,
-                    "project_state": project_state,
-                    "overview": overview_for_prompts,
-                    "epic_id": epic.id,
-                    "epic_file": epic_file,
-                    "earlier_tickets": earlier,
-                    "next_ticket_number": next_number,
-                },
-                {
-                    "concept.md": frozen.concept_text,
-                    "guidelines.md": frozen.guidelines_text,
-                    "project-state.md": project_state,
-                    "overview.md": overview_for_prompts,
-                    f"{epic.id}.md": epic_file,
-                },
-                TicketSet,
-            )
-            validate_epic_tickets(epic, ticket_set.tickets, taken_ids)
-            all_tickets.extend(ticket_set.tickets)
+        all_tickets = self._generate_tickets(adapter, plan, epic_order, frozen, project_state)
 
         check_epic_closure(plan, all_tickets)
         scoped_tickets = filter_active_phase(all_tickets, active_phase)
@@ -369,59 +444,9 @@ class TicketsStage:
         scoped_ids = {t.id for t in scoped_tickets}
         deferred_tickets = [t for t in all_tickets if t.id not in scoped_ids]
 
-        tickets_by_epic: dict[str, list[str]] = {
-            epic_id: [t.id for t in scoped_tickets if t.epic == epic_id] for epic_id in epic_order
-        }
-        # PBH-43: every file is rendered and checked before the first is written
-        overview_path = folder.spec_tickets_overview_md
-        overview = (overview_path, render_overview_md(plan, epic_order, tickets_by_epic))
-        epic_files = [
-            (
-                folder.spec_epic_md(epics[e].id, epics[e].slug),
-                render_epic_md(epics[e], tickets_by_epic[e]),
-            )
-            for e in epic_order
-        ]
-        ticket_files = [
-            (folder.spec_tickets_dir / f"{t.id}-{t.slug}.md", render_ticket_md(t))
-            for t in scoped_tickets
-        ]
-        # T-540: a deferred-phase ticket is archived, not discarded, so
-        # `harness phase --next` can promote it later without re-generating
-        # Stage 2 output.
-        deferred_files = [
-            (
-                folder.spec_tickets_deferred_phase_dir(t.phase or "unphased")
-                / f"{t.id}-{t.slug}.md",
-                render_ticket_md(t),
-            )
-            for t in deferred_tickets
-        ]
-        for files, root in (
-            (ticket_files, folder.spec_tickets_dir),
-            (epic_files, folder.spec_tickets_epics_dir),
-            (deferred_files, folder.spec_tickets_deferred_dir),
-        ):
-            for path, _text in files:
-                if not path.resolve().is_relative_to(root.resolve()):
-                    raise StageError(f"refusing to write ticket file outside {root}: {path}")
-                if len(path.name.encode("utf-8")) > _MAX_FILE_NAME_BYTES:
-                    raise StageError(f"ticket file name is too long: {path.name}")
-
-        for path, text in (overview, *epic_files, *ticket_files, *deferred_files):
-            folder.write_text(path, text)
-        written = [overview_path, *(path for path, _ in ticket_files)]
-        epic_paths = [path for path, _ in epic_files]
-        deferred_written = [path for path, _ in deferred_files]
-
-        zip_path = folder.tickets_zip
-        with zipfile.ZipFile(zip_path, "w") as archive:
-            for path in written:
-                archive.write(path, arcname=path.name)
-            for path in epic_paths:
-                archive.write(path, arcname=f"epics/{path.name}")
-
-        outputs_written = [*written, *epic_paths, *deferred_written, zip_path]
+        outputs_written = self._write_files(
+            folder, plan, epic_order, scoped_tickets, deferred_tickets
+        )
         if dropped_edges:
             record_decision(
                 folder,

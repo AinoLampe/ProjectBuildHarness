@@ -4,7 +4,6 @@ the difference is accepted."""
 
 import re
 import shutil
-import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,7 +14,6 @@ from harness.contracts import (
     Proposal,
     TicketItem,
     TicketSet,
-    parse_structured,
 )
 from harness.core.clock import Clock
 from harness.core.errors import StageError
@@ -29,8 +27,15 @@ from harness.dag import (
 from harness.folder import ProjectFolder
 from harness.freeze import read_frozen
 from harness.journal import EscalationRecord, current_escalations, record_escalation
-from harness.prompts import render_prompt
-from harness.stages.tickets import render_epic_md, render_ticket_md, validate_epic_tickets
+from harness.stages.text_call import TextCall
+from harness.stages.tickets import (
+    add_to_tickets_zip,
+    check_inside,
+    next_ticket_number,
+    render_epic_md,
+    ticket_file,
+    validate_epic_tickets,
+)
 
 DRIFT = "drift"
 # run-level record saying that the confirmed tickets have been written
@@ -197,11 +202,10 @@ class GapTickets:
             or ""
         )
         numbers = [int(name[:3]) for name in self._existing("[0-9][0-9][0-9]-*.md")]
-        next_number = f"{(max(numbers, default=0) // 10 + 1) * 10:03d}"
         epic_file = render_epic_md(epic)
-        prompt = render_prompt(
+        text = TextCall(self.adapter, self.prompt_version, self.template_dir)
+        prompt = text.render(
             "epic_tickets",
-            self.prompt_version,
             {
                 "concept": frozen.concept_text,
                 "guidelines": frozen.guidelines_text,
@@ -212,33 +216,23 @@ class GapTickets:
                 "earlier_tickets": "\n".join(
                     f"- {name}" for name in self._existing("[0-9][0-9][0-9]-*.md")
                 ),
-                "next_ticket_number": next_number,
+                "next_ticket_number": next_ticket_number(numbers),
             },
-            template_dir=self.template_dir,
         )
         files = {"concept.md": frozen.concept_text, f"{epic.id}.md": epic_file}
-
-        def call(text: str) -> str:
-            return self.adapter.generate(
-                text, files, template_name="epic_tickets", template_version=self.prompt_version
-            ).text
-
-        tickets = parse_structured(call(prompt), TicketSet, re_ask=call, task=prompt).tickets
+        tickets = text.structured("epic_tickets", prompt, files, TicketSet).tickets
         existing = {f"{n:03d}" for n in numbers}
         validate_epic_tickets(epic, tickets, set(existing))
         _check_order(tickets, existing)
-        written: list[tuple[Path, str]] = []
+        written: list[Path] = []
         for ticket in tickets:
-            path = folder.spec_tickets_dir / f"{ticket.id}-{ticket.slug}.md"
-            if not path.resolve().is_relative_to(folder.spec_tickets_dir.resolve()):
-                raise StageError(f"refusing to write ticket file outside the tickets: {path}")
-            folder.write_text(path, render_ticket_md(ticket))
-            written.append((path, path.name))
+            path, content = ticket_file(folder.spec_tickets_dir, ticket)
+            check_inside(path, folder.spec_tickets_dir, "the tickets")
+            folder.write_text(path, content)
+            written.append(path)
         epic_path = folder.spec_epic_md(epic.id, epic.slug)
         folder.write_text(epic_path, render_epic_md(epic, [t.id for t in tickets]))
-        with zipfile.ZipFile(folder.tickets_zip, "a") as archive:
-            for path, name in [*written, (epic_path, f"epics/{epic_path.name}")]:
-                archive.write(path, arcname=name)
+        add_to_tickets_zip(folder, "a", written, [epic_path])
         return epic_id
 
     def _discard_leftovers(self, epic_id: str) -> None:

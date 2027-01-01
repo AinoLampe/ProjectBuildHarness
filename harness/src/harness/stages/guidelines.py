@@ -28,6 +28,7 @@ from harness.folder import ProjectFolder
 from harness.journal import DecisionRecord, record_decision
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.stages.base import StageResult, declared_io_for
+from harness.stages.text_call import TextCall, with_rejection_feedback
 
 
 def parse_consolidation(
@@ -141,11 +142,7 @@ class GuidelinesStage:
         guidelines_prompt = self._render(
             "guidelines", {"concept": concept_text, "project_state": project_state}
         )
-        if self.regeneration_feedback is not None:
-            guidelines_prompt += (
-                "\n\n## Human feedback from a rejected prior attempt — address it:\n"
-                f"{self.regeneration_feedback}"
-            )
+        guidelines_prompt = with_rejection_feedback(guidelines_prompt, self.regeneration_feedback)
         change = read_change(folder)
         kept = (
             change
@@ -176,22 +173,12 @@ class GuidelinesStage:
             "guidelines_consolidation", {"concept": concept_text, "guidelines": guidelines_text}
         )
         consolidation_files = {"concept.md": concept_text, "guidelines.md": guidelines_text}
-        consolidation_text = adapter.generate(
-            consolidation_prompt,
-            consolidation_files,
-            template_name="guidelines_consolidation",
-            template_version=self.prompt_version,
-        ).text
-
-        def _re_ask(followup: str) -> str:
-            return adapter.generate(
-                followup,
-                consolidation_files,
-                template_name="guidelines_consolidation",
-                template_version=self.prompt_version,
-            ).text
-
-        outcome = parse_consolidation(consolidation_text, re_ask=_re_ask, task=consolidation_prompt)
+        consolidate = TextCall(adapter, self.prompt_version).caller(
+            "guidelines_consolidation", consolidation_files
+        )
+        outcome = parse_consolidation(
+            consolidate(consolidation_prompt), re_ask=consolidate, task=consolidation_prompt
+        )
 
         if outcome.conflict_found:
             record_decision(

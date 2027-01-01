@@ -16,13 +16,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from harness.adapters.text import TextStageAdapter
-from harness.contracts import NormalisedRequirements, RequirementItem, parse_structured
+from harness.contracts import NormalisedRequirements, RequirementItem
 from harness.core.clock import Clock
 from harness.core.errors import StageError
 from harness.folder import ProjectFolder
 from harness.journal import DecisionRecord, record_decision
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.stages.base import StageResult, declared_io_for
+from harness.stages.text_call import TextCall, with_rejection_feedback
 
 _BULLET_RE = re.compile(r"^\s*(?:[-*+•]|\d+[.)])\s+")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z0-9\"“(\[])")
@@ -266,15 +267,26 @@ class RequirementsStage:
 
         if self.mode == "passthrough":
             model = passthrough_requirements(atoms)
-        else:
-            model = self._normalise_with_model(adapter, original, instructions, draft)
-        report = check_coverage(
-            atoms, model.requirements, draft_atoms=draft_atoms, unclassified=model.unclassified
-        )
-        if self.mode != "passthrough":
-            model, report = self._repair_once(
-                adapter, original, instructions, draft, atoms, draft_atoms, model, report
+            report = check_coverage(
+                atoms,
+                model.requirements,
+                draft_atoms=draft_atoms,
+                unclassified=model.unclassified,
             )
+        else:
+            prompt = self._prompt(original, instructions, draft)
+
+            def normalise(text: str) -> NormalisedRequirements:
+                return self._normalise(adapter, text, original, instructions, draft)
+
+            model = normalise(prompt)
+            report = check_coverage(
+                atoms,
+                model.requirements,
+                draft_atoms=draft_atoms,
+                unclassified=model.unclassified,
+            )
+            model, report = self._repair_once(normalise, prompt, atoms, draft_atoms, model, report)
             if not report.clean:
                 self._record_gap(report)
 
@@ -310,45 +322,29 @@ class RequirementsStage:
             },
             template_dir=self.template_dir,
         )
-        if self.regeneration_feedback is not None:
-            prompt += (
-                "\n\n## Human feedback from a rejected prior attempt — address it:\n"
-                f"{self.regeneration_feedback}"
-            )
-        return prompt
+        return with_rejection_feedback(prompt, self.regeneration_feedback)
 
-    def _call(
-        self, adapter: TextStageAdapter, original: str, instructions: str, draft: str | None
-    ) -> Callable[[str], str]:
+    def _normalise(
+        self,
+        adapter: TextStageAdapter,
+        prompt: str,
+        original: str,
+        instructions: str,
+        draft: str | None,
+    ) -> NormalisedRequirements:
         files = {"requirements.md": original}
         if instructions:
             files["instructions.md"] = instructions
         if draft is not None:
             files["draft-concept.md"] = draft
-
-        def call(text: str) -> str:
-            return adapter.generate(
-                text,
-                files,
-                template_name="requirements_normalise",
-                template_version=self.prompt_version,
-            ).text
-
-        return call
-
-    def _normalise_with_model(
-        self, adapter: TextStageAdapter, original: str, instructions: str, draft: str | None
-    ) -> NormalisedRequirements:
-        call = self._call(adapter, original, instructions, draft)
-        prompt = self._prompt(original, instructions, draft)
-        return parse_structured(call(prompt), NormalisedRequirements, re_ask=call, task=prompt)
+        return TextCall(adapter, self.prompt_version).structured(
+            "requirements_normalise", prompt, files, NormalisedRequirements
+        )
 
     def _repair_once(
         self,
-        adapter: TextStageAdapter,
-        original: str,
-        instructions: str,
-        draft: str | None,
+        normalise: Callable[[str], NormalisedRequirements],
+        prompt: str,
         atoms: list[str],
         draft_atoms: list[str],
         model: NormalisedRequirements,
@@ -358,14 +354,8 @@ class RequirementsStage:
         the first result — never a crash, never a silent drop."""
         if report.clean:
             return model, report
-        call = self._call(adapter, original, instructions, draft)
-        prompt = (
-            f"{self._prompt(original, instructions, draft)}\n\n{render_coverage_feedback(report)}"
-        )
         try:
-            repaired = parse_structured(
-                call(prompt), NormalisedRequirements, re_ask=call, task=prompt
-            )
+            repaired = normalise(f"{prompt}\n\n{render_coverage_feedback(report)}")
         except StageError:
             return model, report
         return repaired, check_coverage(
