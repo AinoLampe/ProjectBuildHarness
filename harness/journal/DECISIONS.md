@@ -253,7 +253,7 @@
 - **Resolution:** `config_store.py` rewrites only the text of the edited keys, at the positions PyYAML reports; no new dependency
 - **Reasoning:** `ruamel.yaml` moves comments when keys are added or removed and reads YAML 1.2, while `load_config` reads 1.1. Splicing keeps every untouched byte, and the result is parsed with the harness's own parser before it is written
 
-## 2026-10 — PBH-108
+## 2027-01-01 — PBH-108
 - **Resolution:** supersedes the T-200 entry above: `run_review_gate` and
   `run_epic_review` are synchronous; there is no `asyncio` in the stages.
 - **Reasoning:** every caller waited for them with `asyncio.run`, and v0 runs
