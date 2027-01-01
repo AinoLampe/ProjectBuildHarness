@@ -94,6 +94,8 @@ class ScriptedReviewer:
         self.objective_results_calls.append(objective_results)
         self.review_calls.append((ticket, diff_paths, criteria, objective_results, prompt))
         if not self._script:
+            if self._repeat_last:
+                raise IndexError("no verdict was scripted for this review")
             return review_result(passed=True)
         if self._repeat_last and len(self._script) == 1:
             return self._script[0]

@@ -2,7 +2,6 @@
 
 import json
 from datetime import UTC, datetime
-from functools import partial
 from pathlib import Path
 
 from harness.concept_change import change_path, read_change
@@ -11,10 +10,7 @@ from harness.folder import ProjectFolder
 from harness.journal import read_decisions
 from harness.stages.guidelines import GuidelinesStage
 from tests.fakes.fake_guidelines import with_checks
-from tests.fakes.fake_text import FakeTextAdapter
-from tests.fakes.fake_text import gen as _gen
-
-gen = partial(_gen, input_tokens=1, output_tokens=1)
+from tests.fakes.fake_text import FakeTextAdapter, gen
 
 
 def no_conflict_json() -> str:

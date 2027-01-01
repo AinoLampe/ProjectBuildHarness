@@ -18,77 +18,23 @@ from harness.folder import ProjectFolder
 from harness.gates import ApprovalRequest, GateResponse
 from harness.journal import GateOutcome, read_progress, read_run_log, record_gate_outcome
 from harness.orchestrator import Orchestrator
+from tests.fakes.configs import CONFIG_YAML
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
-from tests.fakes.fake_guidelines import with_checks
 from tests.fakes.fake_inspector import FakeInspector, inspect_result
-from tests.fakes.fake_interview import ALL_READY_JSON, NO_BLOCKING_JSON, auto_answers
+from tests.fakes.fake_interview import ALL_READY_JSON, auto_answers
 from tests.fakes.fake_reviewer import AlwaysPassReviewer, review_result
 from tests.fakes.fake_text import FakeTextAdapter
 from tests.fakes.fake_tickets import single_epic_script, ticket_json, tickets_result
 from tests.fakes.pipeline import setup_orchestrator
 from tests.fakes.sandbox import ScriptedSandbox
-
-FIXED = datetime(2026, 1, 1, tzinfo=UTC)
-
-NO_BLOCKING = NO_BLOCKING_JSON
-
-READY_CONCEPT = """# Concept
-
-## Components
-A, B.
-
-## Data Model
-User.
-
-## External Interfaces
-REST.
-
-## Technology Stack
-Python.
-
-## Data and Control Flows
-Flow.
-
-## Phasing
-No phasing is needed for this project.
-"""
-
-GUIDELINES_TEXT = with_checks("# Guidelines\n\nBest practices.")
-CONSOLIDATION_NO_CONFLICT = (
-    '{"conflict_found": false, "conflict": null, "resolution": null, "revised_concept": null}'
+from tests.fakes.scripts import (
+    CONSOLIDATION_NO_CONFLICT,
+    GUIDELINES_TEXT,
+    NO_BLOCKING,
+    READY_CONCEPT,
 )
 
-CONFIG_YAML = """
-project:
-  name: test-project
-  root: .
-  requirements: requirements.md
-
-models:
-  concept:    { provider: anthropic, model: claude-opus-4-8 }
-  guidelines: { provider: anthropic, model: claude-sonnet-4-6 }
-  tickets:    { provider: anthropic, model: claude-opus-4-8 }
-  implement:  { agent: claude-code,  model: claude-sonnet-4-6 }
-  review:     { agent: claude-code,  model: claude-opus-4-8 }
-
-gates:
-  requirements: auto_approve
-  concept: auto_approve
-  guidelines: auto_approve
-  tickets: auto_approve
-  phase_boundary: stop
-
-budget:
-  max_usd_per_run: 1000
-  warn_at_usd: 900
-
-requirements:
-  mode: passthrough
-
-implementation:
-  epics:
-    acceptance_tests: false
-"""
+FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def test_full_sequence_runs_end_to_end_with_fakes(tmp_path: Path) -> None:

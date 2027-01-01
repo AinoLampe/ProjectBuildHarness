@@ -26,7 +26,6 @@ from tests.fakes.fake_reviewer import UnitReviewer
 from tests.fakes.fake_text import FakeTextAdapter
 from tests.fakes.projects import make_project
 from tests.fakes.scripts import FIXED
-from tests.fakes.scripts import FIXED as FIXED_CLOCK
 from tests.fakes.stages import make_parallel_stage as make_stage
 
 
@@ -76,7 +75,7 @@ def test_agent_calls_are_logged_and_counted_and_the_next_one_is_not_started(
     tmp_path: Path, role: str
 ) -> None:
     folder, guard, agent = ProjectFolder(tmp_path), _guard(), _Agent()
-    args = {"model": "m", "folder": folder, "clock": FIXED_CLOCK, "guard": guard}
+    args = {"model": "m", "folder": folder, "clock": FIXED, "guard": guard}
     implementer = _RecordingCodingAdapter(inner=agent, **args)  # type: ignore[arg-type]
     reviewer = _RecordingReviewerAdapter(inner=agent, **args)  # type: ignore[arg-type]
     inspector = _RecordingInspector(inner=agent, **args)  # type: ignore[arg-type]
@@ -106,7 +105,7 @@ def test_a_text_call_that_exceeds_the_budget_is_in_the_run_log(tmp_path: Path) -
         model="claude-opus-4-8",
         stage="concept",
         folder=folder,
-        clock=FIXED_CLOCK,
+        clock=FIXED,
         max_output_tokens=1,
     )
 
@@ -198,7 +197,7 @@ def test_a_cut_off_text_answer_is_logged_and_counted(tmp_path: Path) -> None:
         model="claude-opus-4-8",
         stage="concept",
         folder=folder,
-        clock=FIXED_CLOCK,
+        clock=FIXED,
         max_output_tokens=1_000,
     )
 

@@ -30,12 +30,20 @@ class ScriptedSandbox(Sandbox):
         super().__init__(root=root)
         self.commands: list[list[str]] = []
         self.exit_codes = exit_codes or {}
-        self.red_pytest_runs = red_pytest_runs
-        self.red_e2e_runs = red_e2e_runs
+        # how many runs are still to fail; shared with the copies of `for_root`
+        self._red = {"pytest": red_pytest_runs, "e2e": red_e2e_runs}
         self.red_pending_tests = red_pending_tests
 
+    @property
+    def red_e2e_runs(self) -> int:
+        return self._red["e2e"]
+
+    @red_e2e_runs.setter
+    def red_e2e_runs(self, runs: int) -> None:
+        self._red["e2e"] = runs
+
     def for_root(self, root: Path, *, read_only: Sequence[Path] = ()) -> "ScriptedSandbox":
-        other = copy.copy(self)  # the same script and the same list of commands
+        other = copy.copy(self)  # shares the script and the list of commands
         other._root = root.resolve()
         return other
 
@@ -43,14 +51,14 @@ class ScriptedSandbox(Sandbox):
         self.commands.append(command)
         tool = command[0]
         if tool == "pytest":
-            if self.red_pytest_runs > 0:
-                self.red_pytest_runs -= 1
+            if self._red["pytest"] > 0:
+                self._red["pytest"] -= 1
                 return CommandResult(exit_code=1, stdout="1 failed", stderr="")
             path = command[1] if len(command) == 2 else ""
             if path.startswith("spec/tickets/epics/") and self.red_pending_tests:
                 return CommandResult(exit_code=1, stdout="1 failed (expected)", stderr="")
-            if path.startswith("tests/e2e/") and self.red_e2e_runs > 0:
-                self.red_e2e_runs -= 1
+            if path.startswith("tests/e2e/") and self._red["e2e"] > 0:
+                self._red["e2e"] -= 1
                 return CommandResult(exit_code=1, stdout="e2e failed", stderr="")
         return CommandResult(exit_code=self.exit_codes.get(tool, 0), stdout=f"{tool} ok", stderr="")
 
