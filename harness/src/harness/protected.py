@@ -16,6 +16,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
+from harness.core.names import numbered
 from harness.tree import is_harness_spec_entry
 
 _DIRS = ("spec", "journal")
@@ -189,10 +190,11 @@ class Protected:
                 target = staging.joinpath(*parts[: index + 1])
                 target.parent.mkdir(parents=True, exist_ok=True)
                 # something below it may have been moved there already
-                number = 1
-                while os.path.lexists(target):
-                    number += 1
-                    target = target.with_name(f"{part}-{number}")
+                target = next(
+                    free
+                    for free in map(target.with_name, numbered(part))
+                    if not os.path.lexists(free)
+                )
                 _make_deletable(current)
                 shutil.move(current, target)
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -204,10 +206,11 @@ class Protected:
             staging.rmdir()
             return None
         try:
-            number, target = 1, keep
-            while os.path.lexists(target):
-                number += 1
-                target = keep.with_name(f"{keep.name}-{number}")
+            target = next(
+                free
+                for free in map(keep.with_name, numbered(keep.name))
+                if not os.path.lexists(free)
+            )
             # no link between the journal and the copies: it could lead anywhere
             journal = keep.parents[2]
             expected = journal.resolve() / target.relative_to(journal)

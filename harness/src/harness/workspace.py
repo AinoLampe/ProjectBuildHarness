@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from harness.core.errors import HarnessError
+from harness.core.names import numbered
 from harness.tree import is_harness_spec_entry
 
 INTEGRATION_BRANCH = "harness/integration"
@@ -28,14 +29,14 @@ ESCALATED_BRANCH_PREFIX = "harness/escalated-"
 PENDING_BRANCH_PREFIX = "harness/pending-"
 # finished work nobody will merge any more; never deleted (PBH-69)
 HELD_BACK_BRANCH_PREFIX = "harness/held-back-"
+# what tools write while they run: never committed, and no reason to keep a worktree
+_CACHES = ("__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache")
 _EXCLUDED = (
     "journal/",
-    "__pycache__/",
+    f"{_CACHES[0]}/",
     ".venv/",
     "node_modules/",
-    ".pytest_cache/",
-    ".ruff_cache/",
-    ".mypy_cache/",
+    *(f"{name}/" for name in _CACHES[1:]),
 )
 # what the harness writes itself; not the user's unfinished work (PBH-59)
 _HARNESS_DIRS = re.compile(r"(journal|tests/e2e/E\d{2})/")
@@ -121,10 +122,8 @@ class Workspace:
 
     # -- git helpers ---------------------------------------------------------
 
-    def git(
-        self, *args: str, cwd: Path | None = None, check: bool = True, strip: bool = True
-    ) -> str:
-        completed = subprocess.run(  # fixed argv, never a shell string
+    def _run(self, args: Sequence[str], cwd: Path | None) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # fixed argv, never a shell string
             ["git", *_GIT_IDENTITY, *args],
             cwd=cwd or self.root,
             capture_output=True,
@@ -132,6 +131,11 @@ class Workspace:
             errors="replace",
             check=False,
         )
+
+    def git(
+        self, *args: str, cwd: Path | None = None, check: bool = True, strip: bool = True
+    ) -> str:
+        completed = self._run(args, cwd)
         if check and completed.returncode != 0:
             raise WorkspaceError(
                 f"git {' '.join(args)} failed ({completed.returncode}): "
@@ -142,17 +146,7 @@ class Workspace:
         return completed.stdout.strip() if strip else completed.stdout
 
     def _git_ok(self, *args: str, cwd: Path | None = None) -> bool:
-        return (
-            subprocess.run(
-                ["git", *_GIT_IDENTITY, *args],
-                cwd=cwd or self.root,
-                capture_output=True,
-                encoding="utf-8",
-                errors="replace",
-                check=False,
-            ).returncode
-            == 0
-        )
+        return self._run(args, cwd).returncode == 0
 
     def head(self, cwd: Path | None = None) -> str:
         return self.git("rev-parse", "HEAD", cwd=cwd)
@@ -367,20 +361,21 @@ class Workspace:
         `harness/escalated-<slug>[-n]`, which `cleanup_stale` never deletes —
         so a user can still merge an escalated unit by hand. An existing branch
         is never overwritten (PBH-56). Returns the name."""
-        if session.path.exists():
-            self.git("worktree", "remove", "--force", str(session.path), check=False)
-            self.git("worktree", "prune", check=False)
-            if session.path.exists():
-                _rmtree(session.path)
-        base = f"{ESCALATED_BRANCH_PREFIX}{unit_slug(session.unit_id)}"
+        self._remove_worktree(session.path)
         commit = self.git("rev-parse", session.branch)
-        kept, number = base, 1
-        while self._git_ok("rev-parse", "--verify", "-q", f"refs/heads/{kept}"):
-            if self.git("rev-parse", f"refs/heads/{kept}") == commit:
-                self.git("branch", "-D", session.branch)  # this work is kept already
-                return kept
-            number += 1
-            kept = f"{base}-{number}"
+
+        def exists(name: str) -> bool:
+            return self._git_ok("rev-parse", "--verify", "-q", f"refs/heads/{name}")
+
+        # the first name that is free, or whose branch has this work already
+        kept = next(
+            name
+            for name in numbered(f"{ESCALATED_BRANCH_PREFIX}{unit_slug(session.unit_id)}")
+            if not exists(name) or self.git("rev-parse", f"refs/heads/{name}") == commit
+        )
+        if exists(kept):
+            self.git("branch", "-D", session.branch)  # this work is kept already
+            return kept
         self.git("branch", "-m", session.branch, kept)
         return kept
 
@@ -438,24 +433,18 @@ class Workspace:
         """Remove the session's worktree. If files in it are not committed
         (ignored ones, or secrets such as `.env`), it is moved aside instead, out of
         the reach of later runs."""
-        if session.path.exists():
-            if self._has_uncommitted_files(session.path):
-                aside = self.worktrees_dir.parent / f"{self.worktrees_dir.name}-held-back"
-                aside.mkdir(parents=True, exist_ok=True)
-                target, number = aside / session.path.name, 1
-                while target.exists():
-                    number += 1
-                    target = aside / f"{session.path.name}-{number}"
-                shutil.move(session.path, target)
-                self._tell(
-                    f"{session.unit_id}: its worktree has files that are not committed; it was "
-                    f"moved to {target}"
-                )
-            else:
-                self.git("worktree", "remove", "--force", str(session.path), check=False)
-                if session.path.exists():
-                    _rmtree(session.path)
-        self.git("worktree", "prune", check=False)
+        if session.path.exists() and self._has_uncommitted_files(session.path):
+            aside = self.worktrees_dir.parent / f"{self.worktrees_dir.name}-held-back"
+            aside.mkdir(parents=True, exist_ok=True)
+            target = next(
+                aside / name for name in numbered(session.path.name) if not (aside / name).exists()
+            )
+            shutil.move(session.path, target)
+            self._tell(
+                f"{session.unit_id}: its worktree has files that are not committed; it was "
+                f"moved to {target}"
+            )
+        self._remove_worktree(session.path)
 
     def _has_uncommitted_files(self, worktree: Path) -> bool:
         listing = self.git(
@@ -466,9 +455,9 @@ class Workspace:
             cwd=worktree,
             strip=False,
         )
-        caches = {"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
         return any(
-            not (worktree / name.rstrip("/")).is_symlink() and not caches & set(Path(name).parts)
+            not (worktree / name.rstrip("/")).is_symlink()
+            and not set(_CACHES) & set(Path(name).parts)
             for name in listing.split("\0")
             if name
         )
@@ -503,11 +492,7 @@ class Workspace:
     def held_back_name(self, unit_id: str) -> str:
         """A free branch name for held-back work that is set aside."""
         base = f"{HELD_BACK_BRANCH_PREFIX}{unit_slug(unit_id)}"
-        name, number = base, 1
-        while self.has_branch(name):
-            number += 1
-            name = f"{base}-{number}"
-        return name
+        return next(name for name in numbered(base) if not self.has_branch(name))
 
     def hold_back(self, unit_id: str, commit: str) -> str:
         """Keep `commit` on a held-back branch of its own; returns its name."""
@@ -543,12 +528,16 @@ class Workspace:
         if self._git_ok("rev-parse", "--verify", "-q", branch):
             self.git("branch", "-D", branch)
 
-    def _discard(self, path: Path, branch: str) -> None:
+    def _remove_worktree(self, path: Path) -> None:
+        """Remove the worktree at `path`, if there is one, and git's record of it."""
         if path.exists():
             self.git("worktree", "remove", "--force", str(path), check=False)
+            if path.exists():  # not a registered worktree any more, plain leftover
+                _rmtree(path)
         self.git("worktree", "prune", check=False)
-        if path.exists():  # not a registered worktree any more, plain leftover
-            _rmtree(path)
+
+    def _discard(self, path: Path, branch: str) -> None:
+        self._remove_worktree(path)
         if self._git_ok("rev-parse", "--verify", "-q", branch):
             self.git("branch", "-D", branch)
 
@@ -558,21 +547,8 @@ class Workspace:
         """Merge `unit_branch` into the (integration-based) merge worktree
         without committing; returns the conflicted paths (empty = clean). The
         project root and the integration branch are not touched."""
-        completed = subprocess.run(
-            [
-                "git",
-                *_GIT_IDENTITY,
-                "merge",
-                "--no-commit",
-                "--no-ff",
-                "-q",
-                unit_branch,
-            ],
-            cwd=merge_session.path,
-            capture_output=True,
-            encoding="utf-8",
-            errors="replace",
-            check=False,
+        completed = self._run(
+            ["merge", "--no-commit", "--no-ff", "-q", unit_branch], merge_session.path
         )
         conflicts = self.conflicted_files(merge_session)
         if completed.returncode != 0 and not conflicts:
@@ -625,10 +601,7 @@ class Workspace:
         self.git("worktree", "prune", check=False)
         if self.worktrees_dir.is_dir():
             for entry in sorted(self.worktrees_dir.iterdir()):
-                self.git("worktree", "remove", "--force", str(entry), check=False)
-                if entry.exists():
-                    _rmtree(entry)
-        self.git("worktree", "prune", check=False)
+                self._remove_worktree(entry)
         removed: list[str] = []
         listing = self.git("for-each-ref", "--format=%(refname:short)", "refs/heads/harness/")
         for branch in listing.splitlines():
@@ -639,6 +612,4 @@ class Workspace:
 
 
 def _rmtree(path: Path) -> None:
-    import shutil
-
     shutil.rmtree(path, ignore_errors=True)
