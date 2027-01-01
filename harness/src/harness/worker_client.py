@@ -28,7 +28,7 @@ class Worker:
     def __init__(self, command: Sequence[str], on_message: Callable[[Message], None]) -> None:
         self._on_message = on_message
         self._write_lock = threading.Lock()
-        self._process = subprocess.Popen(  # noqa: S603 -- our own interpreter
+        self._process = subprocess.Popen(  # our own interpreter
             list(command),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

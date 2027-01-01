@@ -40,7 +40,7 @@ _ACTIONS = {
 def _escalated(tmp_path: Path) -> tuple[ImplementStage, ProjectFolder]:
     stage, folder = make_stage(tmp_path, ScriptedReviewer([_AGAIN]), max_rounds=1)
     with pytest.raises(EscalationRequired):
-        stage.run(folder, coding(ScriptedRun(agent_ok("t"))), "")
+        stage.run(folder, coding(ScriptedRun(agent_ok("t"))))
     return stage, folder
 
 
@@ -58,7 +58,7 @@ def test_closing_the_only_blocker_finishes_without_another_round(
     stage, _ = make_stage_from(folder, reviewer, stage)
     agent = coding()
 
-    stage.run(folder, agent, "")
+    stage.run(folder, agent)
 
     assert _t010(agent) == []
     assert "T-010" not in reviewer.tickets
@@ -84,7 +84,7 @@ def test_other_decisions_instruct_implementer_and_reviewer(tmp_path: Path, actio
     stage, _ = make_stage_from(folder, reviewer, stage)
     agent = coding(ScriptedRun(agent_ok("again")))
 
-    stage.run(folder, agent, "")
+    stage.run(folder, agent)
 
     assert escalation.resolution in _t010(agent)[0]
     prompt = reviewer.prompts[reviewer.tickets.index("T-010")]
@@ -111,7 +111,7 @@ def test_a_closed_finding_raised_again_does_not_escalate_again(tmp_path: Path) -
     stage.sandbox.run = _once_red  # type: ignore[method-assign]
     agent = coding(ScriptedRun(agent_ok("again")))
 
-    stage.run(folder, agent, "")
+    stage.run(folder, agent)
 
     # a failed check cannot be waived: the unit had to be implemented again
     assert len(_t010(agent)) == 1
@@ -146,7 +146,7 @@ def test_the_epic_reviewer_gets_the_decision(tmp_path: Path, mode: str) -> None:
 def test_a_failed_check_cannot_be_waived(tmp_path: Path) -> None:
     stage, folder = make_stage(tmp_path, ScriptedReviewer([]), max_rounds=1, red_pytest_runs=1)
     with pytest.raises(EscalationRequired):
-        stage.run(folder, coding(ScriptedRun(agent_ok("t"))), "")
+        stage.run(folder, coding(ScriptedRun(agent_ok("t"))))
 
     choose_proposal(folder, "T-010", _ACTIONS["waive"], FrozenClock(FIXED).now())
 
@@ -186,6 +186,6 @@ def test_a_decision_does_not_finish_an_edited_ticket(tmp_path: Path) -> None:
     stage, _ = make_stage_from(folder, ScriptedReviewer([]), stage)
     agent = coding(ScriptedRun(agent_ok("again")))
 
-    stage.run(folder, agent, "")
+    stage.run(folder, agent)
 
     assert len(_t010(agent)) == 1

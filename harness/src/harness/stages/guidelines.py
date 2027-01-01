@@ -134,9 +134,7 @@ class GuidelinesStage:
         ).text
         return retry, extract_check_commands(retry)
 
-    def run(
-        self, folder: ProjectFolder, adapter: TextStageAdapter, rendered_prompt: str
-    ) -> StageResult:
+    def run(self, folder: ProjectFolder, adapter: TextStageAdapter) -> StageResult:
         guard = declared_io_for(self, folder)
         concept_text = guard.read_text(folder.spec_concept_md) or ""
         project_state = guard.read_text(folder.spec_project_state_md) or ""

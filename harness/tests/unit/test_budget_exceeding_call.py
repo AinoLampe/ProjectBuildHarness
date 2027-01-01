@@ -151,7 +151,7 @@ def test_a_parallel_session_starts_no_call_after_another_exceeded_the_budget(
     )
 
     with pytest.raises(BudgetExceeded):
-        stage.run(folder, _RecordingCodingAdapter(inner=Implementer(), **args), rendered_prompt="")  # type: ignore
+        stage.run(folder, _RecordingCodingAdapter(inner=Implementer(), **args))  # type: ignore
 
     assert "T-020" not in reviews and "T-010" not in reviews
     assert guard.total_spent_usd == 11.0
@@ -182,7 +182,7 @@ def test_a_budget_stop_while_merging_keeps_the_other_finished_units(tmp_path: Pa
     )
 
     with pytest.raises(BudgetExceeded, match="T-020"):
-        make_stage(folder, version, max_sessions=3).run(folder, agent, rendered_prompt="")
+        make_stage(folder, version, max_sessions=3).run(folder, agent)
 
     assert sorted(entry.ticket for entry in read_progress(folder)) == ["T-010", "T-030"]
 

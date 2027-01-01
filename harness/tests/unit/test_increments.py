@@ -209,7 +209,7 @@ def test_single_policy_instruction_is_rendered_into_the_concept_prompt(tmp_path:
         "single",
         [NO_BLOCKING_QUESTIONS, READY_CONCEPT, NO_BLOCKING_QUESTIONS, ALL_READY_JSON],
     )
-    stage.run(folder, adapter, "")
+    stage.run(folder, adapter)
     write_prompt = adapter.calls[1][0]
     assert "Declare **no** phasing" in write_prompt
     assert (
@@ -231,7 +231,7 @@ def test_single_policy_re_asks_exactly_once_when_the_concept_declares_phases(
             READY_CONCEPT,
         ],
     )
-    stage.run(folder, adapter, "")
+    stage.run(folder, adapter)
     assert adapter.templates[-1][0] == "concept_revise"
     assert "single-phase" in adapter.calls[-1][0]
     assert len(adapter.calls) == 5
@@ -253,7 +253,7 @@ def test_single_policy_raises_when_the_concept_is_still_phased_after_the_re_ask(
         ],
     )
     with pytest.raises(StageError, match="single"):
-        stage.run(folder, adapter, "")
+        stage.run(folder, adapter)
 
 
 def test_concept_decides_keeps_the_v0_phasing_behaviour(tmp_path: Path) -> None:
@@ -262,6 +262,6 @@ def test_concept_decides_keeps_the_v0_phasing_behaviour(tmp_path: Path) -> None:
         "concept_decides",
         [NO_BLOCKING_QUESTIONS, READY_CONCEPT_WITH_PHASING, NO_BLOCKING_QUESTIONS, ALL_READY_JSON],
     )
-    stage.run(folder, adapter, "")
+    stage.run(folder, adapter)
     assert "phase-1" in (folder.read_text(folder.spec_phasing_yaml) or "")
     assert "Evaluate whether the requirements imply phasing" in adapter.calls[1][0]

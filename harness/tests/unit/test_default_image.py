@@ -164,6 +164,6 @@ def test_the_implementation_stage_runs_with_the_default_sandbox(tmp_path: Path) 
     writes = {"src/app/__init__.py": module, "tests/test_one.py": test}
     agent = FakeCodingAgent([ScriptedRun(agent_ok(), writes=writes), ScriptedRun(agent_ok())])
 
-    stage.run(folder, agent, "")
+    stage.run(folder, agent)
 
     assert {e.ticket for e in read_progress(folder)} >= {"T-010", "T-020", "E01::close"}

@@ -90,7 +90,7 @@ def test_two_epic_run_follows_the_unit_order_and_activates_tests_at_the_gate(
     reviewer = UnitReviewer(sandbox)
     agent = FakeCodingAgent(two_epic_script())
 
-    make_stage(folder, version, sandbox, reviewer).run(folder, agent, "")
+    make_stage(folder, version, sandbox, reviewer).run(folder, agent)
 
     assert [e.ticket for e in read_progress(folder)] == [
         "E01::acceptance-test",
@@ -136,7 +136,7 @@ def test_pending_tests_are_only_ever_run_as_the_baseline_and_never_by_ticket_gat
     folder, version = write_project(tmp_path)
     sandbox = epic_sandbox(folder.root)
     make_stage(folder, version, sandbox, UnitReviewer(sandbox)).run(
-        folder, FakeCodingAgent(two_epic_script()), ""
+        folder, FakeCodingAgent(two_epic_script())
     )
 
     commands = sandbox.commands
@@ -157,9 +157,7 @@ def test_the_final_pass_runs_the_regression_net_once_before_the_reviewer(tmp_pat
     folder, version = write_project(tmp_path)
     sandbox = epic_sandbox(folder.root)
     reviewer = UnitReviewer(sandbox)
-    make_stage(folder, version, sandbox, reviewer).run(
-        folder, FakeCodingAgent(two_epic_script()), ""
-    )
+    make_stage(folder, version, sandbox, reviewer).run(folder, FakeCodingAgent(two_epic_script()))
 
     start = reviewer.command_counts[reviewer.calls.index("E02::close")]
     final = reviewer.command_counts[reviewer.calls.index("__final_acceptance__")]
@@ -174,7 +172,7 @@ def test_a_green_baseline_is_a_major_finding_in_the_reviewer_prompt(tmp_path: Pa
     agent = FakeCodingAgent([run_of("tests", **{TEST_E01: "def test_x():\n    pass\n"})])
 
     with pytest.raises(EscalationRequired):
-        make_stage(folder, version, sandbox, reviewer, max_rounds=1).run(folder, agent, "")
+        make_stage(folder, version, sandbox, reviewer, max_rounds=1).run(folder, agent)
 
     assert "F-OBJ-B1" in reviewer.prompts[0]
     assert "does not test the epic" in reviewer.prompts[0]
@@ -192,7 +190,7 @@ def test_missing_acceptance_test_files_are_a_blocking_objective_finding(tmp_path
     agent = FakeCodingAgent([run_of("forgot to write anything")])
 
     with pytest.raises(EscalationRequired):
-        make_stage(folder, version, sandbox, reviewer, max_rounds=1).run(folder, agent, "")
+        make_stage(folder, version, sandbox, reviewer, max_rounds=1).run(folder, agent)
 
     assert reviewer.calls == []  # objective red: no reviewer turn
     findings = read_rounds(folder, "E01::acceptance-test")[0].findings.findings
@@ -207,7 +205,7 @@ def test_a_red_epic_gate_runs_the_close_dialogue_until_green(tmp_path: Path) -> 
     script.insert(3, run_of("fixed the e2e failure"))  # the E01::close round
     agent = FakeCodingAgent(script)
 
-    make_stage(folder, version, sandbox, reviewer).run(folder, agent, "")
+    make_stage(folder, version, sandbox, reviewer).run(folder, agent)
 
     close_prompt = agent.calls[3][1]
     assert "epic gate of epic E01 did not pass" in close_prompt
@@ -231,7 +229,7 @@ def test_epic_gate_exhaustion_escalates_with_proposals_and_resume_restarts_at_th
     stage = make_stage(folder, version, sandbox, reviewer, max_rounds=1)
 
     with pytest.raises(EscalationRequired):
-        stage.run(folder, agent, "")
+        stage.run(folder, agent)
 
     escalation = latest_escalation_for(folder, "E01::close")
     assert escalation is not None and escalation.kind == "epic_gate"
@@ -251,7 +249,7 @@ def test_epic_gate_exhaustion_escalates_with_proposals_and_resume_restarts_at_th
             run_of("t030"),
         ]
     )
-    stage.run(folder, resumed_agent, "")
+    stage.run(folder, resumed_agent)
 
     assert len(resumed_agent.calls) == 2  # E02's units only: E01's tickets were not redone
     assert "E01::close" in {e.ticket for e in read_progress(folder)}
@@ -263,7 +261,7 @@ def test_status_shows_each_epics_acceptance_state_and_proposals(tmp_path: Path) 
     sandbox = epic_sandbox(folder.root, red_e2e_runs=99)
     stage = make_stage(folder, version, sandbox, UnitReviewer(sandbox), max_rounds=1)
     with pytest.raises(EscalationRequired):
-        stage.run(folder, FakeCodingAgent(two_epic_script()[:3] + [run_of("x")]), "")
+        stage.run(folder, FakeCodingAgent(two_epic_script()[:3] + [run_of("x")]))
 
     out = CliRunner().invoke(app, ["status", "--project", str(tmp_path)]).output
 
@@ -280,7 +278,7 @@ def test_acceptance_tests_off_means_no_units_one_decision_and_a_full_suite_gate(
     reviewer = UnitReviewer(sandbox)
     agent = FakeCodingAgent([run_of("t010"), run_of("t020"), run_of("t030")])
 
-    make_stage(folder, version, sandbox, reviewer, acceptance=False).run(folder, agent, "")
+    make_stage(folder, version, sandbox, reviewer, acceptance=False).run(folder, agent)
 
     units = [e.ticket for e in read_progress(folder)]
     assert not any("acceptance-test" in u for u in units)
@@ -310,7 +308,7 @@ def test_resume_skips_recorded_units_and_reruns_an_unrecorded_gate(tmp_path: Pat
         ]
     )
 
-    make_stage(folder, version, sandbox, reviewer).run(folder, agent, "")
+    make_stage(folder, version, sandbox, reviewer).run(folder, agent)
 
     assert len(agent.calls) == 2  # nothing of E01's recorded units was redone
     assert reviewer.calls[0] == "E01::close"  # the unrecorded gate unit is re-run first

@@ -115,7 +115,7 @@ def test_the_stage_writes_spec_checks_yaml_from_the_block(tmp_path: Path) -> Non
     folder = guidelines_folder(tmp_path)
     adapter = FakeTextAdapter(script=[gen(f"# G\n\n{NODE_BLOCK}\n"), no_conflict()])
 
-    result = GuidelinesStage(folder=folder, clock=FrozenClock(FIXED)).run(folder, adapter, "")
+    result = GuidelinesStage(folder=folder, clock=FrozenClock(FIXED)).run(folder, adapter)
 
     assert folder.spec_checks_yaml in result.outputs_written
     written = yaml.safe_load(folder.spec_checks_yaml.read_text(encoding="utf-8"))
@@ -129,7 +129,7 @@ def test_a_missing_block_is_re_asked_once_and_the_repair_is_used(tmp_path: Path)
         script=[gen("# G, no block"), gen(with_checks("# G2")), no_conflict()]
     )
 
-    GuidelinesStage(folder=folder, clock=FrozenClock(FIXED)).run(folder, adapter, "")
+    GuidelinesStage(folder=folder, clock=FrozenClock(FIXED)).run(folder, adapter)
 
     assert "no fenced YAML block" in adapter.calls[1][0]
     assert folder.spec_guidelines_md.read_text(encoding="utf-8").startswith("# G2")
@@ -141,7 +141,7 @@ def test_a_block_that_stays_invalid_after_the_re_ask_raises(tmp_path: Path) -> N
     adapter = FakeTextAdapter(script=[gen("# G"), gen("# G again"), no_conflict()])
 
     with pytest.raises(StageError):
-        GuidelinesStage(folder=folder, clock=FrozenClock(FIXED)).run(folder, adapter, "")
+        GuidelinesStage(folder=folder, clock=FrozenClock(FIXED)).run(folder, adapter)
 
     assert len(adapter.calls) == 2  # exactly one re-ask
     assert not folder.spec_checks_yaml.exists()
@@ -414,7 +414,7 @@ def test_the_implement_stage_runs_the_frozen_declared_commands(tmp_path: Path) -
     )
     agent = FakeCodingAgent([ScriptedRun(agent_ok("done")), ScriptedRun(agent_ok("ok"))])
 
-    stage.run(folder, agent, "")
+    stage.run(folder, agent)
 
     assert ["npm", "test", "--", "tests/test_x.py"] in sandbox.commands
     assert ["npm", "run", "lint"] in sandbox.commands
@@ -427,7 +427,7 @@ def test_a_pre_t700_freeze_keeps_the_python_defaults(tmp_path: Path) -> None:
     stage, folder = stage_with_checks(tmp_path, sandbox, CapturingReviewer())
     agent = FakeCodingAgent([ScriptedRun(agent_ok("done")), ScriptedRun(agent_ok("ok"))])
 
-    stage.run(folder, agent, "")
+    stage.run(folder, agent)
 
     assert ["pytest", "tests/test_x.py"] in sandbox.commands
     assert ["ruff", "check", "."] in sandbox.commands
@@ -453,7 +453,7 @@ def test_tests_and_sources_both_reach_the_reviewer_but_journal_and_spec_writes_d
         ]
     )
 
-    stage.run(folder, agent, "")
+    stage.run(folder, agent)
 
     seen = {p.relative_to(tmp_path).as_posix() for p in reviewer.diff_paths["T-010"]}
     assert {"src/x.py", "tests/test_x.py"} <= seen
@@ -469,7 +469,7 @@ def test_a_round_that_changes_nothing_reports_an_empty_changed_set(tmp_path: Pat
     stage, folder = stage_with_checks(tmp_path, ScriptedSandbox(tmp_path), reviewer)
     agent = FakeCodingAgent([ScriptedRun(agent_ok("nothing to do")), ScriptedRun(agent_ok("ok"))])
 
-    stage.run(folder, agent, "")
+    stage.run(folder, agent)
 
     assert reviewer.diff_paths["T-010"] == []
 

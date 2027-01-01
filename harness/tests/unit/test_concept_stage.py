@@ -42,7 +42,7 @@ def test_concept_stage_emits_exactly_its_declared_outputs(tmp_path: Path) -> Non
         ask_user=lambda _q: pytest.fail("should not be asked"),
     )
 
-    result = stage.run(folder, adapter, rendered_prompt="")
+    result = stage.run(folder, adapter)
 
     assert set(result.outputs_written) == {
         folder.spec_open_questions_md,
@@ -83,7 +83,7 @@ def test_concept_stage_round_cap_exhaustion_records_documented_assumptions(tmp_p
         ask_user=recording_answers(asked),
     )
 
-    result = stage.run(folder, adapter, rendered_prompt="")
+    result = stage.run(folder, adapter)
 
     assert len(asked) == 2  # the user gets exactly max_rounds opportunities (T-350)
     assert result.outputs_written  # terminated, did not loop forever
@@ -111,7 +111,7 @@ def test_concept_stage_self_review_can_re_enter_the_loop(tmp_path: Path) -> None
         ask_user=recording_answers(asked, "resolved"),
     )
 
-    stage.run(folder, adapter, rendered_prompt="")
+    stage.run(folder, adapter)
 
     assert [round_.part for round_ in asked] == ["self_review"]
     concept_text = folder.spec_concept_md.read_text(encoding="utf-8")
@@ -134,7 +134,7 @@ def test_concept_stage_input_is_only_requirements_and_instructions(tmp_path: Pat
     stage = ConceptStage(
         phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=auto_answers
     )
-    stage.run(folder, adapter, rendered_prompt="")
+    stage.run(folder, adapter)
 
     for _prompt, files in adapter.calls:
         assert "guidelines.md" not in files
@@ -160,7 +160,7 @@ def test_concept_stage_with_no_phasing_needed(tmp_path: Path) -> None:
     stage = ConceptStage(
         phasing_policy="concept_decides", folder=folder, max_rounds=3, ask_user=auto_answers
     )
-    stage.run(folder, adapter, rendered_prompt="")
+    stage.run(folder, adapter)
 
     phasing = folder.spec_phasing_yaml.read_text(encoding="utf-8")
     assert "phases: []" in phasing

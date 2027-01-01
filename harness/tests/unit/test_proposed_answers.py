@@ -141,7 +141,7 @@ def test_the_chosen_text_and_the_proposals_reach_the_next_prompt(tmp_path: Path)
         ItemDecision(id="Q-2", decision="defer"),
     ]
 
-    make_stage(folder, scripted_answers(answered)).run(folder, adapter, "")
+    make_stage(folder, scripted_answers(answered)).run(folder, adapter)
 
     second = adapter.calls[1][0]
     assert "- Q-1: JWT" in second

@@ -35,7 +35,7 @@ from harness.contracts import (
     Severity,
     parse_structured,
 )
-from harness.core.clock import Clock
+from harness.core.clock import Clock, archive_stamp
 from harness.core.errors import AgentCallFailed, BudgetExceeded, EscalationRequired, StageError
 from harness.dag import (
     TicketNode,
@@ -1971,9 +1971,7 @@ class ImplementStage:
         clear_pending_merge(self.folder, ticket)
         return None
 
-    def run(
-        self, folder: ProjectFolder, adapter: CodingAgentAdapter, rendered_prompt: str
-    ) -> StageResult:
+    def run(self, folder: ProjectFolder, adapter: CodingAgentAdapter) -> StageResult:
         guard = declared_io_for(self, folder)
         if is_stale(folder, self.frozen_version):
             raise StageError(
@@ -2077,7 +2075,7 @@ class ImplementStage:
         self._rebuilt = built_units(folder) | outdated
         for epic in epic_specs:
             if acceptance_unit_id(epic.id) in outdated:
-                stamp = self.clock.now().strftime("%Y%m%dT%H%M%SZ")
+                stamp = archive_stamp(self.clock.now())
                 set_aside_tests(folder, epic.id, folder.spec_invalidated_dir / f"edited-{stamp}")
         completed = set(state.completed) - outdated
         ask_old_answers_again(folder, self.clock.now(), done=completed, basis=self._decision_key)

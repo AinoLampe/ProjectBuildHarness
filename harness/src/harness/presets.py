@@ -5,7 +5,6 @@ without the `project` section. Built-in presets ship with the package and are
 read-only; the user's own are stored in the user's config folder.
 """
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass
@@ -18,6 +17,7 @@ import yaml
 from harness.config import HarnessConfig, validate_config
 from harness.config_store import Change, InvalidChanges
 from harness.core.errors import HarnessError
+from harness.core.hashing import sha256_text
 from harness.file_store import fingerprint, read_bytes, write_unchanged_since
 
 BUILTIN_DIR = Path(__file__).parent / "builtin_presets"
@@ -38,7 +38,7 @@ class PresetError(HarnessError):
     pass
 
 
-class PresetExists(PresetError):  # noqa: N818 -- reads as what happened
+class PresetExists(PresetError):  # reads as what happened
     """A user preset of this name exists and overwriting was not requested."""
 
 
@@ -184,7 +184,7 @@ def _file_name(name: str) -> str:
     """A safe file name: it can never lead out of the presets folder, and two
     names never share one."""
     slug = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:40] or "preset"
-    digest = hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+    digest = sha256_text(name)[:8]
     return f"{slug}-{digest}.yaml"
 
 

@@ -32,7 +32,7 @@ def test_stage_input_is_concept_only_no_brainstorming_history_reaches_it(
     adapter = FakeTextAdapter(script=[gen(with_checks()), gen(no_conflict_json())])
     stage = GuidelinesStage(folder=folder, clock=FrozenClock(FIXED))
 
-    stage.run(folder, adapter, rendered_prompt="")
+    stage.run(folder, adapter)
 
     for _prompt, files in adapter.calls:
         assert "open-questions.md" not in files
@@ -50,7 +50,7 @@ def test_stage_emits_guidelines_and_leaves_concept_untouched_on_no_conflict(
     )
     stage = GuidelinesStage(folder=folder, clock=FrozenClock(FIXED))
 
-    result = stage.run(folder, adapter, rendered_prompt="")
+    result = stage.run(folder, adapter)
 
     assert folder.spec_guidelines_md.read_text(encoding="utf-8") == with_checks(
         "# Guidelines\n\nbest practices"
@@ -78,7 +78,7 @@ def test_the_no_conflicts_found_prose_no_longer_mismatches_the_bool(tmp_path: Pa
     adapter = FakeTextAdapter(script=[gen(with_checks()), gen(consolidation)])
     stage = GuidelinesStage(folder=folder, clock=FrozenClock(FIXED))
 
-    stage.run(folder, adapter, rendered_prompt="")
+    stage.run(folder, adapter)
 
     assert read_decisions(folder) == []
 
@@ -98,7 +98,7 @@ def test_conflict_resolves_concept_first_and_logs_to_decisions(tmp_path: Path) -
     adapter = FakeTextAdapter(script=[gen(with_checks()), gen(consolidation_json)])
     stage = GuidelinesStage(folder=folder, clock=FrozenClock(FIXED))
 
-    result = stage.run(folder, adapter, rendered_prompt="")
+    result = stage.run(folder, adapter)
 
     decisions = read_decisions(folder)
     assert len(decisions) == 1
@@ -128,7 +128,7 @@ def test_conflict_without_revision_leaves_concept_unchanged_but_still_logs(
     adapter = FakeTextAdapter(script=[gen(with_checks()), gen(consolidation_json)])
     stage = GuidelinesStage(folder=folder, clock=FrozenClock(FIXED))
 
-    stage.run(folder, adapter, rendered_prompt="")
+    stage.run(folder, adapter)
 
     assert folder.spec_concept_md.read_text(encoding="utf-8") == "# Concept v1"
     assert len(read_decisions(folder)) == 1
@@ -143,7 +143,7 @@ def test_unparseable_consolidation_re_asks_once_then_succeeds(tmp_path: Path) ->
     )
     stage = GuidelinesStage(folder=folder, clock=FrozenClock(FIXED))
 
-    stage.run(folder, adapter, rendered_prompt="")
+    stage.run(folder, adapter)
 
     assert len(adapter.calls) == 3  # guidelines + failed consolidation + one re-ask
     assert read_decisions(folder) == []

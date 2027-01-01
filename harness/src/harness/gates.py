@@ -7,10 +7,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from harness.config import GatePolicy
 from harness.core.errors import GateRejected
 
 GateDecision = Literal["approve", "edit", "reject"]
-GatePolicy = Literal["interactive", "auto_approve"]
 
 
 @dataclass(frozen=True)
@@ -60,9 +60,3 @@ def apply_gate(request: ApprovalRequest, *, policy: GatePolicy, io: GateIO) -> s
         return response.edited_artifact if response.edited_artifact is not None else artifact
 
     raise GateRejected(response.feedback or "gate rejected with no feedback given")
-
-
-def phase_boundary_should_stop(policy: Literal["stop"]) -> bool:
-    """`phase_boundary: stop` halts the pipeline after the active phase,
-    awaiting a go-ahead (concept §6.3, §11)."""
-    return policy == "stop"

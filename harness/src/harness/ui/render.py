@@ -1,7 +1,6 @@
 """Documents for the approval page (PBH-34). Their text comes from a model, so
 it is rendered without raw HTML and without images, on the server."""
 
-import difflib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -10,6 +9,7 @@ from markdown_it import MarkdownIt
 from markdown_it.renderer import RendererProtocol
 from markdown_it.token import Token
 
+from harness.file_store import unified
 from harness.folder import ProjectFolder
 
 _OVERVIEW = "000-overview.md"
@@ -37,10 +37,7 @@ def html(text: str) -> str:
 
 
 def diff(before: str, after: str) -> str:
-    lines = difflib.unified_diff(
-        before.splitlines(), after.splitlines(), "before", "after", lineterm=""
-    )
-    return "\n".join(lines)
+    return unified(before, after, "before", "after")
 
 
 def tickets(project: Path) -> list[dict[str, str]]:

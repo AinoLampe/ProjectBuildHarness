@@ -62,7 +62,7 @@ def scrubbed_env(environ: Mapping[str, str] | None = None) -> dict[str, str]:
     return {k: v for k, v in source.items() if k not in API_CREDENTIAL_ENV_VARS}
 
 
-class UsageLimitReached(AdapterError):  # noqa: N818 -- name fixed by the ticket
+class UsageLimitReached(AdapterError):  # name fixed by the ticket
     """The subscription's rate limit (`kind="rate"`, short, retryable) or usage
     window limit (`kind="usage"`, e.g. the 5-hour window) was hit. `resets_at`
     is the CLI-reported reset time when it gave one."""

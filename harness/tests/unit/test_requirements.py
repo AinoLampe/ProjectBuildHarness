@@ -224,7 +224,7 @@ def test_model_mode_normalises_three_bullets_with_one_call(tmp_path: Path) -> No
     stage, folder = stage_for(tmp_path)
     adapter = FakeTextAdapter(script=[reply(normalised_json(three_items()))])
 
-    stage.run(folder, adapter, "")
+    stage.run(folder, adapter)
 
     assert len(adapter.calls) == 1
     assert adapter.templates[0][0] == "requirements_normalise"
@@ -239,7 +239,7 @@ def test_model_mode_normalises_three_bullets_with_one_call(tmp_path: Path) -> No
 def test_the_original_requirements_file_is_never_modified(tmp_path: Path) -> None:
     stage, folder = stage_for(tmp_path)
     before = folder.requirements_md.read_bytes()
-    stage.run(folder, FakeTextAdapter(script=[reply(normalised_json(three_items()))]), "")
+    stage.run(folder, FakeTextAdapter(script=[reply(normalised_json(three_items()))]))
     assert folder.requirements_md.read_bytes() == before
 
 
@@ -251,7 +251,7 @@ def test_a_gap_triggers_exactly_one_re_ask_naming_the_atom_and_the_repair_is_use
         script=[reply(normalised_json(three_items()[:2])), reply(normalised_json(three_items()))]
     )
 
-    stage.run(folder, adapter, "")
+    stage.run(folder, adapter)
 
     assert len(adapter.calls) == 2
     assert "Data must be stored in Postgres." in adapter.calls[1][0]
@@ -269,7 +269,7 @@ def test_a_gap_that_survives_the_re_ask_is_shown_and_recorded_not_dropped(tmp_pa
         ]
     )
 
-    stage.run(folder, adapter, "")
+    stage.run(folder, adapter)
 
     assert len(adapter.calls) == 2  # exactly one re-ask, no loop
     text = folder.read_text(folder.spec_requirements_normalised_md) or ""
@@ -286,7 +286,7 @@ def test_an_invented_requirement_is_flagged_unsourced_after_the_re_ask(tmp_path:
         script=[reply(normalised_json(invented)), reply(normalised_json(invented))]
     )
 
-    stage.run(folder, adapter, "")
+    stage.run(folder, adapter)
 
     assert "R-004" in adapter.calls[1][0]
     text = folder.read_text(folder.spec_requirements_normalised_md) or ""
@@ -300,7 +300,7 @@ def test_an_unparseable_re_ask_keeps_the_first_result_without_crashing(tmp_path:
         script=[reply(normalised_json(three_items()[:2])), reply("nope"), reply("still nope")]
     )
 
-    stage.run(folder, adapter, "")
+    stage.run(folder, adapter)
 
     text = folder.read_text(folder.spec_requirements_normalised_md) or ""
     assert "## Not classified — please check" in text
@@ -311,7 +311,7 @@ def test_passthrough_mode_makes_no_adapter_call(tmp_path: Path) -> None:
     stage, folder = stage_for(tmp_path, mode="passthrough")
     adapter = FakeTextAdapter(script=[])
 
-    stage.run(folder, adapter, "")
+    stage.run(folder, adapter)
 
     assert adapter.calls == []
     text = folder.read_text(folder.spec_requirements_normalised_md) or ""
@@ -328,7 +328,7 @@ def test_a_draft_concept_yields_items_with_draft_sources(tmp_path: Path) -> None
     ]
     adapter = FakeTextAdapter(script=[reply(normalised_json(items))])
 
-    stage.run(folder, adapter, "")
+    stage.run(folder, adapter)
 
     assert len(adapter.calls) == 1  # grounded in the draft: no re-ask
     assert "The gateway terminates TLS." in adapter.calls[0][0]
@@ -507,7 +507,7 @@ def test_the_survey_prompt_uses_the_normalised_text(tmp_path: Path) -> None:
     (tmp_path / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
     inspector = FakeInspector([inspect_result()])
 
-    SurveyStage(folder=folder, clock=FrozenClock(FIXED), mode="existing").run(folder, inspector, "")
+    SurveyStage(folder=folder, clock=FrozenClock(FIXED), mode="existing").run(folder, inspector)
 
     assert "**R-001**" in inspector.prompts[0]
     assert "raw original words" not in inspector.prompts[0]

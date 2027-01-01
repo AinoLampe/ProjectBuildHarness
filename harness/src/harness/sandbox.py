@@ -9,10 +9,11 @@ a concept §20 open item.
 
 Two network policies (T-740): test commands run with the instance policy
 (`network`, offline by default); the coding agent runs with `agent_network`
-(full access by default, as it needs its API), through `run_agent`, when it is opted in to
-run inside the container. The agent's credential reaches the container by
-name only (`docker run -e KEY`): Docker reads the value from the host
-environment, so it never appears in the argv, a log line or an error message.
+(full access by default, as it needs its API), which the adapter passes to
+`build_docker_command` when the agent is opted in to run inside the container.
+The agent's credential reaches the container by name only (`docker run -e KEY`):
+Docker reads the value from the host environment, so it never appears in the
+argv, a log line or an error message.
 """
 
 import os
@@ -253,15 +254,6 @@ class Sandbox:
         be blocked by one hung command (T-380); on expiry the container is
         removed and the result fails with `TIMEOUT_EXIT_CODE` and a reason."""
         return self._execute(self.build_docker_command(command), command, timeout_s)
-
-    def run_agent(
-        self, argv: list[str], *, env: list[str] | None = None, timeout_s: float | None = None
-    ) -> CommandResult:
-        """Run the coding agent's own process inside the container with the
-        `agent_network` policy and the named environment variables passed
-        through (T-740). Test-execution commands never use this path."""
-        docker_command = self.build_docker_command(argv, network=self._agent_network, env=env)
-        return self._execute(docker_command, argv, timeout_s)
 
     def _execute(
         self, docker_command: list[str], command: list[str], timeout_s: float | None

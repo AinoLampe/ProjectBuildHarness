@@ -58,7 +58,7 @@ def run_stage(
     folder, version = setup_frozen_project(tmp_path, phasing_yaml=phasing_yaml)
     adapter = FakeTextAdapter(script=list(script))
     TicketsStage(folder=folder, frozen_version=version, clock=FrozenClock(FIXED)).run(
-        folder, adapter, rendered_prompt=""
+        folder, adapter
     )
     return folder, adapter
 
@@ -175,7 +175,7 @@ def test_a_ticket_without_tests_is_re_asked_once_then_fails(tmp_path: Path) -> N
     adapter = FakeTextAdapter(script=[plan_result(epic_json()), bad, bad])
     stage = TicketsStage(folder=folder, frozen_version=version, clock=FrozenClock(FIXED))
     with pytest.raises(StageError, match="TicketSet"):
-        stage.run(folder, adapter, rendered_prompt="")
+        stage.run(folder, adapter)
     assert len(adapter.calls) == 3  # plan + the ticket call + exactly one bounded re-ask
 
 
@@ -235,7 +235,7 @@ def test_regeneration_feedback_reaches_the_epic_plan_call(tmp_path: Path) -> Non
         frozen_version=version,
         clock=FrozenClock(FIXED),
         regeneration_feedback="fewer, bigger epics",
-    ).run(folder, adapter, rendered_prompt="")
+    ).run(folder, adapter)
     assert "fewer, bigger epics" in adapter.calls[0][0]
 
 
@@ -246,7 +246,7 @@ def test_reads_the_frozen_spec_not_a_live_copy(tmp_path: Path) -> None:
         script=[plan_result(epic_json()), tickets_result(ticket_json("010", "a"))]
     )
     TicketsStage(folder=folder, frozen_version=version, clock=FrozenClock(FIXED)).run(
-        folder, adapter, rendered_prompt=""
+        folder, adapter
     )
     for _prompt, files in adapter.calls:
         assert files["concept.md"] == "# Concept"
@@ -261,4 +261,4 @@ def test_stale_frozen_version_is_rejected(tmp_path: Path) -> None:
     adapter = FakeTextAdapter(script=[plan_result(epic_json())])
     stage = TicketsStage(folder=folder, frozen_version=old_version, clock=FrozenClock(FIXED))
     with pytest.raises(StageError, match="superseded"):
-        stage.run(folder, adapter, rendered_prompt="")
+        stage.run(folder, adapter)

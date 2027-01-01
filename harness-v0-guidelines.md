@@ -89,7 +89,7 @@ harness/
 - **The frozen spec is immutable.** Once `freeze.py` snapshots the spec, nothing
   rewrites it. Downstream stages read the frozen copy by hash.
 - **Determinism is injected, not assumed.** Clock, UUID, and any randomness are
-  passed in (or behind a small `Clock`/`IdGen` interface) so behavior is
+  passed in (or behind a small `Clock` interface) so behavior is
   reproducible and tests are stable.
 - **Explicit over implicit.** No module-level mutable globals; config is passed
   in, not re-read ad hoc. Errors are raised as specific, typed exceptions, not

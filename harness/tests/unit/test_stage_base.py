@@ -17,10 +17,10 @@ class _FakeStage:
         self.inputs: list[Path] = [folder.requirements_md]
         self.outputs: list[Path] = [folder.spec_concept_md]
 
-    def run(self, folder: ProjectFolder, adapter: Any, rendered_prompt: str) -> StageResult:
+    def run(self, folder: ProjectFolder, adapter: Any) -> StageResult:
         guard = declared_io_for(self, folder)
         requirements = guard.read_text(folder.requirements_md)
-        guard.write_text(folder.spec_concept_md, f"# Concept\n\n{requirements}\n{rendered_prompt}")
+        guard.write_text(folder.spec_concept_md, f"# Concept\n\n{requirements}\n")
         return StageResult(outputs_written=[folder.spec_concept_md])
 
 
@@ -36,7 +36,7 @@ def test_stage_run_produces_declared_outputs(tmp_path: Path) -> None:
     folder.write_text(folder.requirements_md, "build a thing")
     stage = _FakeStage(folder)
 
-    result = stage.run(folder, adapter=None, rendered_prompt="prompt text")
+    result = stage.run(folder, adapter=None)
 
     assert result.outputs_written == [folder.spec_concept_md]
     assert "build a thing" in folder.spec_concept_md.read_text(encoding="utf-8")

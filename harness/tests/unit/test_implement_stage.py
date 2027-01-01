@@ -39,7 +39,7 @@ def test_tickets_run_in_build_order(tmp_path: Path) -> None:
     stage = make_stage(folder, version)
     stage.reviewer = reviewer
 
-    stage.run(folder, coding_agent, rendered_prompt="")
+    stage.run(folder, coding_agent)
 
     prompts = [prompt for _workdir, prompt in coding_agent.calls]
     assert prompts[0].count("T-010") >= 1
@@ -68,7 +68,7 @@ def test_retry_then_success(tmp_path: Path) -> None:
     stage = make_stage(folder, version, max_review_rounds=3)
     stage.reviewer = reviewer
 
-    stage.run(folder, coding_agent, rendered_prompt="")
+    stage.run(folder, coding_agent)
 
     # ticket T-010 took 2 attempts before passing
     assert reviewer.calls.count("T-010") == 2
@@ -86,7 +86,7 @@ def test_retry_budget_exhaustion_escalates_and_stops(tmp_path: Path) -> None:
     stage.reviewer = reviewer
 
     with pytest.raises(EscalationRequired):
-        stage.run(folder, coding_agent, rendered_prompt="")
+        stage.run(folder, coding_agent)
 
     # only T-010 was attempted (2 = max_review_rounds); T-020 never reached
     assert reviewer.calls == ["T-010", "T-010"]
@@ -111,7 +111,7 @@ def test_crash_and_resume_skips_completed_tickets(tmp_path: Path) -> None:
     stage = make_stage(folder, version)
     stage.reviewer = reviewer
 
-    stage.run(folder, coding_agent, rendered_prompt="")
+    stage.run(folder, coding_agent)
 
     assert len(coding_agent.calls) == 1  # only T-020's implementation
     assert reviewer.calls == ["T-020", "E01::close", "__final_acceptance__"]
@@ -142,7 +142,7 @@ def test_final_acceptance_pass_surfaces_drift(tmp_path: Path) -> None:
     stage = make_stage(folder, version)
     stage.reviewer = reviewer
 
-    result = stage.run(folder, coding_agent, rendered_prompt="")
+    result = stage.run(folder, coding_agent)
 
     assert result.blocking_questions
     assert "drift" in result.blocking_questions[0].lower()
@@ -158,7 +158,7 @@ def test_stale_frozen_version_is_rejected(tmp_path: Path) -> None:
     coding_agent = FakeCodingAgent(script=[])
 
     with pytest.raises(StageError, match="superseded"):
-        stage.run(folder, coding_agent, rendered_prompt="")
+        stage.run(folder, coding_agent)
 
 
 def test_reviewer_receives_the_real_changed_files_not_a_static_src_dir(tmp_path: Path) -> None:
@@ -175,7 +175,7 @@ def test_reviewer_receives_the_real_changed_files_not_a_static_src_dir(tmp_path:
     stage = make_stage(folder, version)
     stage.reviewer = reviewer
 
-    stage.run(folder, coding_agent, rendered_prompt="")
+    stage.run(folder, coding_agent)
 
     # T-010's gate saw only module_a.py, not "everything in src/" (T-520)
     t010_paths = reviewer.diff_paths_calls[0]
@@ -213,7 +213,7 @@ def test_declared_test_scope_runs_pytest_scoped_not_the_whole_suite(tmp_path: Pa
         reviewer=reviewer,
     )
 
-    stage.run(folder, coding_agent, rendered_prompt="")
+    stage.run(folder, coding_agent)
 
     pytest_commands = [cmd for cmd in sandbox.commands if cmd[0] == "pytest"]
     # one scoped run for T-010's own gate, one full run at the end (T-520)
@@ -257,7 +257,7 @@ def test_final_full_suite_failure_after_all_gates_pass_raises(tmp_path: Path) ->
     sandbox.run = flaky_run  # type: ignore[method-assign]
 
     with pytest.raises(StageError, match="final full-suite"):
-        stage.run(folder, coding_agent, rendered_prompt="")
+        stage.run(folder, coding_agent)
 
 
 def test_a_ticket_with_an_open_escalation_is_never_re_attempted(tmp_path: Path) -> None:
@@ -279,7 +279,7 @@ def test_a_ticket_with_an_open_escalation_is_never_re_attempted(tmp_path: Path) 
     stage = make_stage(folder, version)
 
     with pytest.raises(EscalationRequired, match="open escalation"):
-        stage.run(folder, coding_agent, rendered_prompt="")
+        stage.run(folder, coding_agent)
 
     assert coding_agent.calls == []
 
@@ -310,7 +310,7 @@ def test_resolving_an_escalation_injects_the_answer_and_gets_a_fresh_retry_budge
     stage = make_stage(folder, version, max_review_rounds=2)
     stage.reviewer = reviewer
 
-    stage.run(folder, coding_agent, rendered_prompt="")
+    stage.run(folder, coding_agent)
 
     # T-010 got a fresh attempt (not immediately blocked) with the human's
     # answer folded into its bootstrap prompt
@@ -332,7 +332,7 @@ def test_parallel_mode_records_a_journal_decision(tmp_path: Path) -> None:
     coding_agent = FakeCodingAgent(
         script=[ScriptedRun(result=make_agent_result()) for _ in range(3)]
     )
-    stage.run(folder, coding_agent, rendered_prompt="")
+    stage.run(folder, coding_agent)
     conflicts = [d.conflict for d in read_decisions(folder)]
     assert any("parallel_implementation_enabled" in c for c in conflicts)
 
@@ -349,5 +349,5 @@ def test_sequential_mode_records_no_parallel_decision(tmp_path: Path) -> None:
     coding_agent = FakeCodingAgent(
         script=[ScriptedRun(result=make_agent_result()) for _ in range(3)]
     )
-    stage.run(folder, coding_agent, rendered_prompt="")
+    stage.run(folder, coding_agent)
     assert not any("parallel" in d.conflict for d in read_decisions(folder))

@@ -3,7 +3,7 @@
 import pytest
 
 from harness.core.errors import GateRejected
-from harness.gates import ApprovalRequest, GateResponse, apply_gate, phase_boundary_should_stop
+from harness.gates import ApprovalRequest, GateResponse, apply_gate
 
 
 def request(text: str) -> ApprovalRequest:
@@ -48,10 +48,6 @@ def test_auto_approve_proceeds_without_calling_io() -> None:
     result = apply_gate(request("artifact-v1"), policy="auto_approve", io=io)
     assert result == "artifact-v1"
     assert calls == []
-
-
-def test_phase_boundary_stop_policy_halts() -> None:
-    assert phase_boundary_should_stop("stop") is True
 
 
 def test_io_is_injected_so_no_real_terminal_is_needed() -> None:

@@ -6,7 +6,6 @@ import functools
 import threading
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, cast
@@ -275,43 +274,6 @@ def spend_by_stage(entries: list[RunLogEntry]) -> dict[str, float]:
     for entry in entries:
         totals[entry.stage] = totals.get(entry.stage, 0.0) + entry.estimated_cost_usd
     return totals
-
-
-@dataclass(frozen=True)
-class TemplateStats:
-    """Aggregate call count, token usage, and spend for one (template,
-    version) pair — the primitive prompt A/B comparison is built on
-    (T-560)."""
-
-    calls: int
-    input_tokens: int
-    output_tokens: int
-    cost_usd: float
-
-
-def calls_by_template(entries: list[RunLogEntry]) -> dict[tuple[str, str], TemplateStats]:
-    """Group `entries` by `(prompt_template, prompt_version)`, in first-seen
-    order (T-560) — the same template used across two prompt versions
-    produces two separate keys, so a caller can compare them directly."""
-    grouped: dict[tuple[str, str], TemplateStats] = {}
-    for entry in entries:
-        key = (entry.prompt_template, entry.prompt_version)
-        existing = grouped.get(key)
-        if existing is None:
-            grouped[key] = TemplateStats(
-                calls=1,
-                input_tokens=entry.input_tokens,
-                output_tokens=entry.output_tokens,
-                cost_usd=entry.estimated_cost_usd,
-            )
-        else:
-            grouped[key] = TemplateStats(
-                calls=existing.calls + 1,
-                input_tokens=existing.input_tokens + entry.input_tokens,
-                output_tokens=existing.output_tokens + entry.output_tokens,
-                cost_usd=existing.cost_usd + entry.estimated_cost_usd,
-            )
-    return grouped
 
 
 @_serialised

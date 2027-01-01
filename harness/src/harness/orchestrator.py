@@ -4,7 +4,6 @@ sequences stages and applies, *around* each one, model routing, prompt
 rendering, gates, recording, and budget tracking.
 """
 
-import hashlib
 import shutil
 import time
 from collections.abc import Callable, Generator, Sequence
@@ -44,7 +43,7 @@ from harness.concept_change import (
 )
 from harness.config import HarnessConfig, ModelRoute
 from harness.contracts import InterviewAnswers, InterviewRound
-from harness.core.clock import Clock
+from harness.core.clock import Clock, archive_stamp
 from harness.core.errors import (
     AdapterError,
     AgentCallFailed,
@@ -55,6 +54,7 @@ from harness.core.errors import (
     SandboxSetupError,
     StageError,
 )
+from harness.core.hashing import sha256_bytes, sha256_text
 from harness.drift import ADD_TICKETS, GapTickets, is_open, latest_drift
 from harness.folder import ProjectFolder, content_hash
 from harness.freeze import freeze_spec, latest_version, read_frozen
@@ -118,16 +118,6 @@ class OrchestratorResult:
 
 def _ignore_stage(_stage: str, _event: str) -> None:
     return None
-
-
-def _sha256_bytes_file(path: Path) -> str:
-    """Hash a file's raw bytes — used for run.log's informational
-    stage-artifact record, which may include binary outputs (`tickets.zip`)."""
-    return hashlib.sha256(path.read_bytes()).hexdigest()
-
-
-def _sha256_text(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 @dataclass
@@ -506,7 +496,7 @@ class Orchestrator:
         and the next `harness run` resumes where it stopped (PBH-15)."""
         completed: list[str] = []
         # before this run writes anything itself (PBH-70)
-        stamp = self.clock.now().strftime("%Y%m%dT%H%M%SZ")
+        stamp = archive_stamp(self.clock.now())
         if changed := check_interrupted(self.folder.root, stamp):
             return OrchestratorResult(
                 completed_stages=completed,
@@ -698,7 +688,7 @@ class Orchestrator:
         content hash of `requirements.md` (T-620): none yet -> `inc-0001`;
         same hash -> continue; changed hash -> archive the previous spec and
         start the next increment (refused while an escalation is open)."""
-        requirements_hash = _sha256_text(self.folder.read_text(self.folder.requirements_md) or "")
+        requirements_hash = sha256_text(self.folder.read_text(self.folder.requirements_md) or "")
         current = read_increment(self.folder)
         if current is None:
             record = IncrementRecord(
@@ -789,19 +779,19 @@ class Orchestrator:
             self.folder.spec_project_state_md, required=False
         )
         project_state_hash = (
-            _sha256_text(project_state_text) if project_state_text is not None else None
+            sha256_text(project_state_text) if project_state_text is not None else None
         )
         requirements_text = self.folder.read_text(
             self.folder.spec_requirements_normalised_md, required=False
         )
         requirements_hash = (
-            _sha256_text(requirements_text) if requirements_text is not None else None
+            sha256_text(requirements_text) if requirements_text is not None else None
         )
         checks_text = self.folder.read_text(self.folder.spec_checks_yaml, required=False)
-        checks_hash = _sha256_text(checks_text) if checks_text is not None else None
+        checks_hash = sha256_text(checks_text) if checks_text is not None else None
         unchanged = (
-            _sha256_text(concept_text) == frozen.concept_hash
-            and _sha256_text(guidelines_text) == frozen.guidelines_hash
+            sha256_text(concept_text) == frozen.concept_hash
+            and sha256_text(guidelines_text) == frozen.guidelines_hash
             and project_state_hash == frozen.project_state_hash
             and requirements_hash == frozen.requirements_hash
             and checks_hash == frozen.checks_hash
@@ -865,7 +855,7 @@ class Orchestrator:
         # what an interrupted stage had written is looked at for edits first
         for unfinished in unfinished_stages(self.folder):
             self._set_aside_partial_output(unfinished)
-        version = f"manual-{self.clock.now().strftime('%Y%m%dT%H%M%SZ')}"
+        version = f"manual-{archive_stamp(self.clock.now())}"
         if stage == "requirements":
             self._move_aside(
                 version,
@@ -936,7 +926,7 @@ class Orchestrator:
 
     def _record_stage_artifacts(self, stage: str, outputs: list[Path]) -> None:
         hashes = {
-            path.relative_to(self.folder.root).as_posix(): _sha256_bytes_file(path)
+            path.relative_to(self.folder.root).as_posix(): sha256_bytes(path.read_bytes())
             for path in outputs
             if path.is_file()
         }
@@ -997,7 +987,7 @@ class Orchestrator:
                 timestamp=self.clock.now(),
                 stage=stage,
                 decision=decision,
-                artifact_hash=hashlib.sha256(artifact_text.encode("utf-8")).hexdigest(),
+                artifact_hash=sha256_text(artifact_text),
                 feedback=feedback,
                 rejected_text=artifact_text if decision == "reject" else None,
             ),
@@ -1095,7 +1085,7 @@ class Orchestrator:
             return
         if not path.is_file():
             return
-        version = f"edited-{self.clock.now().strftime('%Y%m%dT%H%M%S%fZ')}"
+        version = f"edited-{archive_stamp(self.clock.now(), microseconds=True)}"
         target = self.folder.spec_invalidated_dir / version / path.name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(path, target)
@@ -1185,7 +1175,7 @@ class Orchestrator:
 
     def _set_aside_rejected_tickets(self) -> None:
         """Ticket files of a rejected attempt must not mix with the new ones."""
-        version = f"rejected-{self.clock.now().strftime('%Y%m%dT%H%M%S%fZ')}"
+        version = f"rejected-{archive_stamp(self.clock.now(), microseconds=True)}"
         self._move_aside(version, self.folder.spec_tickets_dir, "tickets")
         self._move_aside(version, self.folder.root / "tickets.zip", "tickets.zip")
         self.on_notice(f"the rejected tickets are in spec/.invalidated/{version}/")
@@ -1216,7 +1206,7 @@ class Orchestrator:
             "guidelines": [folder.spec_guidelines_md, folder.spec_checks_yaml],
             "tickets": [folder.spec_tickets_dir, folder.root / "tickets.zip"],
         }.get(stage, [])
-        version = f"interrupted-{self.clock.now().strftime('%Y%m%dT%H%M%SZ')}"
+        version = f"interrupted-{archive_stamp(self.clock.now())}"
         partial = [path for path in outputs if path.exists()]
         if not partial:
             return
@@ -1268,7 +1258,7 @@ class Orchestrator:
     def rerun_survey(self) -> None:
         """`harness survey`: move the previous survey aside (never delete)
         and run Stage 0 again."""
-        version = f"manual-{self.clock.now().strftime('%Y%m%dT%H%M%SZ')}"
+        version = f"manual-{archive_stamp(self.clock.now())}"
         self._move_aside(version, self.folder.spec_project_state_md, "project-state.md")
         self._move_aside(version, self.folder.spec_project_state_json, "project-state.json")
         self._ensure_survey()
@@ -1306,7 +1296,7 @@ class Orchestrator:
                 effort=route.effort,
             )
         )
-        stage.run(self.folder, inspector, rendered_prompt="")
+        stage.run(self.folder, inspector)
         self._record_stage_artifacts("survey", stage.outputs)
 
     def _generate_requirements(self, feedback: str | None) -> None:
@@ -1327,7 +1317,7 @@ class Orchestrator:
                 else None
             ),
         )
-        stage.run(self.folder, adapter, rendered_prompt="")
+        stage.run(self.folder, adapter)
         self._record_stage_artifacts("requirements", stage.outputs)
 
     def _generate_concept(self, feedback: str | None) -> None:
@@ -1351,7 +1341,7 @@ class Orchestrator:
                 else None
             ),
         )
-        stage.run(self.folder, adapter, rendered_prompt="")
+        stage.run(self.folder, adapter)
         self._record_stage_artifacts("concept", stage.outputs)
 
     def _generate_guidelines(self, feedback: str | None) -> None:
@@ -1365,7 +1355,7 @@ class Orchestrator:
             prompt_version=self.config.prompts.version,
             template_dir=self.config.prompts.template_dir,
         )
-        stage.run(self.folder, adapter, rendered_prompt="")
+        stage.run(self.folder, adapter)
         self._record_stage_artifacts("guidelines", stage.outputs)
 
     def _generate_tickets(self, feedback: str | None, frozen_version: str) -> None:
@@ -1381,14 +1371,14 @@ class Orchestrator:
             template_dir=self.config.prompts.template_dir,
         )
         # new tickets: whatever was done for earlier ones does not count (PBH-38)
-        version = f"rebuild-{self.clock.now().strftime('%Y%m%dT%H%M%S%fZ')}"
+        version = f"rebuild-{archive_stamp(self.clock.now(), microseconds=True)}"
         destination = self.folder.spec_invalidated_dir / version
         if set_aside_results(self.folder, destination, new_tickets=True):
             self.on_notice(
                 "the tickets are written anew, so all of them are implemented again; "
                 f"earlier results are in spec/.invalidated/{version}/"
             )
-        stage.run(self.folder, adapter, rendered_prompt="")
+        stage.run(self.folder, adapter)
         self._record_stage_artifacts("tickets", stage.outputs)
 
     def _add_confirmed_tickets(self, frozen_version: str) -> None:
@@ -1467,5 +1457,5 @@ class Orchestrator:
             ),
             session_reserve_usd=self.config.budget.session_reserve_usd,
         )
-        result = stage.run(self.folder, coding_adapter, rendered_prompt="")
+        result = stage.run(self.folder, coding_adapter)
         return result.blocking_questions

@@ -256,9 +256,7 @@ class RequirementsStage:
             self.folder.journal_decisions_json,
         ]
 
-    def run(
-        self, folder: ProjectFolder, adapter: TextStageAdapter, rendered_prompt: str
-    ) -> StageResult:
+    def run(self, folder: ProjectFolder, adapter: TextStageAdapter) -> StageResult:
         guard = declared_io_for(self, folder)
         original = guard.read_text(folder.requirements_md) or ""
         instructions = guard.read_text(folder.instructions_md, required=False) or ""

@@ -3,7 +3,6 @@ canonical paths, safe typed read/write, and the declared-IO guard enforcing
 that a stage may only read its declared inputs and write its declared outputs.
 """
 
-import hashlib
 import json
 import uuid
 from dataclasses import dataclass
@@ -12,6 +11,7 @@ from typing import Any
 
 from harness import shared_files
 from harness.core.errors import FolderError
+from harness.core.hashing import sha256_bytes
 
 # hashes of what the harness wrote to the spec (PBH-78)
 _WRITTEN = "written.json"
@@ -274,24 +274,18 @@ class ProjectFolder:
         except json.JSONDecodeError as exc:
             raise FolderError(f"{path} is not valid JSON: {exc}") from exc
 
-    def write_json(self, path: Path, data: Any) -> None:
-        self.write_text(path, json.dumps(data, indent=2))
-
     def write_text_atomic(self, path: Path, content: str) -> None:
-        """Like `write_json_atomic`: never a truncated file."""
+        """Write `content` to `path` via a same-directory temp file + atomic
+        `os.replace`, so a crash mid-write leaves either the old or the new
+        content — never a truncated file (T-390)."""
         path.parent.mkdir(parents=True, exist_ok=True)
         temp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
         temp_path.write_text(content, encoding="utf-8")
         shared_files.replace(temp_path, path)
 
     def write_json_atomic(self, path: Path, data: Any) -> None:
-        """Write `data` to `path` via a same-directory temp file + atomic
-        `os.replace`, so a crash mid-write leaves either the old or the new
-        content — never a truncated file (T-390)."""
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-        temp_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-        shared_files.replace(temp_path, path)
+        """Like `write_text_atomic`, for JSON."""
+        self.write_text_atomic(path, json.dumps(data, indent=2))
 
     def declared_io(self, *, inputs: list[Path], outputs: list[Path]) -> "DeclaredIOGuard":
         return DeclaredIOGuard(self, inputs=inputs, outputs=outputs)
@@ -299,7 +293,7 @@ class ProjectFolder:
 
 def content_hash(data: bytes) -> str:
     """A hash of a text file's content; line ends do not count."""
-    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
+    return sha256_bytes(data.replace(b"\r\n", b"\n"))
 
 
 class DeclaredIOGuard:
@@ -334,8 +328,3 @@ class DeclaredIOGuard:
         if path.resolve() not in self._outputs:
             raise FolderError(f"undeclared write: {path} is not a declared output")
         self._folder.write_text_atomic(path, content)
-
-    def write_json(self, path: Path, data: Any) -> None:
-        if path.resolve() not in self._outputs:
-            raise FolderError(f"undeclared write: {path} is not a declared output")
-        self._folder.write_json(path, data)

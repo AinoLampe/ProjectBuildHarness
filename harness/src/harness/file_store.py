@@ -2,7 +2,6 @@
 atomic, and never over a change made since the file was read."""
 
 import difflib
-import hashlib
 import os
 import stat
 import uuid
@@ -10,9 +9,10 @@ from pathlib import Path
 
 from harness import shared_files
 from harness.core.errors import HarnessError
+from harness.core.hashing import sha256_bytes
 
 
-class EditConflict(HarnessError):  # noqa: N818 -- reads as what happened
+class EditConflict(HarnessError):  # reads as what happened
     """The file changed on disk after it was loaded; nothing was written."""
 
 
@@ -27,7 +27,15 @@ def read_bytes(path: Path) -> bytes | None:
 
 
 def fingerprint(content: bytes | None) -> str | None:
-    return None if content is None else hashlib.sha256(content).hexdigest()
+    return None if content is None else sha256_bytes(content)
+
+
+def unified(before: str, after: str, before_name: str, after_name: str) -> str:
+    """The unified diff of two texts, line ends not counted."""
+    lines = difflib.unified_diff(
+        before.splitlines(), after.splitlines(), before_name, after_name, lineterm=""
+    )
+    return "\n".join(lines)
 
 
 def diff_text(name: str, old: str, new: str) -> str:

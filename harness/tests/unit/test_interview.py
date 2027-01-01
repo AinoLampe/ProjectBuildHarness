@@ -78,7 +78,7 @@ def test_interview_items_are_tracked_and_the_writer_sees_questions_with_answers(
         asked=asked,
     )
 
-    make_stage(folder, ask).run(folder, adapter, "")
+    make_stage(folder, ask).run(folder, adapter)
 
     prompts = {
         name: prompt
@@ -110,7 +110,7 @@ def test_open_questions_md_is_rendered_from_the_validated_structure(tmp_path: Pa
         ]
     )
 
-    make_stage(folder, scripted_answers()).run(folder, adapter, "")
+    make_stage(folder, scripted_answers()).run(folder, adapter)
 
     text = folder.spec_open_questions_md.read_text(encoding="utf-8")
     assert "## Assumptions (proceeding unless corrected)" in text
@@ -138,7 +138,7 @@ def test_prose_instead_of_the_json_is_re_asked_once_then_fails(tmp_path: Path) -
     )
 
     with pytest.raises(StageError, match="OpenQuestions"):
-        make_stage(folder, scripted_answers()).run(folder, adapter, "")
+        make_stage(folder, scripted_answers()).run(folder, adapter)
 
     assert len(adapter.calls) == 2  # the call + exactly one bounded re-ask
 
@@ -167,7 +167,7 @@ def test_draft_concept_is_interviewed_and_revised_not_rewritten(tmp_path: Path) 
     stage = make_stage(folder, ask, concept_draft=draft)
 
     assert draft in stage.inputs
-    stage.run(folder, adapter, "")
+    stage.run(folder, adapter)
 
     assert [t for t, _ in adapter.templates] == [
         "brainstorm",
@@ -193,7 +193,7 @@ def test_draft_without_any_resolution_goes_straight_to_self_review(tmp_path: Pat
         script=[gen(NO_BLOCKING_JSON), gen(NO_BLOCKING_JSON), gen(ALL_READY_JSON)]
     )
 
-    make_stage(folder, scripted_answers(), concept_draft=draft).run(folder, adapter, "")
+    make_stage(folder, scripted_answers(), concept_draft=draft).run(folder, adapter)
 
     assert [t for t, _ in adapter.templates] == [
         "brainstorm",

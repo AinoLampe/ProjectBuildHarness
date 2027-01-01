@@ -108,21 +108,6 @@ def test_test_commands_are_unaffected_by_the_agent_network(
     assert "-e" not in captured.commands[0]
 
 
-def test_run_agent_uses_the_agent_network_and_the_named_env(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    captured = CapturedRun()
-    monkeypatch.setattr("harness.sandbox.run_process", captured)
-    sandbox = Sandbox(root=tmp_path, agent_network="full")
-
-    result = sandbox.run_agent(["claude", "-p", "hi"], env=["ANTHROPIC_API_KEY"])
-
-    assert result.exit_code == 0
-    assert "--network" not in captured.commands[0]
-    assert option_value(captured.commands[0], "-e") == "ANTHROPIC_API_KEY"
-    assert captured.commands[0][-3:] == ["claude", "-p", "hi"]
-
-
 # -- the adapter -----------------------------------------------------------
 
 

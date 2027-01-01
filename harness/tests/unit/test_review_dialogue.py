@@ -60,7 +60,7 @@ def test_fix_and_argue_dialogue_passes_in_two_rounds_and_persists_every_round(
         ),
     )
 
-    stage.run(folder, agent, "")
+    stage.run(folder, agent)
 
     round_dir = folder.journal_dir / "tickets" / "T-010"
     for name in (
@@ -101,7 +101,7 @@ def test_no_ia_prompt_tells_the_agent_to_write_decisions_md_or_embeds_an_earlier
     stage, folder = make_stage(tmp_path, reviewer)
     agent = coding(ScriptedRun(agent_ok("a")), ScriptedRun(agent_ok("b")))
 
-    stage.run(folder, agent, "")
+    stage.run(folder, agent)
 
     round_one, round_two = agent.calls[0][1], agent.calls[1][1]
     assert "Do **not** write" in round_one
@@ -144,7 +144,7 @@ def test_exhaustion_makes_exactly_n_rounds_one_proposals_call_and_an_actionable_
     agent = coding(ScriptedRun(agent_ok("t1")), ScriptedRun(agent_ok("t2")))
 
     with pytest.raises(EscalationRequired):
-        stage.run(folder, agent, "")
+        stage.run(folder, agent)
 
     assert len(agent.calls) == 2
     assert len(reviewer.prompts) == 2
@@ -164,7 +164,7 @@ def test_unparseable_proposals_fall_back_to_the_fixed_list(tmp_path: Path) -> No
     stage, folder = make_stage(tmp_path, reviewer, max_rounds=1, inspector=inspector)
 
     with pytest.raises(EscalationRequired):
-        stage.run(folder, coding(ScriptedRun(agent_ok("t"))), "")
+        stage.run(folder, coding(ScriptedRun(agent_ok("t"))))
 
     escalation = latest_escalation_for(folder, "T-010")
     assert escalation is not None
@@ -183,7 +183,7 @@ def test_an_objective_red_round_skips_the_reviewer_and_counts_toward_the_cap(
     reviewer = ScriptedReviewer([])
     stage, folder = make_stage(tmp_path, reviewer, max_rounds=3, red_pytest_runs=1)
 
-    stage.run(folder, coding(ScriptedRun(agent_ok("a")), ScriptedRun(agent_ok("b"))), "")
+    stage.run(folder, coding(ScriptedRun(agent_ok("a")), ScriptedRun(agent_ok("b"))))
 
     rounds = read_rounds(folder, "T-010")
     assert [r.findings.verdict for r in rounds] == ["changes_requested", "pass"]
@@ -198,7 +198,7 @@ def test_a_missing_report_adds_f_rpt_1_to_the_reviewer_prompt(tmp_path: Path) ->
     prose_only = AgentResultLike("I did the work, no JSON here")
     agent = coding(ScriptedRun(prose_only), ScriptedRun(agent_ok("proper report")))
 
-    stage.run(folder, agent, "")
+    stage.run(folder, agent)
 
     assert "F-RPT-1" in reviewer.prompts[0]
     first = read_rounds(folder, "T-010")[0]
@@ -219,7 +219,7 @@ def test_open_questions_escalate_as_ambiguity_before_any_review(tmp_path: Path) 
     agent = coding(ScriptedRun(agent_ok("blocked", open_questions=["JWT or sessions?"])))
 
     with pytest.raises(EscalationRequired):
-        stage.run(folder, agent, "")
+        stage.run(folder, agent)
 
     assert reviewer.prompts == []
     escalation = latest_escalation_for(folder, "T-010")
@@ -234,7 +234,7 @@ def test_a_crash_after_round_one_resumes_at_round_two_with_the_ledger_from_disk(
     stage, folder = make_stage(tmp_path, reviewer)
     crashing = FakeCodingAgent([ScriptedRun(agent_ok("r1")), RuntimeError("crash in round 2")])
     with pytest.raises(Exception, match="crash in round 2"):
-        stage.run(folder, crashing, "")
+        stage.run(folder, crashing)
     assert len(read_rounds(folder, "T-010")) == 1
 
     # a brand-new stage run (fresh process) resumes from the files
@@ -247,7 +247,7 @@ def test_a_crash_after_round_one_resumes_at_round_two_with_the_ledger_from_disk(
     )
     stage2, _ = make_stage_from(folder, resumed_reviewer, stage)
     agent = coding(ScriptedRun(agent_ok("r2")))
-    stage2.run(folder, agent, "")
+    stage2.run(folder, agent)
 
     assert "round 2 of" in agent.calls[0][1]
     assert "disk-ledger-marker" in agent.calls[0][1]
@@ -258,7 +258,7 @@ def _escalated(tmp_path: Path) -> tuple[ImplementStage, ProjectFolder]:
     reviewer = ScriptedReviewer([result_of(finding("F-001", "major", "x"))])
     stage, folder = make_stage(tmp_path, reviewer, max_rounds=1)
     with pytest.raises(EscalationRequired):
-        stage.run(folder, coding(ScriptedRun(agent_ok("t"))), "")
+        stage.run(folder, coding(ScriptedRun(agent_ok("t"))))
     folder.write_text(folder.harness_config_yaml, VALID_CONFIG)
     return stage, folder
 
@@ -282,7 +282,7 @@ def test_resolve_choose_records_the_proposal_and_restarts_the_unit_at_round_one(
 
     agent = coding(ScriptedRun(agent_ok("fresh start")))
     stage.reviewer = ScriptedReviewer([])
-    stage.run(folder, agent, "")
+    stage.run(folder, agent)
     first_prompt = agent.calls[0][1]
     assert "Chosen proposal 4" in first_prompt
     assert "Read, in this order" in first_prompt  # round 1 again, fresh cap

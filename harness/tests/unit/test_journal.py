@@ -15,7 +15,6 @@ from harness.journal import (
     ProgressEntry,
     RunLogEntry,
     append_run_log,
-    calls_by_template,
     latest_escalation_for,
     latest_gate_outcome,
     read_decisions,
@@ -104,7 +103,7 @@ def test_record_progress_keeps_markdown_and_json_in_sync(tmp_path: Path) -> None
     entry = ProgressEntry(
         timestamp=FIXED,
         ticket="T-020",
-        summary="Implemented Clock/IdGen/errors.",
+        summary="Implemented Clock/errors.",
         deviations=["none"],
     )
     record_progress(folder, entry)
@@ -115,7 +114,7 @@ def test_record_progress_keeps_markdown_and_json_in_sync(tmp_path: Path) -> None
 
     markdown = folder.journal_progress_md.read_text(encoding="utf-8")
     assert "T-020" in markdown
-    assert "Implemented Clock/IdGen/errors." in markdown
+    assert "Implemented Clock/errors." in markdown
 
 
 def test_progress_json_round_trips_across_multiple_entries(tmp_path: Path) -> None:
@@ -300,47 +299,6 @@ def test_spend_by_stage_groups_cost_per_stage() -> None:
     ]
     totals = spend_by_stage(entries)
     assert totals == {"concept": pytest.approx(0.08), "guidelines": pytest.approx(0.10)}
-
-
-def test_calls_by_template_groups_by_template_and_version() -> None:
-    entries = [
-        make_run_log_entry(
-            prompt_template="concept-write",
-            prompt_version="v1",
-            input_tokens=100,
-            output_tokens=200,
-            estimated_cost_usd=0.05,
-        ),
-        make_run_log_entry(
-            prompt_template="concept-write",
-            prompt_version="v1",
-            input_tokens=50,
-            output_tokens=100,
-            estimated_cost_usd=0.02,
-        ),
-        make_run_log_entry(
-            prompt_template="concept-write",
-            prompt_version="v2",
-            input_tokens=80,
-            output_tokens=90,
-            estimated_cost_usd=0.04,
-        ),
-    ]
-    grouped = calls_by_template(entries)
-
-    v1_stats = grouped[("concept-write", "v1")]
-    assert v1_stats.calls == 2
-    assert v1_stats.input_tokens == 150
-    assert v1_stats.output_tokens == 300
-    assert v1_stats.cost_usd == pytest.approx(0.07)
-
-    v2_stats = grouped[("concept-write", "v2")]
-    assert v2_stats.calls == 1
-    assert v2_stats.input_tokens == 80
-
-
-def test_calls_by_template_on_an_empty_run_log_is_empty() -> None:
-    assert calls_by_template([]) == {}
 
 
 def test_acceptance_baseline_round_trips_and_is_absent_before_it_is_written(
