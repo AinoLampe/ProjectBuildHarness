@@ -229,8 +229,8 @@ class EpicUnits:
                 "pending_dir": str(pending),
                 "project_state_path": str(self.ctx.frozen_version_dir / "project-state.md"),
                 "overview_path": str(self.ctx.folder.spec_tickets_overview_md),
-                "frozen_concept_path": str(self.ctx.frozen_version_dir / "concept.md"),
-                "frozen_guidelines_path": str(self.ctx.frozen_version_dir / "guidelines.md"),
+                "frozen_concept_path": self.ctx.concept_path,
+                "frozen_guidelines_path": self.ctx.guidelines_path,
             },
             template_dir=self.ctx.template_dir,
         )
@@ -330,8 +330,8 @@ class EpicUnits:
                     initial.objective.output if initial is not None else "(see the ledger)"
                 ),
                 "ledger": render_ledger(initial_ledger),
-                "frozen_concept_path": str(self.ctx.frozen_version_dir / "concept.md"),
-                "frozen_guidelines_path": str(self.ctx.frozen_version_dir / "guidelines.md"),
+                "frozen_concept_path": self.ctx.concept_path,
+                "frozen_guidelines_path": self.ctx.guidelines_path,
             },
             template_dir=self.ctx.template_dir,
         )
@@ -374,11 +374,7 @@ class EpicUnits:
                 and self.escalations.still_holds(unit_id, escalation)
             )
             prior = (
-                ReviewFindings(
-                    round=0,
-                    verdict="changes_requested",
-                    findings=self.escalations.decided_ledger(escalation),
-                )
+                self.escalations.decided_findings(escalation)
                 if escalation is not None and (closed or carried)
                 else None
             )

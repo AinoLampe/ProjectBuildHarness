@@ -1,5 +1,6 @@
 """The bounded implementer <-> reviewer rounds of one unit."""
 
+from dataclasses import dataclass
 from pathlib import Path
 
 from harness.adapters.coding import AgentResult, CodingAgentAdapter
@@ -24,7 +25,6 @@ from harness.journal import (
     read_round_baseline,
     read_rounds,
     record_decision,
-    record_escalation,
     record_round,
     write_round_baseline,
 )
@@ -32,6 +32,7 @@ from harness.protected import Protected, guard_dir
 from harness.stages.context import StageContext
 from harness.stages.escalations import Escalations
 from harness.stages.review import (
+    GateResult,
     render_ledger,
     report_finding,
 )
@@ -69,6 +70,76 @@ def _without_objective(ledger: ReviewFindings | None) -> ReviewFindings | None:
     return ledger.model_copy(update={"findings": kept})
 
 
+def _render_open(ledger: ReviewFindings | None) -> str:
+    """The ledger's unresolved findings, as a prompt shows them."""
+    return render_ledger(
+        ledger.model_copy(update={"findings": ledger.unresolved()}) if ledger else None
+    )
+
+
+def _parse_report(
+    summary: str, round_number: int, prior: ReviewFindings | None
+) -> ResolutionReport | None:
+    try:
+        report = parse_structured(summary, ResolutionReport).model_copy(
+            update={"round": round_number}
+        )
+        return report.validate_against(prior)
+    except StageError:
+        return None  # no re-ask process for agent output (000-overview §6)
+
+
+def _ledger_of_round(
+    gate: GateResult,
+    round_number: int,
+    prior: ReviewFindings | None,
+    for_review: ReviewFindings | None,
+    missing: list[Finding],
+) -> ReviewFindings:
+    """The gate's ledger, with what it does not carry itself."""
+    ledger = gate.findings or ReviewFindings(
+        round=round_number, verdict="pass" if gate.passed else "changes_requested"
+    )
+    if gate.llm_verdict is None and prior is not None and not gate.passed:
+        # objective red, no reviewer turn: keep the prior findings and
+        # attach the fresh synthetic F-OBJ blockers
+        kept = _without_objective(for_review)
+        return ledger.model_copy(
+            update={"findings": [*(kept.findings if kept else []), *ledger.findings]}
+        )
+    if missing and not any(f.id == missing[0].id for f in ledger.findings):
+        return ledger.model_copy(update={"findings": [*ledger.findings, *missing]})
+    return ledger
+
+
+@dataclass
+class _Dialogue:
+    """A unit's rounds so far."""
+
+    unit: DialogueUnit
+    escalation: EscalationRecord | None
+    # what the user closed
+    closed: dict[str, Finding]
+    prior: ReviewFindings | None
+    previous_report: ResolutionReport | None = None
+    round_number: int = 1
+    carried_note: str = ""
+
+    @property
+    def human_resolution(self) -> str | None:
+        return self.escalation.resolution if self.escalation is not None else None
+
+
+@dataclass(frozen=True)
+class _Made:
+    """What the implementer call of a round produced."""
+
+    summary: str
+    changed: list[Path]
+    # files of the harness it changed, since undone
+    tampered: list[str]
+
+
 class ReviewDialogue:
     """Runs the rounds of a unit until it passes or is escalated."""
 
@@ -80,6 +151,21 @@ class ReviewDialogue:
         """Bounded implementer <-> reviewer rounds for one unit (concept
         §10.3-§10.4): fresh IA and RA processes every round, the round
         artifacts under `journal/` as the memory; crash-resumable."""
+        state = self._start(unit)
+        if isinstance(state, DialogueOutcome):
+            return state
+        self.escalations.stop_for_unverifiable_findings(
+            unit.unit_id, unit.escalation_kind, state.prior, state.escalation
+        )
+        while state.round_number <= self.ctx.max_review_rounds:
+            outcome = self._round(adapter, state)
+            if outcome is not None:
+                return outcome
+        assert state.prior is not None
+        self.escalations.exhausted(unit, state.prior, state.previous_report, state.closed)
+
+    def _answered_escalation(self, unit: DialogueUnit) -> EscalationRecord | None:
+        """The answered escalation that holds for the unit; stops on an open one."""
         escalation = latest_escalation_for(self.ctx.folder, unit.unit_id)
         if escalation is not None and escalation.resolution is None:
             # T-530: never silently re-attempt a unit with an unresolved escalation
@@ -88,39 +174,31 @@ class ReviewDialogue:
                 f"`harness resolve --ticket {unit.unit_id} --answer ...` (or `--choose N`) "
                 f"before running again: {escalation.context}"
             )
-        escalation = self.escalations.decision_for(unit.unit_id, escalation)
-        human_resolution = escalation.resolution if escalation is not None else None
-        closed = {} if self.ctx.restore_failed else self.escalations.closed_findings(escalation)
+        return self.escalations.decision_for(unit.unit_id, escalation)
 
-        prior: ReviewFindings | None = unit.initial_ledger
-        if prior is None and closed and escalation is not None:
-            prior = ReviewFindings(
-                round=0,
-                verdict="changes_requested",
-                findings=self.escalations.decided_ledger(escalation),
-            )
-        carried_note = ""
+    def _start(self, unit: DialogueUnit) -> _Dialogue | DialogueOutcome:
+        """Where the unit's rounds begin: fresh, after the user's answer or
+        where they were interrupted; the outcome if no round is left to do."""
+        escalation = self._answered_escalation(unit)
+        closed = {} if self.ctx.restore_failed else self.escalations.closed_findings(escalation)
+        state = _Dialogue(unit, escalation, closed, prior=unit.initial_ledger)
+        if state.prior is None and closed and escalation is not None:
+            state.prior = self.escalations.decided_findings(escalation)
         if (
             unit.initial_ledger is None  # else a first check has judged them already
             and escalation is not None
             and escalation.carry_findings
             and self.escalations.still_holds(unit.unit_id, escalation)
         ):
-            prior = ReviewFindings(
-                round=0,
-                verdict="changes_requested",
-                findings=self.escalations.decided_ledger(escalation),
+            state.prior = self.escalations.decided_findings(escalation)
+            state.carried_note = "\n\n## Open findings of earlier review rounds\n" + _render_open(
+                state.prior
             )
-            carried_note = "\n\n## Open findings of earlier review rounds\n" + render_ledger(
-                prior.model_copy(update={"findings": prior.unresolved()})
-            )
-        previous_report: ResolutionReport | None = None
-        round_number = 1
-        done = read_rounds(self.ctx.folder, unit.unit_id)
-        if done:
+        if read_rounds(self.ctx.folder, unit.unit_id):
             last = latest_round(self.ctx.folder, unit.unit_id)
             assert last is not None
-            prior, previous_report, round_number = last.findings, last.report, last.round + 1
+            state.prior, state.previous_report = last.findings, last.report
+            state.round_number = last.round + 1
             if last.findings.verdict == "pass":
                 summary = last.report.summary if last.report else last.findings.summary
                 return DialogueOutcome(last.report, summary, last.round)
@@ -128,167 +206,138 @@ class ReviewDialogue:
             finished = self.escalations.finish_on_decision(unit, escalation)
             if finished is not None:
                 return finished
+        return state
 
-        self.escalations.stop_for_unverifiable_findings(
-            unit.unit_id, unit.escalation_kind, prior, escalation
-        )
-        agent_summary = ""
-        while round_number <= self.ctx.max_review_rounds:
-            if round_number == 1:
-                prompt = unit.first_prompt + carried_note
-            else:
-                prompt = unit.round_prompt(
-                    RoundContext(
-                        round_number=round_number,
-                        max_rounds=self.ctx.max_review_rounds,
-                        ledger=render_ledger(
-                            prior.model_copy(update={"findings": prior.unresolved()})
-                            if prior
-                            else None
-                        ),
-                        previous_report=previous_report.render() if previous_report else "(none)",
-                        human_resolution=human_resolution,
-                    )
-                )
-            workdir = self.ctx.work_root or self.ctx.folder.root
-            if self.ctx.work_root is not None:
-                # the prompt names project paths (frozen spec, epic file);
-                # point them at this session's checkout of the same files
-                prompt = prompt.replace(str(self.ctx.folder.root), str(self.ctx.work_root))
-            watched = unit.watch_dir or workdir
-            before = self._round_baseline(unit.unit_id, watched)
-            agent_result, tampered = self._guarded_call(
-                adapter, unit, workdir, prompt, round_number
+    def _round(self, adapter: CodingAgentAdapter, state: _Dialogue) -> DialogueOutcome | None:
+        """One implementer round and its review; the outcome if the unit passed."""
+        unit, round_number = state.unit, state.round_number
+        made = self._implement(adapter, state)
+        report = _parse_report(made.summary, round_number, state.prior)
+        if report is not None:
+            self._note_report(state, report)
+        ledger, passed = self._review(state, report, made.changed)
+        if made.tampered:
+            passed = False
+            ledger = ledger.model_copy(
+                update={
+                    "verdict": "changes_requested",
+                    "findings": [*ledger.findings, _tamper_finding(made.tampered)],
+                }
             )
-            if not agent_result.success:
-                # PBH-42: a failed call is not a piece of work to review
-                raise AgentCallFailed(
-                    f"{unit.unit_id}: the implementer call failed: {agent_result.summary}"
-                )
-            changed = diff_changed_paths(before, snapshot_tree(watched))
-            agent_summary = agent_result.summary
+        self._record_round(unit.unit_id, round_number, report, ledger)
+        if passed and ledger.verdict == "pass":
+            summary = (report.summary if report else "") or made.summary
+            return DialogueOutcome(report, summary, round_number)
+        state.prior, state.previous_report = ledger, report
+        state.round_number += 1
+        return None
 
-            report: ResolutionReport | None
-            try:
-                report = parse_structured(agent_result.summary, ResolutionReport).model_copy(
-                    update={"round": round_number}
+    def _prompt(self, state: _Dialogue) -> str:
+        if state.round_number == 1:
+            prompt = state.unit.first_prompt + state.carried_note
+        else:
+            prompt = state.unit.round_prompt(
+                RoundContext(
+                    round_number=state.round_number,
+                    max_rounds=self.ctx.max_review_rounds,
+                    ledger=_render_open(state.prior),
+                    previous_report=(
+                        state.previous_report.render() if state.previous_report else "(none)"
+                    ),
+                    human_resolution=state.human_resolution,
                 )
-                report = report.validate_against(prior)
-            except StageError:
-                report = None  # no re-ask process for agent output (000-overview §6)
-            if report is not None:
-                for decision in report.decisions:
-                    record_decision(
-                        self.ctx.folder,
-                        DecisionRecord(
-                            timestamp=self.ctx.clock.now(),
-                            ticket=unit.unit_id,
-                            conflict=decision.conflict,
-                            resolution=decision.resolution,
-                            reasoning=decision.reasoning,
-                        ),
-                    )
-                if report.open_questions:
-                    self.escalations.ambiguity(unit, report.open_questions, prior, escalation)
-
-            for_review = _without_objective(prior)
-            rpt_findings: list[Finding] = []
-            if report is None:
-                rpt_findings = [
-                    report_finding(
-                        round_number,
-                        "the implementer produced no valid ResolutionReport this round",
-                    )
-                ]
-                for_review = (
-                    for_review
-                    or ReviewFindings(round=round_number - 1, verdict="changes_requested")
-                ).model_copy(
-                    update={
-                        "findings": [*(for_review.findings if for_review else []), *rpt_findings]
-                    }
-                )
-            gate = unit.review(
-                round_number,
-                for_review,
-                report.render() if report else "(no report)",
-                changed,
-                human_resolution,
             )
-            ledger = gate.findings or ReviewFindings(
-                round=round_number, verdict="pass" if gate.passed else "changes_requested"
-            )
-            if gate.llm_verdict is None and prior is not None and not gate.passed:
-                # objective red, no reviewer turn: keep the prior findings and
-                # attach the fresh synthetic F-OBJ blockers
-                kept = _without_objective(for_review)
-                ledger = ledger.model_copy(
-                    update={"findings": [*(kept.findings if kept else []), *ledger.findings]}
-                )
-            elif rpt_findings and not any(f.id == rpt_findings[0].id for f in ledger.findings):
-                ledger = ledger.model_copy(update={"findings": [*ledger.findings, *rpt_findings]})
-            ledger, passed = self.escalations.apply_closed(
-                ledger.model_copy(update={"round": round_number}), gate, closed
-            )
-            if not self.ctx.require_llm_review and prior is not None:
-                # no reviewer says anything about them: open ones that do not
-                # block stay in the ledger (PBH-74)
-                listed = {f.id for f in ledger.findings}
-                left = [f for f in prior.unresolved() if f.id not in listed and not f.from_harness]
-                ledger = ledger.model_copy(update={"findings": [*left, *ledger.findings]})
-            ledger = ledger.validate_verdict(self.ctx.blocking_severities)
-            if tampered:
-                passed = False
-                ledger = ledger.model_copy(
-                    update={
-                        "verdict": "changes_requested",
-                        "findings": [*ledger.findings, _tamper_finding(tampered)],
-                    }
-                )
-            if unit.unit_id in self.ctx.bases:
-                write_rounds_basis(self.ctx.folder, unit.unit_id, self.ctx.bases[unit.unit_id])
-            record_round(self.ctx.folder, unit.unit_id, round_number, report, ledger)
-            mark_session_rounds(self.ctx.folder, unit.unit_id, self.ctx.work_root is not None)
-            if self.ctx.work_root is None:
-                # this work is in the project: a parallel run's code is outdated
-                clear_kept_code(self.ctx.folder, unit.unit_id)
-            clear_round_baseline(self.ctx.folder, unit.unit_id)
+        if self.ctx.work_root is not None:
+            # the prompt names project paths (frozen spec, epic file);
+            # point them at this session's checkout of the same files
+            prompt = prompt.replace(str(self.ctx.folder.root), str(self.ctx.work_root))
+        return prompt
 
-            if passed and ledger.verdict == "pass":
-                summary = (report.summary if report else "") or agent_summary
-                return DialogueOutcome(report, summary, round_number)
-            prior, previous_report = ledger, report
-            round_number += 1
+    def _implement(self, adapter: CodingAgentAdapter, state: _Dialogue) -> _Made:
+        """The implementer's part of a round."""
+        unit = state.unit
+        prompt = self._prompt(state)
+        workdir = self.ctx.work_root or self.ctx.folder.root
+        watched = unit.watch_dir or workdir
+        before = self._round_baseline(unit.unit_id, watched)
+        result, tampered = self._guarded_call(adapter, unit, workdir, prompt, state.round_number)
+        if not result.success:
+            # PBH-42: a failed call is not a piece of work to review
+            raise AgentCallFailed(f"{unit.unit_id}: the implementer call failed: {result.summary}")
+        changed = diff_changed_paths(before, snapshot_tree(watched))
+        return _Made(result.summary, changed, tampered)
 
-        assert prior is not None
-        proposals = self.escalations.proposals(
-            unit, prior, previous_report.render() if previous_report else ""
-        )
-        # before the record: a kill in between must not leave a new question
-        # with the replaced code behind it
-        self.escalations.forget_replaced_code(unit.unit_id)
-        record_escalation(
-            self.ctx.folder,
-            EscalationRecord(
-                timestamp=self.ctx.clock.now(),
-                kind=unit.escalation_kind,
-                ticket=unit.unit_id,
-                context=(
-                    f"{unit.unit_id} did not pass review within {self.ctx.max_review_rounds} "
-                    f"round(s); {len(prior.unresolved())} unresolved finding(s)"
+    def _note_report(self, state: _Dialogue, report: ResolutionReport) -> None:
+        """Journal the report's decisions; stop if it raises open questions."""
+        for decision in report.decisions:
+            record_decision(
+                self.ctx.folder,
+                DecisionRecord(
+                    timestamp=self.ctx.clock.now(),
+                    ticket=state.unit.unit_id,
+                    conflict=decision.conflict,
+                    resolution=decision.resolution,
+                    reasoning=decision.reasoning,
                 ),
-                ledger=prior.unresolved(),
-                proposals=proposals,
-                closed=list(closed.values()),
-                basis=self.ctx.decision_key(unit.unit_id),
-            ),
-            keep_closed=not self.ctx.restore_failed,
+            )
+        if report.open_questions:
+            self.escalations.ambiguity(
+                state.unit, report.open_questions, state.prior, state.escalation
+            )
+
+    def _review(
+        self, state: _Dialogue, report: ResolutionReport | None, changed: list[Path]
+    ) -> tuple[ReviewFindings, bool]:
+        """Gate the round's work; the ledger to record and whether it passed."""
+        prior, round_number = state.prior, state.round_number
+        for_review = _without_objective(prior)
+        missing: list[Finding] = []
+        if report is None:
+            missing = [
+                report_finding(
+                    round_number,
+                    "the implementer produced no valid ResolutionReport this round",
+                )
+            ]
+            for_review = (
+                for_review or ReviewFindings(round=round_number - 1, verdict="changes_requested")
+            ).model_copy(
+                update={"findings": [*(for_review.findings if for_review else []), *missing]}
+            )
+        gate = state.unit.review(
+            round_number,
+            for_review,
+            report.render() if report else "(no report)",
+            changed,
+            state.human_resolution,
         )
-        raise EscalationRequired(
-            f"{unit.unit_id} failed review after {self.ctx.max_review_rounds} round(s); escalating "
-            f"to the user. Unresolved: {[f.render() for f in prior.unresolved()]}. "
-            "Pick a proposal with `harness resolve --choose N`."
+        ledger = _ledger_of_round(gate, round_number, prior, for_review, missing)
+        ledger, passed = self.escalations.apply_closed(
+            ledger.model_copy(update={"round": round_number}), gate, state.closed
         )
+        if not self.ctx.require_llm_review and prior is not None:
+            # no reviewer says anything about them: open ones that do not
+            # block stay in the ledger (PBH-74)
+            listed = {f.id for f in ledger.findings}
+            left = [f for f in prior.unresolved() if f.id not in listed and not f.from_harness]
+            ledger = ledger.model_copy(update={"findings": [*left, *ledger.findings]})
+        return ledger.validate_verdict(self.ctx.blocking_severities), passed
+
+    def _record_round(
+        self,
+        unit_id: str,
+        round_number: int,
+        report: ResolutionReport | None,
+        ledger: ReviewFindings,
+    ) -> None:
+        if unit_id in self.ctx.bases:
+            write_rounds_basis(self.ctx.folder, unit_id, self.ctx.bases[unit_id])
+        record_round(self.ctx.folder, unit_id, round_number, report, ledger)
+        mark_session_rounds(self.ctx.folder, unit_id, self.ctx.work_root is not None)
+        if self.ctx.work_root is None:
+            # this work is in the project: a parallel run's code is outdated
+            clear_kept_code(self.ctx.folder, unit_id)
+        clear_round_baseline(self.ctx.folder, unit_id)
 
     def _guarded_call(
         self,

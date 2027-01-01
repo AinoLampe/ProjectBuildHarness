@@ -29,7 +29,7 @@ ReviewCallable = Callable[[int, ReviewFindings | None, str, list[Path], str | No
 
 @dataclass(frozen=True)
 class DialogueUnit:
-    """Everything `_run_dialogue` needs about one unit (a ticket, or — T-670
+    """Everything the review dialogue needs about one unit (a ticket, or — T-670
     — an epic acceptance-test/close unit)."""
 
     unit_id: str

@@ -242,8 +242,8 @@ class Integrator:
                 "ticket_text": spec.text,
                 "conflicted_files": "\n".join(f"- {c}" for c in conflicts),
                 "integration_summary": integration_summary,
-                "frozen_concept_path": str(stage.frozen_version_dir / "concept.md"),
-                "frozen_guidelines_path": str(stage.frozen_version_dir / "guidelines.md"),
+                "frozen_concept_path": stage.concept_path,
+                "frozen_guidelines_path": stage.guidelines_path,
             },
             template_dir=stage.template_dir,
         )

@@ -2,6 +2,7 @@
 mean for a unit."""
 
 import contextlib
+from typing import NoReturn
 
 from harness.completion import (
     write_rounds_basis,
@@ -11,6 +12,7 @@ from harness.contracts import (
     Finding,
     OpenQuestion,
     Proposal,
+    ResolutionReport,
     ReviewFindings,
     parse_structured,
 )
@@ -68,6 +70,23 @@ _FALLBACK_PROPOSALS = (
 )
 
 
+def _standard_proposals(finding_ids: list[str], *, only_closing: bool = False) -> list[Proposal]:
+    """The proposals of an escalation that no inspector wrote; `only_closing`
+    keeps those that close the findings, under their usual numbers."""
+    return [
+        Proposal(
+            id=i,
+            title=title,
+            description=text,
+            action=action,  # type: ignore[arg-type]  # fixed literals
+            finding_ids=finding_ids,
+            recommended=action == "change_approach",
+        )
+        for i, (title, text, action) in enumerate(_FALLBACK_PROPOSALS, 1)
+        if not only_closing or action in CLOSING_ACTIONS
+    ]
+
+
 class Escalations:
     """What a unit stops for, and what the user decided about it."""
 
@@ -85,9 +104,7 @@ class Escalations:
         context = f"the implementer raised open question(s) before review: {asked}"
         if prior is None and answered is not None and self.still_holds(unit.unit_id, answered):
             # asked in the first round after an answer: what was open still is
-            prior = ReviewFindings(
-                verdict="changes_requested", findings=self.decided_ledger(answered)
-            )
+            prior = self.decided_findings(answered)
         unresolved = prior.unresolved() if prior else []
         record_escalation(
             self.ctx.folder,
@@ -113,7 +130,7 @@ class Escalations:
             + asked
         )
 
-    def proposals(
+    def _proposals(
         self, unit: DialogueUnit, ledger: ReviewFindings, last_report: str
     ) -> list[Proposal]:
         if self.ctx.proposals_inspector is not None:
@@ -132,18 +149,7 @@ class Escalations:
                 return parse_structured(result.summary, EscalationProposals).proposals
             except (AgentCallFailed, BudgetExceeded, StageError):
                 pass  # the escalation is recorded with the standard proposals
-        open_ids = [f.id for f in ledger.unresolved()]
-        return [
-            Proposal(
-                id=i,
-                title=title,
-                description=text,
-                action=action,  # type: ignore[arg-type]  # fixed literals
-                finding_ids=open_ids,
-                recommended=action == "change_approach",
-            )
-            for i, (title, text, action) in enumerate(_FALLBACK_PROPOSALS, 1)
-        ]
+        return _standard_proposals([f.id for f in ledger.unresolved()])
 
     def stop_for_unverifiable_findings(
         self,
@@ -181,7 +187,7 @@ class Escalations:
             "escalation and run again"
         )
         ids = [f.id for f in carried]
-        self.forget_replaced_code(unit_id)
+        self._forget_replaced_code(unit_id)
         record_escalation(
             self.ctx.folder,
             EscalationRecord(
@@ -190,11 +196,7 @@ class Escalations:
                 ticket=unit_id,
                 context=context,
                 ledger=carried,
-                proposals=[
-                    Proposal(id=i, title=title, description=text, action=action, finding_ids=ids)  # type: ignore[arg-type]  # fixed literals
-                    for i, (title, text, action) in enumerate(_FALLBACK_PROPOSALS, 1)
-                    if action in CLOSING_ACTIONS
-                ],
+                proposals=_standard_proposals(ids, only_closing=True),
                 basis=self.ctx.decision_key(unit_id),
                 carry_findings=True,
             ),
@@ -239,7 +241,7 @@ class Escalations:
                 clear_kept_code(self.ctx.folder, ticket)
                 raise
 
-    def forget_replaced_code(self, unit_id: str) -> None:
+    def _forget_replaced_code(self, unit_id: str) -> None:
         """A session that did not start from the kept code is escalated: a later
         decision is about its attempt, also if it changed nothing. The older
         attempt's branch stays."""
@@ -281,6 +283,12 @@ class Escalations:
             return ledger, gate.passed
         return ledger.model_copy(update={"verdict": "pass"}), True
 
+    def decided_findings(self, escalation: EscalationRecord) -> ReviewFindings:
+        """The ledger a unit goes on from after the user's decision."""
+        return ReviewFindings(
+            round=0, verdict="changes_requested", findings=self.decided_ledger(escalation)
+        )
+
     @staticmethod
     def decided_ledger(escalation: EscalationRecord) -> list[Finding]:
         """The escalated findings with the user's closures applied, without the
@@ -318,3 +326,40 @@ class Escalations:
             write_rounds_basis(self.ctx.folder, unit.unit_id, self.ctx.bases[unit.unit_id])
         record_round(self.ctx.folder, unit.unit_id, 1, None, ledger)
         return DialogueOutcome(None, summary, 1)
+
+    def exhausted(
+        self,
+        unit: DialogueUnit,
+        prior: ReviewFindings,
+        previous_report: ResolutionReport | None,
+        closed: dict[str, Finding],
+    ) -> NoReturn:
+        """The unit did not pass within the allowed rounds: escalate it."""
+        proposals = self._proposals(
+            unit, prior, previous_report.render() if previous_report else ""
+        )
+        # before the record: a kill in between must not leave a new question
+        # with the replaced code behind it
+        self._forget_replaced_code(unit.unit_id)
+        record_escalation(
+            self.ctx.folder,
+            EscalationRecord(
+                timestamp=self.ctx.clock.now(),
+                kind=unit.escalation_kind,
+                ticket=unit.unit_id,
+                context=(
+                    f"{unit.unit_id} did not pass review within {self.ctx.max_review_rounds} "
+                    f"round(s); {len(prior.unresolved())} unresolved finding(s)"
+                ),
+                ledger=prior.unresolved(),
+                proposals=proposals,
+                closed=list(closed.values()),
+                basis=self.ctx.decision_key(unit.unit_id),
+            ),
+            keep_closed=not self.ctx.restore_failed,
+        )
+        raise EscalationRequired(
+            f"{unit.unit_id} failed review after {self.ctx.max_review_rounds} round(s); escalating "
+            f"to the user. Unresolved: {[f.render() for f in prior.unresolved()]}. "
+            "Pick a proposal with `harness resolve --choose N`."
+        )

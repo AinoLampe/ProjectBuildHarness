@@ -103,6 +103,14 @@ class StageContext:
     def frozen_version_dir(self) -> Path:
         return self.folder.spec_lock_dir / self.frozen_version
 
+    @property
+    def concept_path(self) -> str:
+        return str(self.frozen_version_dir / "concept.md")
+
+    @property
+    def guidelines_path(self) -> str:
+        return str(self.frozen_version_dir / "guidelines.md")
+
     def _epic_file_path(self, epic_id: str) -> str:
         matches = sorted(self.folder.spec_tickets_epics_dir.glob(f"{epic_id}-*.md"))
         return str(matches[0]) if matches else f"(no epic file found for {epic_id})"
@@ -119,8 +127,8 @@ class StageContext:
             {
                 "ticket_id": ticket_id,
                 "ticket_text": ticket_text,
-                "frozen_concept_path": str(self.frozen_version_dir / "concept.md"),
-                "frozen_guidelines_path": str(self.frozen_version_dir / "guidelines.md"),
+                "frozen_concept_path": self.concept_path,
+                "frozen_guidelines_path": self.guidelines_path,
                 "overview_path": str(self.folder.spec_tickets_overview_md),
                 "epic_file_path": self._epic_file_path(epic_id),
                 "pending_acceptance_dir": self._pending_dir_text(epic_id),
@@ -141,8 +149,8 @@ class StageContext:
                 "previous_report": context.previous_report,
                 "round_number": str(context.round_number),
                 "max_rounds": str(context.max_rounds),
-                "frozen_concept_path": str(self.frozen_version_dir / "concept.md"),
-                "frozen_guidelines_path": str(self.frozen_version_dir / "guidelines.md"),
+                "frozen_concept_path": self.concept_path,
+                "frozen_guidelines_path": self.guidelines_path,
                 "epic_file_path": self._epic_file_path(epic_id),
                 "pending_acceptance_dir": self._pending_dir_text(epic_id),
             },
@@ -176,8 +184,8 @@ class StageContext:
             prompt_version=self.prompt_version,
             template_dir=self.template_dir,
             require_llm_review=self.require_llm_review,
-            concept_path=str(self.frozen_version_dir / "concept.md"),
-            guidelines_path=str(self.frozen_version_dir / "guidelines.md"),
+            concept_path=self.concept_path,
+            guidelines_path=self.guidelines_path,
             round_number=round_number,
             prior_findings=prior,
             resolution_report=report_md,
