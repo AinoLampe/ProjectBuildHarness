@@ -63,7 +63,7 @@ def _ensure(orchestrator: Orchestrator, folder: ProjectFolder, stage: str, polic
             frozen_version=version,
         ),
     }[stage]
-    orchestrator._ensure_stage_gated(stage, path, policy, generate)  # pyright: ignore[reportPrivateUsage]
+    orchestrator._approvals.ensure_stage_gated(stage, path, policy, generate)  # pyright: ignore[reportPrivateUsage]
 
 
 ANSWERS = {
@@ -156,7 +156,7 @@ def test_feedback_on_a_drafted_concept_revises_the_draft(tmp_path: Path) -> None
     orchestrator._ensure_survey()  # pyright: ignore[reportPrivateUsage]
     orchestrator.gate_io = lambda artifact: next(answers)
 
-    orchestrator._ensure_stage_gated(  # pyright: ignore[reportPrivateUsage]
+    orchestrator._approvals.ensure_stage_gated(  # pyright: ignore[reportPrivateUsage]
         "concept",
         folder.spec_concept_md,
         "interactive",

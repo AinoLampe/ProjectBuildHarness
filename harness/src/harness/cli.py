@@ -4,6 +4,7 @@ orchestrator (T-220) and config (T-030); `status` reads the journal (T-050);
 """
 
 import contextlib
+import functools
 import io
 import json
 import re
@@ -20,6 +21,7 @@ from harness import setup_run
 from harness.adapters.claude_cli import (
     UsageLimitReached,
 )
+from harness.approvals import accept_gate, check_gate_text, record_decision_on
 from harness.artifacts import REBUILD_STAGES
 from harness.completion import unfinished_stages
 from harness.config import HarnessConfig, load_config
@@ -33,28 +35,24 @@ from harness.core.errors import (
     PreflightFailed,
     StageError,
 )
-from harness.core.hashing import sha256_text
 from harness.editor import edit_text
 from harness.folder import ProjectFolder
 from harness.gates import ApprovalRequest, GateResponse, apply_gate
 from harness.journal import (
     CLOSING_ACTIONS,
     EscalationRecord,
-    GateOutcome,
     answer_questions,
     choose_proposal,
     edited_before_rerun,
     latest_escalation_for,
     open_escalations,
     read_run_log,
-    record_gate_outcome,
     resolve_escalation,
 )
 from harness.lock import LockFailed, ProjectBusy, project_lock
 from harness.orchestrator import Orchestrator, OrchestratorResult
 from harness.outcome import RunOutcome, execute
 from harness.phase_activation import PhaseRefused, activate_phase
-from harness.phases import check_phasing, sync_phasing
 from harness.processes import stop_on_signals
 from harness.protected import check_interrupted
 from harness.state import GATE_STAGES, ProjectState, gate_artifacts, read_state
@@ -746,43 +744,28 @@ def gate(
         request = ApprovalRequest(text=text, stage=stage, path=path)
         approved = apply_gate(request, policy="interactive", io=lambda _request: response)
     except GateRejected as exc:
-        record_gate_outcome(
+        record_decision_on(
             folder,
-            GateOutcome(
-                timestamp=SystemClock().now(),
-                stage=stage,
-                decision="reject",
-                artifact_hash=sha256_text(text),
-                feedback=str(exc),
-                rejected_text=text,
-            ),
+            SystemClock(),
+            stage,
+            decision="reject",
+            artifact_text=text,
+            feedback=str(exc),
         )
         typer.echo(f"Rejected: {exc}")
         typer.echo("The next `harness run` will regenerate this stage with your feedback.")
         raise typer.Exit(code=3) from exc
 
-    policy = ""
-    if stage == "concept":
-        policy = _load_config(folder).implementation.phasing
-        try:
-            check_phasing(folder, approved, policy)
-        except StageError as exc:
-            typer.echo(f"Not approved: {exc}", err=True)
-            raise typer.Exit(code=1) from exc
-    if approved != text:
-        folder.write_text(path, approved)
-    if stage == "concept":
-        sync_phasing(folder, policy)
-    record_gate_outcome(
-        folder,
-        GateOutcome(
-            timestamp=SystemClock().now(),
-            stage=stage,
-            decision="edit" if approved != text else "approve",
-            artifact_hash=sha256_text(approved),
-            feedback=None,
-        ),
-    )
+    @functools.cache  # the config is read once
+    def phasing() -> str:
+        return _load_config(folder).implementation.phasing
+
+    try:
+        check_gate_text(folder, stage, approved, phasing)
+    except StageError as exc:
+        typer.echo(f"Not approved: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    accept_gate(folder, SystemClock(), stage, path, text, approved, phasing)
     typer.echo(f"Gate for {stage}: approved.")
 
 

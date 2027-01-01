@@ -94,6 +94,6 @@ def starts_new_increment(project: Path, edit: Edit) -> bool:
     current = read_increment(ProjectFolder(project)) if content is not None else None
     if content is None or current is None:
         return False
-    # hashed as the run reads it (orchestrator `_ensure_increment`)
+    # hashed as the run reads it (`SpecArchive.ensure_increment`)
     digest = sha256_text(_unix(content.decode("utf-8")))
     return digest != current.requirements_sha256
