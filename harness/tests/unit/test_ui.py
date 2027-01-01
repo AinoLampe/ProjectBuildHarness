@@ -301,7 +301,7 @@ def test_a_partly_done_save_is_said(
     def fail(path: Path, content: bytes, expected: str | None) -> None:
         raise OSError("disk full")
 
-    monkeypatch.setattr("harness.ui.app.write_unchanged_since", fail)
+    monkeypatch.setattr("harness.ui.settings_api.write_unchanged_since", fail)
     text = {"name": "instructions", "text": "x", "fingerprint": None}
     body = {"changes": [CHANGE], "fingerprint": fingerprint(client), "documents": [text]}
 

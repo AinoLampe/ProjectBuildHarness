@@ -8,16 +8,6 @@ const run = {
   busy: false,
   error: "",
 };
-const STAGES = [
-  ["requirements", "Requirements"],
-  ["survey", "Survey"],
-  ["concept", "Concept"],
-  ["guidelines", "Guidelines"],
-  ["freeze", "Freeze"],
-  ["tickets", "Tickets"],
-  ["implement", "Implement"],
-];
-
 // Draw a part only when what it shows has changed: typed text stays.
 function part(id, from, draw) {
   const key = JSON.stringify(from);
@@ -579,7 +569,7 @@ function questions(data) {
 function stageList(data) {
   const state = data.progress.state;
   if (!state) return null;
-  return el("ul", { class: "stages", id: "stages" }, ...STAGES.map(([id, name]) => {
+  return el("ul", { class: "stages", id: "stages" }, ...data.stages.map(({ id, name }) => {
     let text = state.approvals[id] || "";
     if (id === "implement") text = state.implementation;
     if (id === "freeze") text = "";
@@ -640,27 +630,6 @@ function notes(data) {
 
 // ---- how a run ended -------------------------------------------------------
 
-// the headline per way a run can end; what to do about it comes from the server
-const ENDINGS = {
-  finished: "Finished.",
-  finished_with_warnings: "Finished, with open points.",
-  escalation: "Stopped: a decision of yours is needed.",
-  phase_boundary: "The active phase is implemented.",
-  usage_limit: "Paused: the usage limit of the Claude subscription was reached.",
-  budget_reached: "Stopped: the budget of this run is reached.",
-  rejected_twice: "Stopped: the result was rejected a second time.",
-  preflight_failed: "Stopped: a check before the run failed.",
-  container_unavailable: "Stopped: Docker or the container image is not available.",
-  call_failed: "Stopped: a call to Claude failed.",
-  unusable_answer: "Stopped: Claude's answer could not be used.",
-  project_not_ready: "Stopped: the project is not ready.",
-  files_changed: "Stopped: files of the harness were changed during a run that was killed.",
-  invalid_config: "Stopped: the settings are not valid.",
-  harness_error: "Stopped: the run failed.",
-  unexpected_error: "Stopped: an unexpected error.",
-  project_busy: "Not started: another run is working on this project.",
-  stopped: "Stopped. Finished stages and tickets are kept.",
-};
 // endings whose messages are technical; the explanation says what happened
 const DETAILS = ["harness_error", "unexpected_error", "unusable_answer"];
 
@@ -718,7 +687,7 @@ function result(data) {
     if (!ending) return [];
     const messages = ending.messages.map((m) => el("p", {}, m));
     return [el("div", { class: "card", id: "ending", "data-kind": ending.kind },
-      el("h2", {}, ENDINGS[ending.kind] || ending.kind),
+      el("h2", {}, ending.headline || ending.kind),
       el("p", { class: "explanation" }, ending.explanation),
       ...(DETAILS.includes(ending.kind)
         ? [el("details", {}, el("summary", {}, "Technical details"), ...messages)] : messages),
@@ -787,7 +756,7 @@ function waiting(data) {
     });
   }
   if (!data.running && data.result) {
-    const headline = ENDINGS[data.result.kind] || data.result.kind;
+    const headline = data.result.headline || data.result.kind;
     events.push({ id: data.result.id, mark: "(done)", text: `The run has ended. ${headline}` });
   }
   return events;

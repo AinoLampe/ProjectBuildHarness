@@ -313,3 +313,22 @@ def answer_questions(
     resolution = "\n".join(lines)
     resolve_escalation(folder, ticket, resolution, now)
     return resolution
+
+
+def answer_escalation(
+    folder: ProjectFolder,
+    ticket: str | None,
+    now: datetime,
+    *,
+    answers: list[int | str] | None = None,
+    choose: int | None = None,
+    text: str = "",
+) -> None:
+    """Resolve the open escalation the way the user answered it: the answers to
+    its questions, the number of a proposal, or a text of their own."""
+    if answers is not None:
+        answer_questions(folder, ticket, answers, now)
+    elif choose is not None:
+        choose_proposal(folder, ticket, choose, now)
+    else:
+        resolve_escalation(folder, ticket, text, now)

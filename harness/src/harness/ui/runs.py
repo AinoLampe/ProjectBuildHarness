@@ -4,15 +4,16 @@ One worker process at a time. Its messages are kept here; the page asks for
 the current state at short intervals.
 """
 
+import contextlib
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 from harness.core.errors import HarnessError
-from harness.lock import active_run
+from harness.lock import ProjectBusy, active_run, project_lock
 from harness.worker_client import Worker
 
 Message = dict[str, Any]
@@ -21,6 +22,10 @@ Command = Callable[[Path, str | None], Sequence[str]]
 _KEPT_NOTES = 200
 # a worker that was just started does not hold the lock yet
 _WAITING = {"interview": "Waiting for your answers", "approval": "Waiting for your approval"}
+
+
+class Locked(HarnessError):  # reads as what happened
+    """Settings and input files are read-only while a run is active."""
 
 
 class RunRefused(HarnessError):  # reads as what happened
@@ -51,6 +56,18 @@ class RunManager:
     def running(self) -> bool:
         with self._lock:
             return self._worker is not None and self.result is None
+
+    @contextlib.contextmanager
+    def unlocked(self) -> Generator[None]:
+        """Held while something a run reads is written, so none starts meanwhile."""
+        reason = "a run is active; settings and input files can be changed when it has ended"
+        if self.running:
+            raise Locked(reason)
+        try:
+            with project_lock(self.project, "harness ui, saving"):
+                yield
+        except ProjectBusy as busy:
+            raise Locked(f"{reason} ({busy})") from busy
 
     def holder(self) -> str | None:
         """Who holds the project: this server's run, or one in a terminal."""
