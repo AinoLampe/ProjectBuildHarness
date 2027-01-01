@@ -100,6 +100,9 @@ class ProjectFolder:
     def tickets_zip(self) -> Path:
         return self.root / "tickets.zip"
 
+    def epic_files(self) -> list[Path]:
+        return sorted(self.spec_tickets_epics_dir.glob("E*.md"))
+
     def ticket_files(self) -> list[Path]:
         """The ticket files, without the overview."""
         overview = self.spec_tickets_overview_md.name

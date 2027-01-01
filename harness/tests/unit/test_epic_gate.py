@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from harness.build_plan import expand_units, parse_epic_file, plan_build_order
 from harness.cli import app
 from harness.contracts import Epic
 from harness.core.errors import EscalationRequired
@@ -19,11 +20,6 @@ from harness.journal import (
     read_progress,
     read_rounds,
     record_progress,
-)
-from harness.stages.implement import (
-    expand_units,
-    parse_epic_file,
-    plan_build_order,
 )
 from harness.stages.review import run_epic_gate_checks
 from harness.stages.tickets import render_epic_md

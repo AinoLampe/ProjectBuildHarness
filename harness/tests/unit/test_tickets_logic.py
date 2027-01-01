@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from harness.build_plan import parse_epic_file, parse_ticket_file, plan_build_order
 from harness.contracts import EpicPlan, TicketItem, TicketSet, parse_structured
 from harness.core.errors import DagCycleError, DagReferenceError, EpicClosureError, StageError
-from harness.stages.implement import parse_epic_file, parse_ticket_file, plan_build_order
 from harness.stages.tickets import (
     check_epic_closure,
     filter_active_phase,

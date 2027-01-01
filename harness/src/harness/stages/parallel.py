@@ -24,10 +24,11 @@ from datetime import datetime
 from harness.adapters.claude_cli import UsageLimitReached
 from harness.adapters.coding import CodingAgentAdapter
 from harness.budget import BudgetGuard
+from harness.build_plan import EpicSpec, TicketSpec, acceptance_unit_id, close_unit_id
 from harness.contracts import Proposal
 from harness.core.errors import BudgetExceeded, EscalationRequired
 from harness.core.session import current_session
-from harness.dag import TicketNode, ready_nodes, transitive_dependents
+from harness.dag import TicketNode, edges_within, ready_nodes, transitive_dependents
 from harness.journal import (
     DecisionRecord,
     EscalationRecord,
@@ -53,15 +54,7 @@ from harness.journal import (
     write_pending_merge,
 )
 from harness.prompts import render_prompt
-from harness.stages.implement import (
-    DialogueOutcome,
-    DialogueUnit,
-    EpicSpec,
-    ImplementStage,
-    TicketSpec,
-    acceptance_unit_id,
-    close_unit_id,
-)
+from harness.stages.implement import DialogueOutcome, DialogueUnit, ImplementStage
 from harness.stages.review import run_objective_checks
 from harness.workspace import Session, Workspace, WorkspaceError
 
@@ -556,14 +549,13 @@ class _TicketScheduler:
         could not be completed because a unit escalated."""
         stage = self.stage
         members = set(ticket_ids)
-        nodes = [
-            TicketNode(
-                id=t,
-                depends_on=[d for d in self.specs[t].depends_on if d in members],
-                blocks=[b for b in self.specs[t].blocks if b in members],
-            )
-            for t in ticket_ids
-        ]
+        nodes = edges_within(
+            [
+                TicketNode(id=t, depends_on=self.specs[t].depends_on, blocks=self.specs[t].blocks)
+                for t in ticket_ids
+            ],
+            members,
+        )
         done = {t for t in ticket_ids if t in self.completed}
         failed: set[str] = set()
         blocked: set[str] = set()

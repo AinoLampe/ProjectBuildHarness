@@ -7,6 +7,14 @@ from pathlib import Path
 import yaml
 
 from harness.artifacts import stage_artifacts
+from harness.build_plan import (
+    acceptance_unit_id,
+    close_unit_id,
+    current_unit_bases,
+    load_epics,
+    load_tickets_and_epics,
+    plan_parallel_batches,
+)
 from harness.completion import approval_state
 from harness.config import HarnessConfig
 from harness.contracts import CheckCommands
@@ -35,15 +43,7 @@ from harness.journal import (
     spend_by_stage,
     spend_total,
 )
-from harness.stages.implement import (
-    FINAL_ACCEPTANCE_MARKER,
-    acceptance_unit_id,
-    close_unit_id,
-    current_unit_bases,
-    parse_epic_file,
-    parse_ticket_file,
-    plan_parallel_batches,
-)
+from harness.stages.implement import FINAL_ACCEPTANCE_MARKER
 from harness.stages.requirements import parse_ambiguity_lines, parse_requirement_lines
 from harness.stages.survey import is_greenfield, read_survey_mode
 
@@ -237,10 +237,7 @@ def _epics(folder: ProjectFolder, done_ids: set[str], acceptance: bool) -> list[
     if not folder.spec_tickets_epics_dir.is_dir():
         return []
     try:
-        epics = [
-            parse_epic_file(p, folder.read_text(p) or "")
-            for p in sorted(folder.spec_tickets_epics_dir.glob("E*.md"))
-        ]
+        epics = load_epics(folder)
     except (StageError, ValueError):  # half-written by a run, or broken by hand
         return []
     if not epics:
@@ -275,11 +272,7 @@ def _batches(folder: ProjectFolder) -> list[tuple[str, list[list[str]]]]:
     if not (folder.spec_tickets_dir.is_dir() and folder.spec_tickets_epics_dir.is_dir()):
         return []
     try:
-        specs = [parse_ticket_file(p, folder.read_text(p) or "") for p in folder.ticket_files()]
-        epics = [
-            parse_epic_file(p, folder.read_text(p) or "")
-            for p in sorted(folder.spec_tickets_epics_dir.glob("E*.md"))
-        ]
+        specs, epics = load_tickets_and_epics(folder)
         return plan_parallel_batches(specs, epics)
     except (StageError, DagCycleError, DagReferenceError, ValueError):
         return []
