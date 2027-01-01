@@ -1,6 +1,7 @@
-"""Shared plumbing for everything that shells out to the `claude` CLI on a
-Claude subscription (PBH-3): credential scrubbing, the login preflight, and
-recognising subscription usage / rate limits in the CLI's output.
+"""Shared plumbing for everything that shells out to the `claude` CLI: the
+argv of a call, its JSON envelope and what kind of failure it reports, and for a
+Claude subscription (PBH-3) credential scrubbing, the login preflight and
+recognising usage / rate limits in the CLI's output.
 
 A subscription is not billed per token but has usage and rate limits, so a
 limit hit is its own error type (`UsageLimitReached`): short rate limits are
@@ -12,11 +13,12 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal, cast
 
+from harness.adapters.text import TokenUsage
 from harness.core.errors import AdapterError
 from harness.processes import run_process
 
@@ -50,7 +52,7 @@ MIN_CLAUDE_MAJOR_VERSION = 2
 # call that has an effort configured (PBH-20).
 EFFORT_ENV_VAR = "CLAUDE_CODE_EFFORT_LEVEL"
 
-_RATE_LIMIT_RETRIES = 3
+RATE_LIMIT_RETRIES = 3
 _RATE_LIMIT_BACKOFF_BASE_S = 5.0
 
 
@@ -133,12 +135,6 @@ def detect_usage_limit(*texts: str) -> UsageLimitReached | None:
     )
 
 
-def api_error_status(envelope: Mapping[str, object]) -> int | None:
-    """The HTTP status an error envelope reports, if any."""
-    status = envelope.get("api_error_status")
-    return status if isinstance(status, int) else None
-
-
 def is_transient_error(text: str) -> bool:
     """A server or connection error that is worth retrying (rate limits are
     recognised by `detect_usage_limit`)."""
@@ -150,7 +146,130 @@ def rate_limit_delay_s(attempt: int) -> float:
     return _RATE_LIMIT_BACKOFF_BASE_S * (2**attempt)
 
 
-RATE_LIMIT_RETRIES = _RATE_LIMIT_RETRIES
+@dataclass(frozen=True)
+class Failure:
+    """What kind of failure a call reported: a usage or rate `limit`, a
+    `temporary` server or connection error (both can apply, as for a 529), or,
+    with neither, a final one."""
+
+    limit: UsageLimitReached | None
+    temporary: bool
+
+    @property
+    def rate_limited(self) -> bool:
+        return self.limit is not None and self.limit.kind == "rate"
+
+
+def classify_failure(
+    reason: str, stderr: str, status: int | None, *, excerpt: int | None = None
+) -> Failure:
+    """`reason` is what the CLI or the harness says went wrong, `status` the
+    HTTP status of the error envelope. `excerpt` cuts the message of a limit
+    that only the status shows."""
+    limit = detect_usage_limit(reason, stderr)
+    if limit is None and status == 429:
+        limit = UsageLimitReached(reason[:excerpt], kind="rate")
+    temporary = (status is not None and status >= 500) or is_transient_error(reason)
+    return Failure(limit, temporary)
+
+
+def claude_command(
+    model: str,
+    options: Sequence[str],
+    *,
+    effort: str | None = None,
+    format_first: bool = False,
+) -> list[str]:
+    """The argv of a `claude -p` call that answers with one JSON envelope."""
+    chosen = ["--model", model]
+    output = ["--output-format", "json"]
+    parts = [*output, *chosen, *options] if format_first else [*options, *chosen, *output]
+    return ["claude", "-p", *parts, *(["--effort", effort] if effort else [])]
+
+
+def as_int(value: object, default: int = 0) -> int:
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int | float | str):
+        return int(value)
+    return default
+
+
+def as_float(value: object, default: float = 0.0) -> float:
+    if isinstance(value, int | float | str):
+        return float(value)
+    return default
+
+
+@dataclass(frozen=True)
+class Envelope:
+    """The JSON object `claude -p --output-format json` prints (T-340):
+    `{"type": "result", "subtype": "success" | "error_*", "is_error": bool,
+    "result": "<final text>", "session_id": str, "total_cost_usd": float,
+    "usage": {"input_tokens": int, "output_tokens": int, ...}}`. Re-verify
+    if the CLI changes it."""
+
+    data: Mapping[str, object]
+
+    @classmethod
+    def parse(cls, text: str) -> "Envelope | None":
+        try:
+            parsed: object = json.loads(text)
+        except json.JSONDecodeError:
+            return None
+        return cls(cast("dict[str, object]", parsed)) if isinstance(parsed, dict) else None
+
+    @property
+    def flagged(self) -> bool:
+        return bool(self.data.get("is_error"))
+
+    @property
+    def is_error(self) -> bool:
+        """Without an `is_error` field, everything but `success` is one."""
+        if "is_error" in self.data:
+            return self.flagged
+        return self.data.get("subtype") != "success"
+
+    @property
+    def subtype(self) -> str:
+        return str(self.data.get("subtype") or "")
+
+    @property
+    def stop_reason(self) -> str:
+        return str(self.data.get("stop_reason") or "")
+
+    @property
+    def result(self) -> str:
+        """The final text; empty without one."""
+        result = self.data.get("result")
+        return str(result or "")
+
+    @property
+    def text(self) -> str:
+        result = self.data.get("result")
+        return result if isinstance(result, str) else ""
+
+    def result_or(self, default: str) -> str:
+        return str(self.data.get("result", default))
+
+    @property
+    def usage(self) -> TokenUsage:
+        raw = self.data.get("usage")
+        usage = cast("dict[str, object]", raw) if isinstance(raw, dict) else {}
+        return TokenUsage(
+            input_tokens=as_int(usage.get("input_tokens")),
+            output_tokens=as_int(usage.get("output_tokens")),
+        )
+
+    @property
+    def cost_usd(self) -> float:
+        return as_float(self.data.get("total_cost_usd"))
+
+    @property
+    def api_status(self) -> int | None:
+        """The HTTP status an error envelope reports, if any."""
+        status = self.data.get("api_error_status")
+        return status if isinstance(status, int) else None
 
 
 @dataclass(frozen=True)
