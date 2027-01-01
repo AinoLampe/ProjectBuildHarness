@@ -42,6 +42,15 @@ class GenerationResult:
     cost_usd: float | None = None
 
 
+def truncated_message(max_tokens: int, stop_reason: object) -> str:
+    return (
+        f"response truncated at max_tokens={max_tokens} output tokens "
+        f"(stop_reason='{stop_reason}'); the harness never treats truncated text as "
+        "complete — raise or remove models.<stage>.max_tokens (unset: the model's own "
+        "maximum), or shorten the expected output"
+    )
+
+
 class TextStageAdapter(Protocol):
     """Anything that can turn a prompt + declared input files into text.
 

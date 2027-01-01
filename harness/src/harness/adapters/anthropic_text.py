@@ -16,7 +16,7 @@ from typing import Protocol, cast
 import anthropic
 import httpx
 
-from harness.adapters.text import GenerationResult, TokenUsage, compose_message
+from harness.adapters.text import GenerationResult, TokenUsage, compose_message, truncated_message
 from harness.core.errors import AdapterError, AnswerTruncated
 from harness.models_catalog import max_output_tokens
 
@@ -147,10 +147,7 @@ class AnthropicTextAdapter:
 
         if message.stop_reason in _CUT_OFF_REASONS:
             raise AnswerTruncated(
-                f"response truncated at max_tokens={self._max_tokens} output tokens "
-                f"(stop_reason='{message.stop_reason}'); the harness never treats truncated text "
-                "as complete — raise or remove models.<stage>.max_tokens (unset: the model's own "
-                "maximum), or shorten the expected output",
+                truncated_message(self._max_tokens, message.stop_reason),
                 input_tokens=message.usage.input_tokens,
                 output_tokens=message.usage.output_tokens,
             )

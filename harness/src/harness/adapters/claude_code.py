@@ -25,15 +25,13 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import cast
 
 from harness.adapters.claude_cli import (
     EFFORT_ENV_VAR,
     RATE_LIMIT_RETRIES,
-    UsageLimitReached,
-    api_error_status,
-    detect_usage_limit,
-    is_transient_error,
+    Envelope,
+    classify_failure,
+    claude_command,
     rate_limit_delay_s,
     scrubbed_env,
 )
@@ -90,12 +88,6 @@ def _read_deny_rules(project_root: Path) -> list[str]:
 # as an argument it is limited to 128 KiB on Linux and ~32,000 characters on
 # Windows, and other users could read it in the process list (PBH-49).
 ProcessRunner = Callable[[list[str], Path, str], "subprocess.CompletedProcess[str]"]
-
-# `claude -p --output-format json` emits one JSON envelope: {"type": "result",
-# "subtype": "success" | "error_*", "is_error": bool, "result": "<final text>",
-# "session_id": str, "total_cost_usd": float, "usage": {"input_tokens": int,
-# "output_tokens": int, ...}} (T-340; verified against the installed CLI's
-# documented schema at implementation time — re-verify if the CLI changes it).
 
 
 @dataclass(frozen=True)
@@ -155,35 +147,6 @@ def _make_default_process_runner(timeout_s: float, *, subscription: bool = False
     return runner
 
 
-def as_int(value: object, default: int = 0) -> int:
-    if isinstance(value, bool):
-        return int(value)
-    if isinstance(value, int | float | str):
-        return int(value)
-    return default
-
-
-def as_float(value: object, default: float = 0.0) -> float:
-    if isinstance(value, int | float | str):
-        return float(value)
-    return default
-
-
-def usage_from_envelope(envelope: dict[str, object]) -> TokenUsage:
-    usage_obj = envelope.get("usage")
-    usage_dict = cast("dict[str, object]", usage_obj) if isinstance(usage_obj, dict) else {}
-    return TokenUsage(
-        input_tokens=as_int(usage_dict.get("input_tokens")),
-        output_tokens=as_int(usage_dict.get("output_tokens")),
-    )
-
-
-def envelope_is_error(envelope: dict[str, object]) -> bool:
-    if "is_error" in envelope:
-        return bool(envelope["is_error"])
-    return envelope.get("subtype") != "success"
-
-
 @dataclass
 class ClaudeCodeAdapter:
     """`project_root` is the cwd for `review()` (which has no workdir
@@ -233,65 +196,54 @@ class ClaudeCodeAdapter:
 
     def run(self, workdir: Path, prompt: str, sandbox: Sandbox) -> AgentResult:
         sandbox.confine(workdir)
-        command = [
-            "claude",
-            "-p",
-            "--permission-mode",
-            "dontAsk",
-            "--allowedTools",
-            ",".join(_IMPLEMENT_TOOLS),
-            "--disallowedTools",
-            ",".join(_DISALLOWED_BASH_PATTERNS),
-            "--model",
+        command = claude_command(
             self.implement_model,
-            "--output-format",
-            "json",
-        ]
-        if self.implement_effort:
-            command += ["--effort", self.implement_effort]
-        completed = self._invoke(command, prompt, workdir, sandbox)
-        envelope = self._parse_json_or_raise(completed.stdout)
-
-        return AgentResult(
-            success=not envelope_is_error(envelope),
-            summary=str(envelope.get("result", completed.stdout)),
-            usage=usage_from_envelope(envelope),
-            cost_usd=as_float(envelope.get("total_cost_usd")),
+            [
+                "--permission-mode",
+                "dontAsk",
+                "--allowedTools",
+                ",".join(_IMPLEMENT_TOOLS),
+                "--disallowedTools",
+                ",".join(_DISALLOWED_BASH_PATTERNS),
+            ],
+            effort=self.implement_effort,
         )
+        return self._agent_result(self._invoke(command, prompt, workdir, sandbox))
 
     def inspect(self, prompt: str) -> AgentResult:
         """A fresh, read-only `claude -p` over the project root (T-610) —
         the shared primitive behind the survey (and, T-650, the reviewer)."""
-        command = [
-            "claude",
-            "-p",
-            "--permission-mode",
-            "dontAsk",
-            # --tools limits which tools exist; --allowedTools only permits
-            # them. No settings or MCP servers, which could add to both (PBH-62).
-            "--tools",
-            ",".join(_REVIEW_TOOLS),
-            "--allowedTools",
-            ",".join(_REVIEW_TOOLS),
-            "--setting-sources",
-            "",
-            "--strict-mcp-config",
-            "--model",
+        command = claude_command(
             self.review_model,
-            "--output-format",
-            "json",
-        ]
-        if self.review_effort:
-            command += ["--effort", self.review_effort]
+            [
+                "--permission-mode",
+                "dontAsk",
+                # --tools limits which tools exist; --allowedTools only permits
+                # them. No settings or MCP servers, which could add to both (PBH-62).
+                "--tools",
+                ",".join(_REVIEW_TOOLS),
+                "--allowedTools",
+                ",".join(_REVIEW_TOOLS),
+                "--setting-sources",
+                "",
+                "--strict-mcp-config",
+            ],
+            effort=self.review_effort,
+        )
         if denied := _read_deny_rules(self.project_root):
             command += ["--disallowedTools", ",".join(denied)]
-        completed = self._invoke(command, prompt, self.project_root)
-        envelope = self._parse_json_or_raise(completed.stdout)
+        return self._agent_result(self._invoke(command, prompt, self.project_root))
+
+    @staticmethod
+    def _agent_result(completed: "subprocess.CompletedProcess[str]") -> AgentResult:
+        envelope = Envelope.parse(completed.stdout)
+        if envelope is None:
+            raise EnvelopeError(f"claude -p returned non-JSON output: {completed.stdout!r}")
         return AgentResult(
-            success=not envelope_is_error(envelope),
-            summary=str(envelope.get("result", completed.stdout)),
-            usage=usage_from_envelope(envelope),
-            cost_usd=as_float(envelope.get("total_cost_usd")),
+            success=not envelope.is_error,
+            summary=envelope.result_or(completed.stdout),
+            usage=envelope.usage,
+            cost_usd=envelope.cost_usd,
         )
 
     def review(
@@ -334,50 +286,50 @@ class ClaudeCodeAdapter:
     def _invoke(
         self, command: list[str], prompt: str, cwd: Path, sandbox: Sandbox | None = None
     ) -> "subprocess.CompletedProcess[str]":
-        assert self.process_runner is not None  # guaranteed by __post_init__
         box: Sandbox | None = None
         if self.agent_in_container:
             box = sandbox or self.sandbox
             assert box is not None  # guaranteed by __post_init__
             command = self._container_command(command, cwd, box)
         for attempt in range(RATE_LIMIT_RETRIES + 1):
-            last = attempt == RATE_LIMIT_RETRIES
-            try:
-                completed = self.process_runner(command, cwd, prompt)
-            except subprocess.TimeoutExpired as exc:
-                raise AgentCallFailed(
-                    f"claude -p timed out after {self.command_timeout_s}s"
-                ) from exc
-            except OSError as exc:
-                raise AgentCallFailed(f"failed to invoke claude -p: {exc}") from exc
-            if box is not None:
-                # PBH-40: a container that cannot run the agent is a setup
-                # problem, not an unparseable answer
-                box.check_setup(["claude"], completed.returncode, completed.stderr)
+            completed = self._call_once(command, prompt, cwd, box)
             failure = self._failure(completed)
             if failure is None:
                 return completed
-            # PBH-42: temporary errors are retried in both backends
-            status = failure.api_status
-            limit = detect_usage_limit(str(failure), completed.stderr)
-            if limit is None and status == 429:
-                limit = UsageLimitReached(str(failure), kind="rate")
-            if limit is not None and self.subscription:
-                if limit.kind == "usage" or last:
-                    raise limit
-            elif last or not (
-                (limit is not None and limit.kind == "rate")
-                or (status is not None and status >= 500)
-                or is_transient_error(str(failure))
-            ):
-                raise failure
+            self._raise_unless_retried(failure, completed.stderr, attempt == RATE_LIMIT_RETRIES)
             self.sleep(rate_limit_delay_s(attempt))
         raise AssertionError("unreachable")  # pragma: no cover
+
+    def _call_once(
+        self, command: list[str], prompt: str, cwd: Path, box: Sandbox | None
+    ) -> "subprocess.CompletedProcess[str]":
+        assert self.process_runner is not None  # guaranteed by __post_init__
+        try:
+            completed = self.process_runner(command, cwd, prompt)
+        except subprocess.TimeoutExpired as exc:
+            raise AgentCallFailed(f"claude -p timed out after {self.command_timeout_s}s") from exc
+        except OSError as exc:
+            raise AgentCallFailed(f"failed to invoke claude -p: {exc}") from exc
+        if box is not None:
+            # PBH-40: a container that cannot run the agent is a setup
+            # problem, not an unparseable answer
+            box.check_setup(["claude"], completed.returncode, completed.stderr)
+        return completed
+
+    def _raise_unless_retried(self, failure: AgentCallFailed, stderr: str, last: bool) -> None:
+        """Temporary errors are retried in both backends (PBH-42); a limit of
+        the subscription only while it is a short rate limit."""
+        found = classify_failure(str(failure), stderr, failure.api_status)
+        if found.limit is not None and self.subscription:
+            if found.limit.kind == "usage" or last:
+                raise found.limit
+        elif last or not (found.rate_limited or found.temporary):
+            raise failure
 
     def _failure(self, completed: "subprocess.CompletedProcess[str]") -> AgentCallFailed | None:
         """The error of a call that produced no answer: a non-zero exit or an
         error envelope. An answer that merely cannot be parsed is not one."""
-        envelope = self._parse_json(completed.stdout)
+        envelope = Envelope.parse(completed.stdout)
         if envelope is None:
             if completed.returncode == 0:
                 return None
@@ -385,32 +337,16 @@ class ClaudeCodeAdapter:
             return AgentCallFailed(
                 f"claude -p failed (exit code {completed.returncode}): {reason[:1000]}"
             )
-        subtype = str(envelope.get("subtype") or "")
-        if not (
-            completed.returncode != 0 or envelope.get("is_error") or subtype.startswith("error")
-        ):
+        subtype = envelope.subtype
+        if not (completed.returncode != 0 or envelope.flagged or subtype.startswith("error")):
             return None
-        reason = str(envelope.get("result") or completed.stderr.strip() or subtype)
-        usage = usage_from_envelope(envelope)
+        reason = envelope.result or completed.stderr.strip() or subtype
+        usage = envelope.usage
         failed = AgentCallFailed(
             f"claude -p reported an error: {reason[:1000]}",
             input_tokens=usage.input_tokens,
             output_tokens=usage.output_tokens,
-            cost_usd=as_float(envelope.get("total_cost_usd")),
+            cost_usd=envelope.cost_usd,
         )
-        failed.api_status = api_error_status(envelope)
+        failed.api_status = envelope.api_status
         return failed
-
-    @staticmethod
-    def _parse_json(text: str) -> dict[str, object] | None:
-        try:
-            parsed: object = json.loads(text)
-        except json.JSONDecodeError:
-            return None
-        return cast("dict[str, object]", parsed) if isinstance(parsed, dict) else None
-
-    def _parse_json_or_raise(self, text: str) -> dict[str, object]:
-        parsed = self._parse_json(text)
-        if parsed is None:
-            raise EnvelopeError(f"claude -p returned non-JSON output: {text!r}")
-        return parsed
