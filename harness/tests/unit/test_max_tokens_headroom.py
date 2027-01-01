@@ -1,5 +1,7 @@
 """Each stage's real `max_tokens` reaches the pre-call headroom check (T-710)."""
 
+import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -182,6 +184,21 @@ def test_both_adapters_send_the_limit_or_the_models_maximum(
 
     assert sent == [expected]
     assert cli.max_tokens == expected
+
+
+@pytest.mark.parametrize(("model", "expected"), [("opus", "128000"), ("claude-haiku-4-5", "64000")])
+def test_claude_is_told_the_models_maximum(model: str, expected: str) -> None:
+    seen: list[str] = []
+
+    def runner(
+        command: list[str], cwd: Path, stdin: str, env: Mapping[str, str]
+    ) -> "subprocess.CompletedProcess[str]":
+        seen.append(env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"])
+        return subprocess.CompletedProcess(command, 0, '{"is_error": false, "result": "x"}', "")
+
+    ClaudeCodeTextAdapter(model, process_runner=runner, environ={}).generate("hi", {})
+
+    assert seen == [expected]
 
 
 def test_the_builtin_presets_set_no_limit() -> None:

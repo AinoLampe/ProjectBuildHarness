@@ -45,7 +45,7 @@ TextProcessRunner = Callable[
 
 _MAX_ATTEMPTS = 3
 _BACKOFF_BASE_S = 1.0
-_TRUNCATION_MARKERS = ("max_tokens", "max_output")
+_TRUNCATION_MARKERS = ("max_tokens", "max_output", "context_window_exceeded")
 
 
 def _default_runner(timeout_s: float) -> TextProcessRunner:
@@ -67,8 +67,8 @@ class ClaudeCodeTextAdapter:
         model: str,
         max_tokens: int | None = None,
         *,
-        # a long answer takes more than a few minutes (PBH-93)
-        timeout_s: float = 1800.0,
+        # the longest answer (128,000 tokens) takes well over half an hour (PBH-93)
+        timeout_s: float = 3600.0,
         process_runner: TextProcessRunner | None = None,
         sleep: Callable[[float], None] = time.sleep,
         environ: Mapping[str, str] | None = None,
@@ -171,7 +171,9 @@ class ClaudeCodeTextAdapter:
             try:
                 completed = self._runner(self._command(), Path(empty_cwd), message, self._env())
             except subprocess.TimeoutExpired as exc:
-                raise _Transient(f"timed out after {self._timeout_s}s") from exc
+                # not retried: it would take as long again and use up the
+                # subscription's usage each time
+                raise AdapterError(f"claude -p timed out after {self._timeout_s}s") from exc
             except OSError as exc:
                 raise AdapterError(f"failed to invoke claude -p: {exc}") from exc
 

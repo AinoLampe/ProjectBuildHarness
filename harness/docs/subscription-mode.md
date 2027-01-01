@@ -125,4 +125,4 @@ be merged because of the limit are merged then without being implemented again. 
 
 CI runs the subscription tests without credentials (fake process runners). An opt-in
 smoke test talks to a real, logged-in `claude`; it is skipped unless enabled
-(`tests/contract/test_claude_code_text_adapter_smoke.py`, enabled with `HARNESS_LIVE_CLAUDE=1`). Text-stage retries after repeated timeouts can take up to 3 × 600 s.
+(`tests/contract/test_claude_code_text_adapter_smoke.py`, enabled with `HARNESS_LIVE_CLAUDE=1`). A text-stage call may take up to 60 minutes; a timeout ends the stage and is not retried.

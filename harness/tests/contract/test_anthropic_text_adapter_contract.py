@@ -128,7 +128,8 @@ def _connection_error() -> APIConnectionError:
     )
 
 
-def test_truncated_response_raises_adapter_error_not_returned_as_complete() -> None:
+@pytest.mark.parametrize("reason", ["max_tokens", "model_context_window_exceeded"])
+def test_truncated_response_raises_adapter_error_not_returned_as_complete(reason: str) -> None:
     class _TruncatingMessagesApi(_StreamingApi):
         def create(
             self, *, model: str, max_tokens: int, messages: list[dict[str, str]]
@@ -136,7 +137,7 @@ def test_truncated_response_raises_adapter_error_not_returned_as_complete() -> N
             return _FakeMessage(
                 content=[_FakeBlock(text="cut off mid-")],
                 usage=_FakeUsage(10, max_tokens),
-                stop_reason="max_tokens",
+                stop_reason=reason,
             )
 
     class _TruncatingClient:
