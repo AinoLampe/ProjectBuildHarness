@@ -26,6 +26,7 @@ from harness.adapters.claude_cli import (
 from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.adapters.claude_code_text import ClaudeCodeTextAdapter
 from harness.adapters.text import TextStageAdapter
+from harness.artifacts import REBUILD_STAGES
 from harness.budget import RATE_TABLE, BudgetGuard, ModelRate
 from harness.completion import unfinished_stages
 from harness.config import HarnessConfig, ModelRoute, load_config
@@ -85,9 +86,6 @@ def _print_what_the_output_cannot_show() -> None:
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(errors="replace")
-
-
-_STAGE_ARTIFACTS = ("requirements", "concept", "guidelines", "tickets", "implement")
 
 
 def interactive_gate_io(request: ApprovalRequest) -> GateResponse:
@@ -413,7 +411,7 @@ def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Cloc
 def run(
     project: Path = typer.Option(..., "--project", help="Project folder root."),
     from_stage: str | None = typer.Option(
-        None, "--from", help=f"Resume from one of: {', '.join(_STAGE_ARTIFACTS)}."
+        None, "--from", help=f"Resume from one of: {', '.join(REBUILD_STAGES)}."
     ),
     answers_file: Path | None = typer.Option(
         None,
@@ -425,8 +423,8 @@ def run(
     """Run the full pipeline (or resume — the orchestrator is idempotent).
     `--from <stage>` forces regeneration from that stage onward, moving its
     current artifacts aside rather than discarding them (T-330)."""
-    if from_stage is not None and from_stage not in _STAGE_ARTIFACTS:
-        typer.echo(f"--from must be one of: {', '.join(_STAGE_ARTIFACTS)}", err=True)
+    if from_stage is not None and from_stage not in REBUILD_STAGES:
+        typer.echo(f"--from must be one of: {', '.join(REBUILD_STAGES)}", err=True)
         raise typer.Exit(code=1)
 
     with _project_locked(project, "harness run"):

@@ -194,7 +194,7 @@ class GapTickets:
             requirement_ids=[f.location for f in missing if _REQUIREMENT_ID.fullmatch(f.location)],
         )
         frozen = read_frozen(folder, self.frozen_version)
-        overview = folder.read_text(folder.spec_tickets_dir / "000-overview.md") or ""
+        overview = folder.read_text(folder.spec_tickets_overview_md) or ""
         state = (
             folder.read_text(
                 folder.spec_lock_dir / self.frozen_version / "project-state.md", required=False
@@ -241,7 +241,7 @@ class GapTickets:
             written.append((path, path.name))
         epic_path = folder.spec_epic_md(epic.id, epic.slug)
         folder.write_text(epic_path, render_epic_md(epic, [t.id for t in tickets]))
-        with zipfile.ZipFile(folder.root / "tickets.zip", "a") as archive:
+        with zipfile.ZipFile(folder.tickets_zip, "a") as archive:
             for path, name in [*written, (epic_path, f"epics/{epic_path.name}")]:
                 archive.write(path, arcname=name)
         return epic_id

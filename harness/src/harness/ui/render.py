@@ -12,8 +12,6 @@ from markdown_it.token import Token
 from harness.file_store import unified
 from harness.folder import ProjectFolder
 
-_OVERVIEW = "000-overview.md"
-
 
 def _link_open(
     renderer: RendererProtocol, tokens: Sequence[Token], index: int, options: Any, env: Any
@@ -45,7 +43,11 @@ def tickets(project: Path) -> list[dict[str, str]]:
     folder = ProjectFolder(project)
     found: list[dict[str, str]] = []
     for path in sorted(folder.spec_tickets_dir.rglob("*.md")):
-        if path.name == _OVERVIEW or not path.is_file() or path.is_symlink():
+        if (
+            path.name == folder.spec_tickets_overview_md.name
+            or not path.is_file()
+            or path.is_symlink()
+        ):
             continue
         try:
             text = path.read_text(encoding="utf-8")
