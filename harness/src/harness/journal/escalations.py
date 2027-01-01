@@ -7,6 +7,7 @@ from typing import cast
 from pydantic import BaseModel
 
 from harness.contracts import Finding, OpenQuestion, Proposal
+from harness.core.names import SUPERSEDED, ticket_of_unit
 from harness.folder import ProjectFolder
 from harness.journal._store import RecordList, build_record, serialised
 from harness.journal.increments import active_increment, stamped
@@ -184,7 +185,7 @@ def ask_old_answers_again(
     for ticket, record in latest.items():
         resolution = record.resolution or ""
         # a superseded merge record was never an answer and is never applied
-        if record.build is not None or resolution.startswith("superseded"):
+        if record.build is not None or resolution.startswith(SUPERSEDED):
             continue
         if ticket is None:
             # run-level: only accepted differences of the final check count later
@@ -192,7 +193,7 @@ def ask_old_answers_again(
                 continue
             if FINAL_ACCEPTANCE_MARKER in done:
                 continue
-        elif ticket.removesuffix("::merge") in done:
+        elif ticket_of_unit(ticket) in done:
             continue
         closed = "; ".join(f.render() for f in record.closed) or "nothing"
         earlier = (

@@ -17,6 +17,7 @@ from harness.contracts import (
     parse_structured,
 )
 from harness.core.errors import AgentCallFailed, BudgetExceeded, EscalationRequired, StageError
+from harness.core.names import SUPERSEDED, is_merge_unit, ticket_of_unit
 from harness.journal import (
     CLOSING_ACTIONS,
     EscalationRecord,
@@ -36,7 +37,6 @@ from harness.stages.review import (
 from harness.stages.units import DialogueOutcome, DialogueUnit
 
 # how a merge-resolver escalation the harness answers itself is marked
-_SUPERSEDED = "superseded:"
 
 
 _FALLBACK_PROPOSALS = (
@@ -207,7 +207,7 @@ class Escalations:
     def still_holds(self, unit_id: str, escalation: EscalationRecord | None) -> bool:
         """Whether the findings of an answered escalation are still the unit's
         open ones: about the same work, and no later round has passed it."""
-        if escalation is None or unit_id.endswith("::merge"):
+        if escalation is None or is_merge_unit(unit_id):
             return False
         if escalation.basis not in (None, self.ctx.decision_key(unit_id)):
             return False
@@ -252,11 +252,11 @@ class Escalations:
         """The answered escalation whose decision holds for `unit_id`: its own,
         or for resolving a ticket's merge, the ticket's."""
         answer = own.resolution if own is not None else None
-        if answer is not None and not answer.startswith(_SUPERSEDED):
+        if answer is not None and not answer.startswith(f"{SUPERSEDED}:"):
             return own
-        if not unit_id.endswith("::merge"):
+        if not is_merge_unit(unit_id):
             return None
-        ticket = latest_escalation_for(self.ctx.folder, unit_id.removesuffix("::merge"))
+        ticket = latest_escalation_for(self.ctx.folder, ticket_of_unit(unit_id))
         return ticket if ticket is not None and ticket.resolution is not None else None
 
     def closed_findings(self, escalation: EscalationRecord | None) -> dict[str, Finding]:

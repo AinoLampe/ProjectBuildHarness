@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from harness.adapters.coding import AgentResult, CodingAgentAdapter
+from harness.build_plan import TicketSpec
 from harness.completion import (
     write_rounds_basis,
 )
@@ -146,6 +147,11 @@ class ReviewDialogue:
     def __init__(self, ctx: StageContext) -> None:
         self.ctx = ctx
         self.escalations = Escalations(ctx)
+
+    def implement_ticket(self, adapter: CodingAgentAdapter, spec: TicketSpec) -> DialogueOutcome:
+        escalation = latest_escalation_for(self.ctx.folder, spec.id)
+        resolution = escalation.resolution if escalation is not None else None
+        return self.run(adapter, self.ctx.ticket_unit(spec, resolution))
 
     def run(self, adapter: CodingAgentAdapter, unit: DialogueUnit) -> DialogueOutcome:
         """Bounded implementer <-> reviewer rounds for one unit (concept

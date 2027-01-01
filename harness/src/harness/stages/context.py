@@ -1,10 +1,12 @@
 """What the parts of the implementation stage share: its settings, what `run()`
 learns about the project, the prompts of a ticket and the guard of the project's files."""
 
+import os
 import threading
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Self
 
 from harness.adapters.coding import InspectorAdapter
 from harness.budget import BudgetGuard
@@ -19,6 +21,7 @@ from harness.contracts import (
     Severity,
 )
 from harness.core.clock import Clock
+from harness.core.names import ticket_of_unit
 from harness.folder import ProjectFolder
 from harness.journal import (
     ProgressEntry,
@@ -86,14 +89,14 @@ class StageContext:
     restore_failed: bool = False
     # the guidelines' declared check commands, read from the frozen spec in
     # `run()` (T-700); `None` keeps the Python defaults
-    checks: CheckCommands | None = field(default=None, init=False, repr=False)
+    checks: CheckCommands | None = field(default=None, repr=False)
     # set in `run()` (PBH-38): units finished before, whose code may exist, and
     # the hash of the text each unit is made from
-    rebuilt: set[str] = field(default_factory=set[str], init=False, repr=False)
+    rebuilt: set[str] = field(default_factory=set[str], repr=False)
     # units whose escalated code is not in the project and is not coming back
-    code_elsewhere: set[str] = field(default_factory=set[str], init=False, repr=False)
-    bases: dict[str, str] = field(default_factory=dict[str, str], init=False, repr=False)
-    project_guard: Protected | None = field(default=None, init=False, repr=False)
+    code_elsewhere: set[str] = field(default_factory=set[str], repr=False)
+    bases: dict[str, str] = field(default_factory=dict[str, str], repr=False)
+    project_guard: Protected | None = field(default=None, repr=False)
 
     @property
     def parallel_active(self) -> bool:
@@ -270,7 +273,7 @@ class StageContext:
         return path.relative_to(self.folder.root).as_posix()
 
     def decision_key(self, unit_id: str) -> str:
-        basis = self.bases.get(unit_id.removesuffix("::merge"))
+        basis = self.bases.get(ticket_of_unit(unit_id))
         return f"{basis}:{set_aside_count(self.folder)}"
 
     def blocking(self, findings: list[Finding]) -> list[Finding]:
@@ -291,3 +294,34 @@ class StageContext:
                 basis=self.bases.get(unit_id),
             ),
         )
+
+    def session_view(self, root: Path) -> Self:
+        """This stage working inside `root` — a parallel session's worktree
+        (PBH-6): the sandbox, the agent's working directory and the reviewer
+        are rooted there, while journal and spec writes still go to the
+        project folder. What `run()`
+        learned about the project is shared with this stage."""
+        rooted = getattr(self.reviewer, "with_root", None)
+        linked = self._linked_into(root)
+        # an in-container reviewer needs the same mounts
+        shared = {"read_only": linked} if linked else {}
+        return replace(
+            self,
+            sandbox=self.sandbox.for_root(root, read_only=linked),
+            reviewer=rooted(root, **shared) if callable(rooted) else self.reviewer,
+            work_root=root,
+            parallel_implementation_enabled=False,
+        )
+
+    def _linked_into(self, worktree: Path) -> list[Path]:
+        """The project's dependency directories that `worktree` links to. A
+        container only sees them if they are mounted where the link points
+        (PBH-58); Windows paths cannot be mounted that way."""
+        project = self.folder.root.resolve()
+        linked: list[Path] = []
+        for entry in self.parallel_link_paths:
+            source, link = project / entry, worktree / entry
+            # only the link the harness made: an agent must not choose a mount
+            if os.name != "nt" and link.is_symlink() and Path(os.readlink(link)) == source:
+                linked.append(source)
+        return linked

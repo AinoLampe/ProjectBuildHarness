@@ -19,6 +19,7 @@ from harness.folder import ProjectFolder
 from harness.journal import read_acceptance_baseline, read_rounds
 from harness.orchestrator import Orchestrator, OrchestratorResult
 from harness.sandbox import CommandResult, Sandbox
+from harness.stages.epics import EpicUnits
 from tests.fakes.docker import linux_docker
 from tests.fakes.fake_coding import FakeCodingAgent
 from tests.fakes.fake_orchestrator import StubOrchestrator
@@ -130,7 +131,7 @@ def test_for_other_test_tools_every_non_zero_baseline_is_red(
     )
     folder.write_text(folder.root / TEST_E01, "def test_x():\n    pass\n")
 
-    stage.epics.acceptance_objective(epic)
+    EpicUnits(stage).acceptance_objective(epic)
 
     baseline = read_acceptance_baseline(folder, "E01")
     assert baseline is not None and baseline.expected_red is red

@@ -18,6 +18,7 @@ from harness.core.errors import AgentCallFailed
 from harness.folder import ProjectFolder
 from harness.journal import read_progress
 from harness.orchestrator import Orchestrator
+from harness.stages.epics import EpicUnits
 from harness.stages.implement import ImplementStage
 from tests.fakes.configs import CONFIG_YAML, PARALLEL_CONFIG
 from tests.fakes.fake_parallel import ParallelAgent, RootSandbox
@@ -113,7 +114,7 @@ def test_a_green_acceptance_baseline_is_a_finding_only_in_a_first_build(
     stage.rebuilt = {"E01::acceptance-test"} if rebuild else set()
     epic = EpicSpec(id="E01", path=tmp_path, depends_on_epics=[], ticket_ids=[], scenarios=[])
 
-    _objective, findings = stage.epics.acceptance_objective(epic)
+    _objective, findings = EpicUnits(stage).acceptance_objective(epic)
 
     assert [f.id for f in findings] == ([] if rebuild else ["F-OBJ-B1"])
 
