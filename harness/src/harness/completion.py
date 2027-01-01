@@ -24,10 +24,12 @@ from typing import cast
 from harness.core.hashing import sha256_text
 from harness.folder import ProjectFolder
 from harness.journal import (
+    BUILD_FILE,
     GateOutcome,
     active_increment,
     archive_rounds,
     build_number,
+    build_record,
     edited_before_rerun,
     latest_gate_outcome,
     read_progress,
@@ -36,7 +38,6 @@ from harness.journal import (
 )
 
 _UNFINISHED = "unfinished-stages.json"
-_BUILD = "build.json"
 _ACTIVATED = "activated-tests.json"
 _BASIS = "basis.json"
 
@@ -106,15 +107,10 @@ def approval_state(folder: ProjectFolder, stage: str, path: Path) -> str:
     return outcome.decision
 
 
-def _record(folder: ProjectFolder) -> dict[str, object]:
-    raw = folder.read_json(folder.journal_dir / _BUILD, required=False)
-    return cast("dict[str, object]", raw) if raw else {}
-
-
 def built_units(folder: ProjectFolder) -> set[str]:
     """Units an earlier build of this increment had finished; their code may
     still be in the project. (`build.json` is archived with the increment.)"""
-    return set(cast("list[str]", _record(folder).get("units", [])))
+    return set(cast("list[str]", build_record(folder).get("units", [])))
 
 
 def record_activated_tests(folder: ProjectFolder, epic_id: str, targets: list[Path]) -> None:
@@ -132,7 +128,7 @@ def _activated_tests(folder: ProjectFolder, epic_id: str) -> list[str]:
 
 def finish_set_aside(folder: ProjectFolder) -> None:
     """Complete the moves of `set_aside_results`, also after an interruption."""
-    record = _record(folder)
+    record = build_record(folder)
     pending = cast("dict[str, object] | None", record.get("pending"))
     if pending is None:
         return
@@ -143,7 +139,7 @@ def finish_set_aside(folder: ProjectFolder) -> None:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.move(str(source), str(target))
     del record["pending"]
-    folder.write_json_atomic(folder.journal_dir / _BUILD, record)
+    folder.write_json_atomic(folder.journal_dir / BUILD_FILE, record)
 
 
 def _move(folder: ProjectFolder, paths: list[Path], units: set[str], destination: Path) -> None:
@@ -152,9 +148,9 @@ def _move(folder: ProjectFolder, paths: list[Path], units: set[str], destination
         number += 1
         free = destination.with_name(f"{destination.name}-{number}")
     folder.write_json_atomic(
-        folder.journal_dir / _BUILD,
+        folder.journal_dir / BUILD_FILE,
         {
-            **_record(folder),
+            **build_record(folder),
             "units": sorted(built_units(folder) | units),
             # written before the first move, so that it can be completed
             "pending": {
@@ -176,7 +172,8 @@ def set_aside_results(
     finish_set_aside(folder)
     if new_tickets:
         folder.write_json_atomic(
-            folder.journal_dir / _BUILD, {**_record(folder), "number": build_number(folder) + 1}
+            folder.journal_dir / BUILD_FILE,
+            {**build_record(folder), "number": build_number(folder) + 1},
         )
     epics = folder.journal_epics_dir
     results = [
@@ -200,8 +197,8 @@ def set_aside_results(
     if folder.journal_tickets_dir.is_dir():
         units |= {p.name for p in folder.journal_tickets_dir.iterdir() if p.is_dir()}
     folder.write_json_atomic(
-        folder.journal_dir / _BUILD,
-        {**_record(folder), "moves": set_aside_count(folder) + 1},
+        folder.journal_dir / BUILD_FILE,
+        {**build_record(folder), "moves": set_aside_count(folder) + 1},
     )
     _move(folder, [*tests, *results], units, destination)
     return True
