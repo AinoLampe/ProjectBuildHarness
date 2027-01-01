@@ -924,7 +924,10 @@ const DOCUMENTS = {
   requirements: ["Requirements (requirements.md)",
     "What should be built, in your own words. The harness starts from this text."],
   instructions: ["Instructions (instructions.md)",
-    "Optional rules for how to work. Changing only this does not start a new increment " +
+    "Optional. Guides only the structuring of the requirements and the concept interview. " +
+    "Coding and escalation rules belong in the guidelines (edit them at the guidelines " +
+    "approval); rules for the implementer can also go in a CLAUDE.md in the project folder, " +
+    "which the reviewer does not load (commit it for parallel sessions). Changing only this does not start a new increment " +
     "or generate approved stages again."],
 };
 

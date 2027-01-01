@@ -325,6 +325,14 @@ def start_increment(project: Path, text: str) -> None:
 
 def test_both_texts_are_created_and_changed(settings: Page, project: Path) -> None:
     group(settings, "Requirements")
+    # where the instructions are used, and where rules for the code belong (PBH-95)
+    for said in (
+        "only the structuring of the requirements and the concept interview",
+        "guidelines approval",
+        "CLAUDE.md in the project folder, which the reviewer does not load",
+        "new increment",
+    ):
+        expect(settings.get_by_text(said).first).to_be_visible()
     document(settings, "requirements").fill("Grüße aus Köln.\n- ü\n")
     document(settings, "instructions").fill("Be brief.")
     expect(settings.locator("#status")).to_have_text("2 unsaved changes")
