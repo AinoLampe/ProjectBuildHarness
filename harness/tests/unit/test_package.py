@@ -23,6 +23,7 @@ def test_the_wheel_contains_the_page_and_the_presets(tmp_path: Path) -> None:
     expected = [
         path.relative_to(SOURCE / "src").as_posix()
         for folder in ("harness/ui/static", "harness/builtin_presets")
-        for path in (SOURCE / "src" / folder).iterdir()
+        for path in (SOURCE / "src" / folder).rglob("*")
+        if path.is_file()
     ]
-    assert len(expected) == 8 and set(expected) <= packed
+    assert "harness/ui/static/run/start.js" in expected and set(expected) <= packed
