@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from harness.stages.epics import EpicUnits
 from tests.fakes.fake_reviewer import UnitReviewer
 from tests.fakes.projects import write_project
 from tests.fakes.sandbox import epic_sandbox
@@ -41,7 +42,7 @@ def test_activation_leaves_what_a_link_leads_to(tmp_path: Path, linked: str) -> 
     else:
         _directory_link(pending, outside)
 
-    stage.epics.activate_acceptance_tests(SimpleNamespace(id="E01"))  # type: ignore
+    EpicUnits(stage).activate_acceptance_tests(SimpleNamespace(id="E01"))  # type: ignore
 
     assert (outside / "test_mine.py").read_text(encoding="utf-8") == "mine"
     assert not (folder.tests_e2e_dir("E01") / "link").exists()
