@@ -3,8 +3,8 @@ brainstorming; write the concept; self-review; declare phasing.
 
 Unlike the single-call stages (guidelines, tickets), Stage 1a is an inherently
 multi-step interactive process (brainstorm round(s), then concept-write, then
-self-review round(s)), so `run()` renders its own sequence of named templates
-via `prompts.render_prompt()`.
+self-review round(s)), so one run of it renders its own sequence of named
+templates via `prompts.render_prompt()`.
 """
 
 from collections import Counter
