@@ -6,6 +6,7 @@ export const run = {
   shown: new Map(), // part of the page -> what it was drawn from
   busy: false,
   error: "",
+  seen: undefined, // what the history was last filled for
 };
 // Draw a part only when what it shows has changed: typed text stays.
 export function part(id, from, draw) {
