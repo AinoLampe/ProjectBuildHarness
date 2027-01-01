@@ -1,0 +1,53 @@
+{
+  "inputs": "7c4cdc76546793bd170899dd825c790d056b066b68caae1b7ebbaf10045875a1",
+  "started": "2027-01-01T22:59:25.966728Z",
+  "decisions_before": 0,
+  "steps": [
+    {
+      "kind": "model",
+      "name": "brainstorm",
+      "value": "{\"assumptions\":[{\"id\":\"A-1\",\"text\":\"One database.\",\"severity\":\"low\",\"options\":[]}],\"blocking\":[{\"id\":\"Q-1\",\"text\":\"Cookies or tokens?\",\"severity\":\"high\",\"options\":[]}],\"suggestions\":[{\"id\":\"S-1\",\"text\":\"Add an export.\",\"severity\":\"low\",\"options\":[]}]}"
+    },
+    {
+      "kind": "answers",
+      "name": "round",
+      "value": "{\"asked\": {\"assumptions\": [{\"id\": \"A-1\", \"text\": \"One database.\", \"severity\": \"low\", \"options\": []}], \"blocking\": [{\"id\": \"Q-1\", \"text\": \"Cookies or tokens?\", \"severity\": \"high\", \"options\": []}], \"suggestions\": [{\"id\": \"S-1\", \"text\": \"Add an export.\", \"severity\": \"low\", \"options\": []}], \"round\": 1, \"part\": \"first\"}, \"answers\": {\"items\": [{\"id\": \"Q-1\", \"decision\": \"answer\", \"text\": \"answer to Q-1\"}, {\"id\": \"A-1\", \"decision\": \"accept\", \"text\": \"\"}, {\"id\": \"S-1\", \"decision\": \"accept\", \"text\": \"\"}]}}"
+    },
+    {
+      "kind": "model",
+      "name": "brainstorm",
+      "value": "{\"assumptions\":[],\"blocking\":[],\"suggestions\":[]}"
+    },
+    {
+      "kind": "model",
+      "name": "concept_write",
+      "value": "# Concept\n\n## Components\nOne service.\n\n## Phasing\nNo phasing needed.\n"
+    },
+    {
+      "kind": "model",
+      "name": "concept_self_review",
+      "value": "{\"assumptions\":[],\"blocking\":[{\"id\":\"R-1\",\"text\":\"Which limit applies?\",\"severity\":\"high\",\"options\":[]}],\"suggestions\":[]}"
+    },
+    {
+      "kind": "answers",
+      "name": "round",
+      "value": "{\"asked\": {\"assumptions\": [], \"blocking\": [{\"id\": \"R-1\", \"text\": \"Which limit applies?\", \"severity\": \"high\", \"options\": []}], \"suggestions\": [], \"round\": 1, \"part\": \"self_review\"}, \"answers\": {\"items\": [{\"id\": \"R-1\", \"decision\": \"answer\", \"text\": \"answer to R-1\"}]}}"
+    },
+    {
+      "kind": "model",
+      "name": "concept_self_review",
+      "value": "{\"assumptions\":[],\"blocking\":[],\"suggestions\":[]}"
+    },
+    {
+      "kind": "model",
+      "name": "concept_revise",
+      "value": "# Concept\n\n## Components\nOne service.\n\n## Phasing\nNo phasing needed.\n\nrevised once\n"
+    },
+    {
+      "kind": "model",
+      "name": "concept_readiness",
+      "value": "{\"component_breakdown\":true,\"data_model\":false,\"external_interfaces\":true,\"technology_stack\":true,\"data_control_flows\":true,\"phasing_decision\":true,\"evidence\":{\"component_breakdown\":\"## Components\"}}"
+    }
+  ],
+  "closed": false
+}

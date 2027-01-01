@@ -17,7 +17,7 @@ from harness.contracts import (
     render_open_questions_md,
 )
 from harness.prompts import render_prompt
-from harness.stages.concept import load_round
+from harness.stages.interview import load_round
 from tests.fakes.fake_interview import (
     ALL_READY_JSON,
     AUTH_OPTIONS,

@@ -269,3 +269,25 @@ def test_the_saved_interview_is_a_harness_file(tmp_path: Path) -> None:
 
     assert folder.spec_interview_json.is_file()
     assert not has_own_spec_folder(tmp_path)
+
+
+def test_an_interview_saved_by_an_earlier_version_continues(
+    tmp_path: Path, uninterrupted: tuple[Run, ProjectFolder]
+) -> None:
+    """The stored file was written before the stage was split (PBH-111): two
+    rounds answered, stopped before the readiness question."""
+    whole, expected = uninterrupted
+    folder = project(tmp_path)
+    folder.spec_interview_json.parent.mkdir(parents=True, exist_ok=True)
+    stored = Path(__file__).parent.parent / "data" / "interview_before_split.json"
+    folder.spec_interview_json.write_bytes(stored.read_bytes())
+    run = Run(model=MODEL[7:])
+
+    run.concept(folder)
+
+    assert run.model == []
+    assert run.asked == whole.asked[2:]
+    assert run.calls == whole.calls[7:]
+    assert run.warnings == []
+    assert run.notices == ["continuing the saved interview (2 round(s) answered)"]
+    assert folder.spec_concept_md.read_text() == expected.spec_concept_md.read_text()

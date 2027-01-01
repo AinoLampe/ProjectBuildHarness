@@ -52,7 +52,7 @@ from harness.presets import (
     balanced_models,
     preset_changes,
 )
-from harness.stages.concept import answers_problem
+from harness.stages.interview import answers_problem
 from harness.ui import documents, endings, render
 from harness.ui.form import form_definition
 from harness.ui.progress import (

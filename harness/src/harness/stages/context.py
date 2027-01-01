@@ -20,6 +20,7 @@ from harness.contracts import (
     ReviewFindings,
     Severity,
 )
+from harness.core.callbacks import ignore
 from harness.core.clock import Clock
 from harness.core.names import ticket_of_unit
 from harness.folder import ProjectFolder
@@ -77,7 +78,7 @@ class StageContext:
     budget: BudgetGuard | None = None
     session_reserve_usd: float = 0.0
     # tells the user something while the stage runs
-    notify: Callable[[str], None] = field(default=lambda _message: None)
+    notify: Callable[[str], None] = field(default=ignore)
     # files of the user's that may be uncommitted when parallel mode starts
     input_files: tuple[Path, ...] = ()
     # directory the agent works in when it is not the project root: one git

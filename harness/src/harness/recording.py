@@ -15,6 +15,7 @@ from harness.adapters.text import (
     compose_message,
 )
 from harness.budget import BudgetGuard, estimate_tokens_from_text
+from harness.core.callbacks import ignore
 from harness.core.clock import Clock
 from harness.core.errors import AgentCallFailed, AnswerTruncated, BudgetExceeded
 from harness.folder import ProjectFolder
@@ -105,10 +106,6 @@ def _of_verdict(result: ReviewerVerdictLike) -> tuple[TokenUsage, float]:
     return usage, getattr(result, "cost_usd", 0.0)
 
 
-def _no_op_warning(message: str) -> None:
-    return None
-
-
 @dataclass
 class RecordingTextAdapter:
     """Wraps a `TextStageAdapter`: one `RunLogEntry` per `generate()`, plus a
@@ -124,7 +121,7 @@ class RecordingTextAdapter:
     # the stage's output ceiling, configured or the model's maximum: the worst
     # case the pre-call headroom check prices (T-370, T-710)
     max_output_tokens: int
-    on_warning: Callable[[str], None] = field(default=_no_op_warning)
+    on_warning: Callable[[str], None] = field(default=ignore)
     # what the run log names as the provider/agent behind the calls
     provider: str = "anthropic"
     effort: str | None = None

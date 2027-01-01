@@ -31,7 +31,7 @@ from harness.outcome import RunOutcome, execute, outcome_of_error
 from harness.processes import stop_all, stop_on_signals
 from harness.protected import check_interrupted
 from harness.redact import redact
-from harness.stages.concept import answers_problem
+from harness.stages.interview import answers_problem
 from harness.workspace import ProjectNotReady
 
 # after a stop, a call that cannot be interrupted is not waited for longer

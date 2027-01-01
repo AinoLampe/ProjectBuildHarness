@@ -14,7 +14,7 @@ from harness.interview_progress import load_progress
 from harness.journal import CLOSING_ACTIONS, EscalationRecord, RunLogEntry
 from harness.phases import next_phase
 from harness.redact import redact
-from harness.stages.concept import load_round
+from harness.stages.interview import load_round
 from harness.state import ProjectState, gate_artifacts, read_state
 from harness.tree import has_own_spec_folder
 from harness.ui import render
