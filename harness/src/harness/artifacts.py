@@ -86,6 +86,6 @@ def rebuilt_from(stage: str) -> list[str]:
     """The stages whose files `harness run --from <stage>` moves aside. The
     survey reads the requirements, and nothing after it is rebuilt for it."""
     order = ["requirements", "survey", "concept", "guidelines", "tickets"]
-    if stage not in order:
+    if stage not in order or stage not in REBUILD_STAGES:
         return []
     return [s for s in order[order.index(stage) :] if s != "survey" or stage == "requirements"]

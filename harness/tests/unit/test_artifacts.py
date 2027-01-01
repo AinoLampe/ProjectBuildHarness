@@ -43,6 +43,14 @@ def test_run_from_moves_the_files_of_the_stage_and_what_follows(tmp_path: Path, 
     orchestrator.invalidate_from(stage)
 
     assert {name for name in _ALL if not (folder.root / name).exists()} == set(_MOVED[stage])
+    if stage != "implement":  # by name, the ticket files in their directory
+        moved = {
+            path.relative_to(aside).as_posix()
+            for aside in folder.spec_invalidated_dir.iterdir()
+            for path in aside.rglob("*")
+            if path.is_file()
+        }
+        assert moved == {name.removeprefix("spec/") for name in _MOVED[stage]}
 
 
 def test_a_manifest_written_before_the_change_is_accepted(tmp_path: Path) -> None:

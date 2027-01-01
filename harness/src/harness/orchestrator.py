@@ -1191,8 +1191,7 @@ class Orchestrator:
         """`harness survey`: move the previous survey aside (never delete)
         and run Stage 0 again."""
         version = f"manual-{archive_stamp(self.clock.now())}"
-        self._move_aside(version, self.folder.spec_project_state_md, "project-state.md")
-        self._move_aside(version, self.folder.spec_project_state_json, "project-state.json")
+        self._move_stages_aside(version, ["survey"])
         self._ensure_survey()
 
     def _resolve_inspector(self) -> InspectorAdapter:

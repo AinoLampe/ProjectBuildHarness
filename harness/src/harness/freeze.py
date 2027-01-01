@@ -132,10 +132,14 @@ def read_frozen(folder: ProjectFolder, version: str) -> FrozenSpecContent:
     still matches the recorded hash (the frozen spec must never change)."""
     version_dir = folder.spec_lock_dir / version
     manifest = folder.read_json(version_dir / "manifest.json", required=True)
+    # a missing required file is reported before a changed one
+    for document in _DOCUMENTS:
+        if document.required:
+            folder.read_text(version_dir / document.name, required=True)
     texts: dict[str, str] = {}
     for document in _DOCUMENTS:
         expected = manifest[document.key] if document.required else manifest.get(document.key)
-        if expected is None:
+        if expected is None and not document.required:
             continue
         text = folder.read_text(version_dir / document.name, required=True)
         assert text is not None  # required=True guarantees
