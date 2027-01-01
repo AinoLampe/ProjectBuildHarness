@@ -36,7 +36,6 @@ from harness.stages.review import (
 )
 from harness.stages.units import DialogueOutcome, DialogueUnit
 
-
 _FALLBACK_PROPOSALS = (
     (
         "Accept the implementer's arguments",
