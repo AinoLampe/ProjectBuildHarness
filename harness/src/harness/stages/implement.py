@@ -4,7 +4,6 @@ through the tickets in dependency order, gate each with the review gate
 loop with a final acceptance pass against the original requirements.
 """
 
-import asyncio
 import contextlib
 import os
 import re
@@ -96,9 +95,11 @@ from harness.sandbox import TIMEOUT_EXIT_CODE, Sandbox
 from harness.stages.base import StageResult, declared_io_for
 from harness.stages.requirements import parse_requirement_lines
 from harness.stages.review import (
+    SKIPPED_OBJECTIVE,
     GateResult,
     ObjectiveResult,
     ReviewerAdapter,
+    ReviewRequest,
     clip_output,
     render_ledger,
     report_finding,
@@ -258,7 +259,7 @@ def _without_objective(ledger: ReviewFindings | None) -> ReviewFindings | None:
     created anew from the checks and report of each round, never carried over."""
     if ledger is None:
         return None
-    kept = [f for f in ledger.findings if not f.id.startswith(("F-OBJ-", "F-RPT-"))]
+    kept = [f for f in ledger.findings if not f.from_harness]
     return ledger.model_copy(update={"findings": kept})
 
 
@@ -547,6 +548,33 @@ class ImplementStage:
 
     # -- the review dialogue -------------------------------------------------
 
+    def _review_request(
+        self,
+        unit_id: str,
+        text: str,
+        changed_paths: list[Path],
+        round_number: int,
+        prior: ReviewFindings | None,
+        report_md: str,
+        decision: str | None,
+    ) -> ReviewRequest:
+        return ReviewRequest(
+            unit_id=unit_id,
+            text=text,
+            changed_paths=changed_paths,
+            adapter=self.reviewer,
+            prompt_version=self.prompt_version,
+            template_dir=self.template_dir,
+            require_llm_review=self.require_llm_review,
+            concept_path=str(self._frozen_version_dir / "concept.md"),
+            guidelines_path=str(self._frozen_version_dir / "guidelines.md"),
+            round_number=round_number,
+            prior_findings=prior,
+            resolution_report=report_md,
+            blocking_severities=set(self.blocking_severities),
+            decision=decision,
+        )
+
     def _gate_review(self, unit_id: str, ticket_text: str, test_paths: list[str]) -> ReviewCallable:
         """The objective-checks + reviewer gate of a ticket-like unit."""
 
@@ -557,27 +585,15 @@ class ImplementStage:
             changed: list[Path],
             decision: str | None,
         ) -> GateResult:
-            return asyncio.run(
-                run_review_gate(
-                    ticket_id=unit_id,
-                    ticket_text=ticket_text,
-                    test_paths=test_paths,
-                    changed_paths=changed,
-                    sandbox=self.sandbox,
-                    adapter=self.reviewer,
-                    prompt_version=self.prompt_version,
-                    template_dir=self.template_dir,
-                    require_tests_green=self.require_tests_green,
-                    require_llm_review=self.require_llm_review,
-                    concept_path=str(self._frozen_version_dir / "concept.md"),
-                    guidelines_path=str(self._frozen_version_dir / "guidelines.md"),
-                    round_number=round_number,
-                    prior_findings=prior,
-                    resolution_report=report_md,
-                    blocking_severities=set(self.blocking_severities),
-                    checks=self._checks,
-                    decision=decision,
-                )
+            request = self._review_request(
+                unit_id, ticket_text, changed, round_number, prior, report_md, decision
+            )
+            return run_review_gate(
+                request,
+                self.sandbox,
+                test_paths=test_paths,
+                checks=self._checks,
+                require_tests_green=self.require_tests_green,
             )
 
         return review
@@ -693,9 +709,7 @@ class ImplementStage:
         else:
             return
         # findings about failed checks and reports are found out anew
-        carried = [
-            f for f in findings if f.is_unresolved and not f.id.startswith(("F-OBJ-", "F-RPT-"))
-        ]
+        carried = [f for f in findings if f.is_unresolved and not f.from_harness]
         if not self._blocking(carried):
             if carried:
                 self.notify(
@@ -926,11 +940,7 @@ class ImplementStage:
                 # no reviewer says anything about them: open ones that do not
                 # block stay in the ledger (PBH-74)
                 listed = {f.id for f in ledger.findings}
-                left = [
-                    f
-                    for f in prior.unresolved()
-                    if f.id not in listed and not f.id.startswith(("F-OBJ-", "F-RPT-"))
-                ]
+                left = [f for f in prior.unresolved() if f.id not in listed and not f.from_harness]
                 ledger = ledger.model_copy(update={"findings": [*left, *ledger.findings]})
             ledger = ledger.validate_verdict(self.blocking_severities)
             if tampered:
@@ -1041,7 +1051,7 @@ class ImplementStage:
         harness's own, which are found out anew."""
         findings = {f.id: f for f in escalation.ledger}
         findings.update({f.id: f for f in escalation.closed})
-        return [f for f in findings.values() if not f.id.startswith(("F-OBJ-", "F-RPT-"))]
+        return [f for f in findings.values() if not f.from_harness]
 
     def _settles(self, escalation: EscalationRecord) -> bool:
         """Whether the user's decision leaves nothing for another round: it
@@ -1167,27 +1177,15 @@ class ImplementStage:
         extra_findings: list[Finding] | None = None,
         decision: str | None = None,
     ) -> GateResult:
-        return asyncio.run(
-            run_epic_review(
-                mode=mode,
-                unit_id=unit_id,
-                epic_text=epic.text,
-                unit_context=unit_context,
-                changed_paths=changed_paths,
-                objective=objective,
-                adapter=self.reviewer,
-                prompt_version=self.prompt_version,
-                template_dir=self.template_dir,
-                require_llm_review=self.require_llm_review,
-                concept_path=str(self._frozen_version_dir / "concept.md"),
-                guidelines_path=str(self._frozen_version_dir / "guidelines.md"),
-                round_number=round_number,
-                prior_findings=prior,
-                resolution_report=report_md,
-                blocking_severities=set(self.blocking_severities),
-                extra_findings=extra_findings,
-                decision=decision,
-            )
+        request = self._review_request(
+            unit_id, epic.text, changed_paths, round_number, prior, report_md, decision
+        )
+        return run_epic_review(
+            request,
+            objective,
+            mode=mode,
+            unit_context=unit_context,
+            extra_findings=extra_findings or [],
         )
 
     def _acceptance_objective(self, epic: EpicSpec) -> tuple[ObjectiveResult, list[Finding]]:
@@ -1392,13 +1390,7 @@ class ImplementStage:
     def _close_objective(self, epic: EpicSpec) -> ObjectiveResult:
         e2e = self.folder.tests_e2e_dir(epic.id)
         if not self.require_tests_green:
-            return ObjectiveResult(
-                tests_passed=True,
-                lint_passed=True,
-                format_passed=True,
-                types_passed=True,
-                output="(automated checks skipped: review.require_tests_green=false)",
-            )
+            return SKIPPED_OBJECTIVE
         return run_epic_gate_checks(
             self.sandbox,
             self._rel(e2e) if self.epics_acceptance_tests and e2e.is_dir() else None,

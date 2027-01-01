@@ -1,8 +1,6 @@
 """Test-first behavioural tests for the per-ticket review gate (T-200), with
 fakes for the adapter and sandbox."""
 
-import asyncio
-from collections.abc import Coroutine
 from pathlib import Path
 from typing import Any
 
@@ -10,8 +8,9 @@ from harness.adapters.claude_code import ReviewResult
 from harness.adapters.text import TokenUsage
 from harness.contracts import ReviewFindings
 from harness.sandbox import CommandResult
-from harness.stages.review import GateResult, run_review_gate
+from harness.stages.review import GateResult
 from tests.fakes.fake_reviewer import FakeReviewerAdapter, finding, ledger, review_result
+from tests.fakes.review import review_ticket
 
 
 class FakeSandbox:
@@ -26,25 +25,19 @@ class FakeSandbox:
         return CommandResult(exit_code=exit_code, stdout=f"{tool} output", stderr="")
 
 
-def run(coro: Coroutine[Any, Any, GateResult]) -> GateResult:
-    return asyncio.run(coro)
-
-
 def test_automated_checks_failing_means_reviewer_is_never_called() -> None:
     sandbox = FakeSandbox(exit_codes={"pytest": 1})
     adapter = FakeReviewerAdapter(
         verdict=review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))
     )
 
-    result = run(
-        run_review_gate(
-            ticket_id="T-080",
-            ticket_text="## Goal\nDo the thing.",
-            test_paths=["tests/unit/test_dag.py"],
-            changed_paths=[Path("src/harness/dag.py")],
-            sandbox=sandbox,
-            adapter=adapter,
-        )
+    result = review_ticket(
+        ticket_id="T-080",
+        ticket_text="## Goal\nDo the thing.",
+        test_paths=["tests/unit/test_dag.py"],
+        changed_paths=[Path("src/harness/dag.py")],
+        sandbox=sandbox,
+        adapter=adapter,
     )
 
     assert result.passed is False
@@ -58,15 +51,13 @@ def test_automated_checks_pass_and_reviewer_passes_means_gate_passes() -> None:
         verdict=review_result(passed=True, reasons=["looks good"], usage=TokenUsage(1, 1))
     )
 
-    result = run(
-        run_review_gate(
-            ticket_id="T-080",
-            ticket_text="## Goal\nDo the thing.",
-            test_paths=["tests/unit/test_dag.py"],
-            changed_paths=[Path("src/harness/dag.py")],
-            sandbox=sandbox,
-            adapter=adapter,
-        )
+    result = review_ticket(
+        ticket_id="T-080",
+        ticket_text="## Goal\nDo the thing.",
+        test_paths=["tests/unit/test_dag.py"],
+        changed_paths=[Path("src/harness/dag.py")],
+        sandbox=sandbox,
+        adapter=adapter,
     )
 
     assert result.passed is True
@@ -80,15 +71,13 @@ def test_automated_checks_pass_and_reviewer_rejects_means_gate_fails() -> None:
         verdict=review_result(passed=False, reasons=["missing edge case"], usage=TokenUsage(1, 1))
     )
 
-    result = run(
-        run_review_gate(
-            ticket_id="T-080",
-            ticket_text="## Goal\nDo the thing.",
-            test_paths=["tests/unit/test_dag.py"],
-            changed_paths=[Path("src/harness/dag.py")],
-            sandbox=sandbox,
-            adapter=adapter,
-        )
+    result = review_ticket(
+        ticket_id="T-080",
+        ticket_text="## Goal\nDo the thing.",
+        test_paths=["tests/unit/test_dag.py"],
+        changed_paths=[Path("src/harness/dag.py")],
+        sandbox=sandbox,
+        adapter=adapter,
     )
 
     assert result.passed is False
@@ -102,15 +91,13 @@ def test_reviewer_receives_orchestrator_assembled_prompt_not_implementer_text() 
         verdict=review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))
     )
 
-    run(
-        run_review_gate(
-            ticket_id="T-080",
-            ticket_text="## Goal\nDo the thing.\n## Acceptance criteria\n- works",
-            test_paths=["tests/unit/test_dag.py"],
-            changed_paths=[Path("src/harness/dag.py")],
-            sandbox=sandbox,
-            adapter=adapter,
-        )
+    review_ticket(
+        ticket_id="T-080",
+        ticket_text="## Goal\nDo the thing.\n## Acceptance criteria\n- works",
+        test_paths=["tests/unit/test_dag.py"],
+        changed_paths=[Path("src/harness/dag.py")],
+        sandbox=sandbox,
+        adapter=adapter,
     )
 
     _ticket, diff_paths, _criteria, objective_results, prompt = adapter.review_calls[0]
@@ -129,49 +116,42 @@ def test_unparseable_or_failed_reviewer_is_a_failed_gate_not_an_exception() -> N
         )
     )
 
-    result = run(
-        run_review_gate(
-            ticket_id="T-080",
-            ticket_text="## Goal\nDo the thing.",
-            test_paths=[],
-            changed_paths=[],
-            sandbox=sandbox,
-            adapter=adapter,
-        )
+    result = review_ticket(
+        ticket_id="T-080",
+        ticket_text="## Goal\nDo the thing.",
+        test_paths=[],
+        changed_paths=[],
+        sandbox=sandbox,
+        adapter=adapter,
     )
     assert result.passed is False
 
 
-def test_run_review_gate_is_gatherable_concurrently() -> None:
-    async def two_at_once() -> tuple[GateResult, GateResult]:
-        sandbox_a = FakeSandbox()
-        sandbox_b = FakeSandbox()
-        adapter_a = FakeReviewerAdapter(
-            verdict=review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))
-        )
-        adapter_b = FakeReviewerAdapter(
-            verdict=review_result(passed=False, reasons=["no"], usage=TokenUsage(0, 0))
-        )
-        return await asyncio.gather(
-            run_review_gate(
-                ticket_id="T-001",
-                ticket_text="t1",
-                test_paths=[],
-                changed_paths=[],
-                sandbox=sandbox_a,
-                adapter=adapter_a,
-            ),
-            run_review_gate(
-                ticket_id="T-002",
-                ticket_text="t2",
-                test_paths=[],
-                changed_paths=[],
-                sandbox=sandbox_b,
-                adapter=adapter_b,
-            ),
-        )
+def test_two_reviews_do_not_affect_each_other() -> None:
+    adapter_a = FakeReviewerAdapter(
+        verdict=review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))
+    )
+    adapter_b = FakeReviewerAdapter(
+        verdict=review_result(passed=False, reasons=["no"], usage=TokenUsage(0, 0))
+    )
 
-    result_a, result_b = asyncio.run(two_at_once())
+    result_a = review_ticket(
+        ticket_id="T-001",
+        ticket_text="t1",
+        test_paths=[],
+        changed_paths=[],
+        sandbox=FakeSandbox(),
+        adapter=adapter_a,
+    )
+    result_b = review_ticket(
+        ticket_id="T-002",
+        ticket_text="t2",
+        test_paths=[],
+        changed_paths=[],
+        sandbox=FakeSandbox(),
+        adapter=adapter_b,
+    )
+
     assert result_a.passed is True
     assert result_b.passed is False
 
@@ -182,16 +162,14 @@ def test_require_tests_green_false_skips_objective_checks_but_still_calls_review
         verdict=review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))
     )
 
-    result = run(
-        run_review_gate(
-            ticket_id="T-080",
-            ticket_text="## Goal\nDo the thing.",
-            test_paths=[],
-            changed_paths=[],
-            sandbox=sandbox,
-            adapter=adapter,
-            require_tests_green=False,
-        )
+    result = review_ticket(
+        ticket_id="T-080",
+        ticket_text="## Goal\nDo the thing.",
+        test_paths=[],
+        changed_paths=[],
+        sandbox=sandbox,
+        adapter=adapter,
+        require_tests_green=False,
     )
 
     assert sandbox.commands == []  # never ran any automated check
@@ -205,16 +183,14 @@ def test_require_llm_review_false_skips_the_reviewer_when_tests_pass() -> None:
         verdict=review_result(passed=False, reasons=["would have failed"], usage=TokenUsage(0, 0))
     )
 
-    result = run(
-        run_review_gate(
-            ticket_id="T-080",
-            ticket_text="## Goal\nDo the thing.",
-            test_paths=[],
-            changed_paths=[],
-            sandbox=sandbox,
-            adapter=adapter,
-            require_llm_review=False,
-        )
+    result = review_ticket(
+        ticket_id="T-080",
+        ticket_text="## Goal\nDo the thing.",
+        test_paths=[],
+        changed_paths=[],
+        sandbox=sandbox,
+        adapter=adapter,
+        require_llm_review=False,
     )
 
     assert adapter.review_calls == []
@@ -227,16 +203,14 @@ def test_require_llm_review_false_still_fails_if_tests_fail() -> None:
         verdict=review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))
     )
 
-    result = run(
-        run_review_gate(
-            ticket_id="T-080",
-            ticket_text="## Goal\nDo the thing.",
-            test_paths=[],
-            changed_paths=[],
-            sandbox=sandbox,
-            adapter=adapter,
-            require_llm_review=False,
-        )
+    result = review_ticket(
+        ticket_id="T-080",
+        ticket_text="## Goal\nDo the thing.",
+        test_paths=[],
+        changed_paths=[],
+        sandbox=sandbox,
+        adapter=adapter,
+        require_llm_review=False,
     )
 
     assert adapter.review_calls == []
@@ -249,17 +223,15 @@ def test_both_review_requirements_false_passes_trivially_with_no_verification() 
         verdict=review_result(passed=False, reasons=["would have failed"], usage=TokenUsage(0, 0))
     )
 
-    result = run(
-        run_review_gate(
-            ticket_id="T-080",
-            ticket_text="## Goal\nDo the thing.",
-            test_paths=[],
-            changed_paths=[],
-            sandbox=sandbox,
-            adapter=adapter,
-            require_tests_green=False,
-            require_llm_review=False,
-        )
+    result = review_ticket(
+        ticket_id="T-080",
+        ticket_text="## Goal\nDo the thing.",
+        test_paths=[],
+        changed_paths=[],
+        sandbox=sandbox,
+        adapter=adapter,
+        require_tests_green=False,
+        require_llm_review=False,
     )
 
     assert sandbox.commands == []
@@ -268,16 +240,14 @@ def test_both_review_requirements_false_passes_trivially_with_no_verification() 
 
 
 def _gate(sandbox: FakeSandbox, adapter: FakeReviewerAdapter, **kwargs: Any) -> GateResult:
-    return run(
-        run_review_gate(
-            ticket_id="T-080",
-            ticket_text="## Goal\nDo the thing.",
-            test_paths=[],
-            changed_paths=[Path("src/a.py")],
-            sandbox=sandbox,
-            adapter=adapter,
-            **kwargs,
-        )
+    return review_ticket(
+        ticket_id="T-080",
+        ticket_text="## Goal\nDo the thing.",
+        test_paths=[],
+        changed_paths=[Path("src/a.py")],
+        sandbox=sandbox,
+        adapter=adapter,
+        **kwargs,
     )
 
 
