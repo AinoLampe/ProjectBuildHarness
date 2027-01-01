@@ -173,7 +173,7 @@ class Approvals:
         stage: str,
         path: Path,
         policy: GatePolicy | Callable[[], GatePolicy],
-        generate: Callable[[str | None], None],
+        generate: Generate,
         before_gate: Callable[[], None] = lambda: None,
     ) -> None:
         """Ensure `stage`'s artifact exists, generating it if not (T-320). If
@@ -301,9 +301,7 @@ class Approvals:
         )
         self.generate_stage("guidelines", regenerate_guidelines, None)
 
-    def generate_stage(
-        self, stage: str, generate: Callable[[str | None], None], feedback: str | None
-    ) -> None:
+    def generate_stage(self, stage: str, generate: Generate, feedback: str | None) -> None:
         with stage_steps(self.folder, stage):
             if feedback is not None and stage == "tickets":
                 self.archive.set_aside_rejected_tickets()

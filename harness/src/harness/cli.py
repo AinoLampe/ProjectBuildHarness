@@ -4,6 +4,7 @@ orchestrator (T-220) and config (T-030); `status` reads the journal (T-050);
 """
 
 import contextlib
+import functools
 import io
 import json
 import re
@@ -755,6 +756,7 @@ def gate(
         typer.echo("The next `harness run` will regenerate this stage with your feedback.")
         raise typer.Exit(code=3) from exc
 
+    @functools.cache  # the config is read once
     def phasing() -> str:
         return _load_config(folder).implementation.phasing
 
