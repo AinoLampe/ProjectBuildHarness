@@ -61,9 +61,12 @@ class Phase:
 @dataclass(frozen=True)
 class Phasing:
     """The content of `phasing.yaml`. `data` is the whole mapping, so that
-    writing it back keeps what the harness does not read."""
+    writing it back keeps what the harness does not read. `well_formed` is
+    false when the file or one of its phases is not a mapping: readers skip
+    that, and nothing may be written back from it."""
 
     data: dict[str, object]
+    well_formed: bool = True
 
     @property
     def declares_phases(self) -> bool:
@@ -94,7 +97,12 @@ class Phasing:
 def parse_phasing(text: str) -> Phasing:
     """Anything but a mapping declares nothing; raises `yaml.YAMLError`."""
     loaded: object = yaml.safe_load(text) or {}
-    return Phasing(cast("dict[str, object]", loaded) if isinstance(loaded, dict) else {})
+    if not isinstance(loaded, dict):
+        return Phasing({}, well_formed=False)
+    data = cast("dict[str, object]", loaded)
+    raw: object = data.get("phases") or []
+    entries = cast("list[object]", raw) if isinstance(raw, list) else [raw]
+    return Phasing(data, well_formed=all(isinstance(p, dict) for p in entries))
 
 
 def load_phasing(folder: ProjectFolder) -> Phasing:
@@ -214,6 +222,8 @@ def sync_phasing(folder: ProjectFolder, policy: str) -> None:
         return
     new = parse_phasing(derived)
     old = load_phasing(folder)
+    if not (new.well_formed and old.well_formed):
+        raise StageError("phasing.yaml has an entry that is not a phase; correct it by hand")
     active = old.active.raw_id if old.active else None
     if any(phase.raw_id == active for phase in new.phases):
         for phase in new.phases:

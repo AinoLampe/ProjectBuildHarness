@@ -58,7 +58,7 @@ def activate_phase(
     else:
         target = phasing.next
 
-    if target is None:
+    if target is None or not phasing.well_formed:
         raise PhaseRefused("no phase to activate")
 
     # activating changes these results, which would pass for an edit by the
