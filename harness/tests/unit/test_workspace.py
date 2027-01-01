@@ -215,9 +215,7 @@ def test_recording_reviewer_with_root_rebinds_inner_when_supported(root: Path) -
     from harness.budget import BudgetGuard
     from harness.core.clock import FrozenClock
     from harness.folder import ProjectFolder
-    from harness.orchestrator import (
-        _RecordingReviewerAdapter,  # pyright: ignore[reportPrivateUsage]
-    )
+    from harness.recording import RecordingReviewerAdapter
 
     class Inner:
         def __init__(self, where: Path) -> None:
@@ -238,10 +236,10 @@ def test_recording_reviewer_with_root_rebinds_inner_when_supported(root: Path) -
     guard = BudgetGuard(max_usd_per_run=1, warn_at_usd=1, rate_table={})
     clock = FrozenClock(datetime(2026, 1, 1, tzinfo=UTC))
     folder = ProjectFolder(root)
-    wrapper = _RecordingReviewerAdapter(Inner(root), "m", folder, clock, guard)  # type: ignore[arg-type]
+    wrapper = RecordingReviewerAdapter(Inner(root), "m", folder, clock, guard)  # type: ignore[arg-type]
     moved = wrapper.with_root(root.parent)
     assert isinstance(moved.inner, Inner) and moved.inner.where == root.parent
-    shared = _RecordingReviewerAdapter(Plain(), "m", folder, clock, guard)  # type: ignore[arg-type]
+    shared = RecordingReviewerAdapter(Plain(), "m", folder, clock, guard)  # type: ignore[arg-type]
     assert shared.with_root(root.parent).inner is shared.inner
 
 

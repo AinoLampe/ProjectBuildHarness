@@ -5,23 +5,18 @@ rendering, gates, recording, and budget tracking.
 """
 
 import shutil
-import time
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import cast
 
 from harness.adapters.claude_cli import UsageLimitReached
-from harness.adapters.coding import AgentResult, CodingAgentAdapter, InspectorAdapter
+from harness.adapters.coding import CodingAgentAdapter, InspectorAdapter
 from harness.adapters.text import (
-    GenerationResult,
     TextStageAdapter,
-    TokenUsage,
-    compose_message,
 )
 from harness.artifacts import rebuilt_from, stage_artifacts
-from harness.budget import BudgetGuard, estimate_tokens_from_text
+from harness.budget import BudgetGuard
 from harness.completion import (
     approval_state,
     edited_since,
@@ -45,9 +40,6 @@ from harness.contracts import InterviewAnswers, InterviewRound
 from harness.core.clock import Clock, archive_stamp
 from harness.core.errors import (
     AdapterError,
-    AgentCallFailed,
-    AnswerTruncated,
-    BudgetExceeded,
     EscalationRequired,
     GateRejected,
     SandboxSetupError,
@@ -88,12 +80,19 @@ from harness.phases import (
     sync_phasing,
 )
 from harness.protected import check_interrupted
+from harness.recording import (
+    LazyInspector,
+    RecordingCodingAdapter,
+    RecordingInspector,
+    RecordingReviewerAdapter,
+    RecordingTextAdapter,
+)
 from harness.sandbox import Sandbox
 from harness.stages.concept import ConceptStage
 from harness.stages.guidelines import GuidelinesStage, sync_checks_yaml
 from harness.stages.implement import ImplementStage
 from harness.stages.requirements import RequirementsStage
-from harness.stages.review import ReviewerAdapter, ReviewerVerdictLike
+from harness.stages.review import ReviewerAdapter
 from harness.stages.survey import SurveyStage, read_survey_mode
 from harness.stages.tickets import TicketsStage
 from harness.workspace import ProjectNotReady
@@ -119,347 +118,6 @@ class OrchestratorResult:
 
 def _ignore_stage(_stage: str, _event: str) -> None:
     return None
-
-
-@dataclass
-class _RecordingTextAdapter:
-    """Wraps a `TextStageAdapter` to budget-track *and* run-log every call
-    (T-310): one `RunLogEntry` per `generate()`, plus a `"budget_warning"`
-    event entry the first time cumulative spend crosses `warn_at_usd`."""
-
-    inner: TextStageAdapter
-    guard: BudgetGuard
-    model: str
-    stage: str
-    folder: ProjectFolder
-    clock: Clock
-    # the stage's output ceiling, configured or the model's maximum: the worst
-    # case the pre-call headroom check prices (T-370, T-710)
-    max_output_tokens: int
-    on_warning: Callable[[str], None] = field(default=_no_op_warning)
-    # what the run log names as the provider/agent behind the calls
-    provider: str = "anthropic"
-    effort: str | None = None
-
-    def generate(
-        self,
-        prompt: str,
-        files: dict[str, str],
-        *,
-        template_name: str = "",
-        template_version: str = "",
-    ) -> GenerationResult:
-        est_input_tokens = estimate_tokens_from_text(compose_message(prompt, files))
-        self.guard.check_headroom(
-            self.model,
-            est_input_tokens=est_input_tokens,
-            max_output_tokens=self.max_output_tokens,
-        )
-
-        start = time.perf_counter()
-        try:
-            result = self.inner.generate(
-                prompt, files, template_name=template_name, template_version=template_version
-            )
-        except AnswerTruncated as cut:
-            self._account(
-                TokenUsage(cut.input_tokens, cut.output_tokens),
-                cut.cost_usd,
-                time.perf_counter() - start,
-                template_name,
-                template_version,
-            )
-            raise
-        self._account(
-            result.usage,
-            result.cost_usd,
-            time.perf_counter() - start,
-            template_name,
-            template_version,
-        )
-        return result
-
-    def _account(
-        self,
-        usage: TokenUsage,
-        reported_cost_usd: float | None,
-        elapsed: float,
-        template_name: str,
-        template_version: str,
-    ) -> None:
-        """Run-log one paid call and count its cost, also if it now exceeds
-        the budget."""
-
-        def log(cost_usd: float) -> None:
-            append_run_log(
-                self.folder,
-                RunLogEntry(
-                    timestamp=self.clock.now(),
-                    stage=self.stage,
-                    provider_or_agent=self.provider,
-                    model=self.model,
-                    effort=self.effort,
-                    prompt_template=template_name,
-                    prompt_version=template_version,
-                    input_tokens=usage.input_tokens,
-                    output_tokens=usage.output_tokens,
-                    estimated_cost_usd=cost_usd,
-                    wall_time_s=elapsed,
-                ),
-            )
-
-        try:
-            if not self.guard.enforcing and reported_cost_usd is not None:
-                # subscription mode: the CLI's own reported cost, as information
-                usage_result = self.guard.record_direct_cost(self.stage, reported_cost_usd)
-            else:
-                usage_result = self.guard.record_usage(
-                    self.model,
-                    input_tokens=usage.input_tokens,
-                    output_tokens=usage.output_tokens,
-                )
-        except BudgetExceeded as over:
-            log(over.cost_usd)  # it was paid for
-            raise
-        log(usage_result.cost_usd)
-        if usage_result.warned:
-            message = (
-                f"budget warning: cumulative spend ${usage_result.total_spent_usd:.4f} "
-                f"has crossed the warn threshold"
-            )
-            self.on_warning(message)
-            append_run_log(
-                self.folder,
-                RunLogEntry(
-                    timestamp=self.clock.now(),
-                    stage=self.stage,
-                    provider_or_agent=self.provider,
-                    model=self.model,
-                    prompt_template="-",
-                    prompt_version="-",
-                    input_tokens=0,
-                    output_tokens=0,
-                    estimated_cost_usd=0.0,
-                    wall_time_s=0.0,
-                    event="budget_warning",
-                ),
-            )
-
-
-def _record_failed_call(
-    folder: ProjectFolder,
-    clock: Clock,
-    guard: BudgetGuard,
-    failed: AgentCallFailed,
-    stage: str,
-    model: str,
-    start: float,
-    effort: str | None,
-) -> None:
-    """Run-log a failed agent call and count what it cost."""
-    append_run_log(
-        folder,
-        RunLogEntry(
-            timestamp=clock.now(),
-            stage=stage,
-            provider_or_agent="claude-code",
-            model=model,
-            effort=effort,
-            prompt_template="failed_call",
-            prompt_version="-",
-            input_tokens=failed.input_tokens,
-            output_tokens=failed.output_tokens,
-            estimated_cost_usd=failed.cost_usd,
-            wall_time_s=time.perf_counter() - start,
-        ),
-    )
-    guard.record_direct_cost(f"{stage}.failed_call", failed.cost_usd)
-
-
-@dataclass
-class _RecordingCodingAdapter:
-    """Wraps a `CodingAgentAdapter` to run-log each `run()` call and route
-    its self-reported cost into the same `BudgetGuard` ledger as the text
-    stages (T-510; previously tracked in run.log only — see DECISIONS.md
-    T-220/T-310 for why this couldn't just reuse the rate-table path)."""
-
-    inner: CodingAgentAdapter
-    model: str
-    folder: ProjectFolder
-    clock: Clock
-    guard: BudgetGuard
-    effort: str | None = None
-
-    def run(self, workdir: Path, prompt: str, sandbox: Sandbox) -> AgentResult:
-        self.guard.ensure_not_exceeded()
-        start = time.perf_counter()
-        try:
-            result = self.inner.run(workdir, prompt, sandbox)
-        except AgentCallFailed as failed:
-            _record_failed_call(
-                self.folder,
-                self.clock,
-                self.guard,
-                failed,
-                "implement",
-                self.model,
-                start,
-                self.effort,
-            )
-            raise
-        elapsed = time.perf_counter() - start
-        append_run_log(
-            self.folder,
-            RunLogEntry(
-                timestamp=self.clock.now(),
-                stage="implement",
-                provider_or_agent="claude-code",
-                model=self.model,
-                effort=self.effort,
-                prompt_template="implement_bootstrap",
-                prompt_version="-",
-                input_tokens=result.usage.input_tokens,
-                output_tokens=result.usage.output_tokens,
-                estimated_cost_usd=result.cost_usd,
-                wall_time_s=elapsed,
-            ),
-        )
-        self.guard.record_direct_cost("implement.run", result.cost_usd)
-        return result
-
-
-@dataclass
-class _RecordingReviewerAdapter:
-    """Wraps a `ReviewerAdapter` to run-log each `review()` call and route
-    its real `cost_usd` (from the CLI envelope, T-650) into the same
-    `BudgetGuard` ledger (T-510)."""
-
-    inner: ReviewerAdapter
-    model: str
-    folder: ProjectFolder
-    clock: Clock
-    guard: BudgetGuard
-    effort: str | None = None
-
-    def with_root(
-        self, root: Path, *, read_only: Sequence[Path] = ()
-    ) -> "_RecordingReviewerAdapter":
-        """The same recording, reviewing inside another root (a parallel
-        session's worktree, PBH-6). An inner adapter without `with_root`
-        is shared as is."""
-        rooted = getattr(self.inner, "with_root", None)
-        shared = {"read_only": read_only} if read_only else {}
-        inner = cast("ReviewerAdapter", rooted(root, **shared)) if callable(rooted) else self.inner
-        return replace(self, inner=inner)
-
-    def review(
-        self,
-        ticket: str,
-        diff_paths: list[Path],
-        criteria: str,
-        objective_results: str,
-        prompt: str,
-    ) -> ReviewerVerdictLike:
-        self.guard.ensure_not_exceeded()
-        start = time.perf_counter()
-        try:
-            result = self.inner.review(ticket, diff_paths, criteria, objective_results, prompt)
-        except AgentCallFailed as failed:
-            _record_failed_call(
-                self.folder,
-                self.clock,
-                self.guard,
-                failed,
-                "implement",
-                self.model,
-                start,
-                self.effort,
-            )
-            raise
-        elapsed = time.perf_counter() - start
-        usage = getattr(result, "usage", None)
-        input_tokens = usage.input_tokens if usage is not None else 0
-        output_tokens = usage.output_tokens if usage is not None else 0
-        reviewer_cost = getattr(result, "cost_usd", 0.0)
-        append_run_log(
-            self.folder,
-            RunLogEntry(
-                timestamp=self.clock.now(),
-                stage="implement",
-                provider_or_agent="claude-code",
-                model=self.model,
-                effort=self.effort,
-                prompt_template="review_gate",
-                prompt_version="-",
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                estimated_cost_usd=reviewer_cost,
-                wall_time_s=elapsed,
-            ),
-        )
-        self.guard.record_direct_cost(f"implement.review:{ticket}", reviewer_cost)
-        return result
-
-
-@dataclass
-class _RecordingInspector:
-    """Wraps an `InspectorAdapter` to run-log each `inspect()` call under
-    stage `survey` and route its self-reported cost into the budget ledger
-    (T-610)."""
-
-    inner: InspectorAdapter
-    model: str
-    folder: ProjectFolder
-    clock: Clock
-    guard: BudgetGuard
-    stage: str = "survey"
-    template: str = "survey_summarise"
-    effort: str | None = None
-
-    def inspect(self, prompt: str) -> AgentResult:
-        self.guard.ensure_not_exceeded()
-        start = time.perf_counter()
-        try:
-            result = self.inner.inspect(prompt)
-        except AgentCallFailed as failed:
-            _record_failed_call(
-                self.folder,
-                self.clock,
-                self.guard,
-                failed,
-                self.stage,
-                self.model,
-                start,
-                self.effort,
-            )
-            raise
-        elapsed = time.perf_counter() - start
-        append_run_log(
-            self.folder,
-            RunLogEntry(
-                timestamp=self.clock.now(),
-                stage=self.stage,
-                provider_or_agent="claude-code",
-                model=self.model,
-                effort=self.effort,
-                prompt_template=self.template,
-                prompt_version="-",
-                input_tokens=result.usage.input_tokens,
-                output_tokens=result.usage.output_tokens,
-                estimated_cost_usd=result.cost_usd,
-                wall_time_s=elapsed,
-            ),
-        )
-        self.guard.record_direct_cost(self.stage, result.cost_usd)
-        return result
-
-
-class _LazyInspector:
-    def __init__(self, factory: Callable[[], InspectorAdapter]) -> None:
-        self._factory = factory
-
-    def inspect(self, prompt: str) -> AgentResult:
-        return self._factory().inspect(prompt)
 
 
 @dataclass
@@ -849,7 +507,7 @@ class Orchestrator:
         route's real `max_tokens` (unset: the model's maximum). The survey
         and reviewer paths are agent calls with self-reported cost and stay
         outside this check (T-510, T-710)."""
-        return _RecordingTextAdapter(
+        return RecordingTextAdapter(
             inner,
             self.budget_guard,
             route.model,
@@ -1210,8 +868,8 @@ class Orchestrator:
         )
         # the inspector is only resolved (and so only required) when the
         # survey actually has to call a model
-        inspector = _LazyInspector(
-            lambda: _RecordingInspector(
+        inspector = LazyInspector(
+            lambda: RecordingInspector(
                 self._resolve_inspector(),
                 route.model,
                 self.folder,
@@ -1325,7 +983,7 @@ class Orchestrator:
 
     def _run_implement(self, frozen_version: str) -> list[str]:
         self._add_confirmed_tickets(frozen_version)
-        coding_adapter = _RecordingCodingAdapter(
+        coding_adapter = RecordingCodingAdapter(
             self.coding_adapter,
             self.config.models.implement.model,
             self.folder,
@@ -1333,7 +991,7 @@ class Orchestrator:
             self.budget_guard,
             effort=self.config.models.implement.effort,
         )
-        reviewer_adapter = _RecordingReviewerAdapter(
+        reviewer_adapter = RecordingReviewerAdapter(
             self.reviewer_adapter,
             self.config.models.review.model,
             self.folder,
@@ -1343,7 +1001,7 @@ class Orchestrator:
         )
         proposals_inspector: InspectorAdapter | None = None
         if isinstance(self.reviewer_adapter, InspectorAdapter):
-            proposals_inspector = _RecordingInspector(
+            proposals_inspector = RecordingInspector(
                 self.reviewer_adapter,
                 self.config.models.review.model,
                 self.folder,
