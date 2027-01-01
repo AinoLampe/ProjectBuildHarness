@@ -582,7 +582,9 @@ while a call is running; they are kept there too. It is a safety net, not a sand
 At most `implementation.max_review_rounds` (default 3) rounds run per unit. On
 exhaustion the harness **stops and escalates** with the open ledger and a numbered list
 of concrete **proposals** (accept the argument, waive, split, change approach, amend
-the criteria) that the user can pick with `harness resolve --choose N`. A resolved
+the criteria), one of them recommended, that the user can pick with `harness resolve
+--choose N`. Open questions of the implementer likewise come with proposed answers and a
+recommendation (`--choose N` once per question, in their order). A resolved
 escalation restarts the unit at round 1 with a fresh cap. Each completed round is
 persisted, so a crash resumes at the next round.
 

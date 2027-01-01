@@ -13,7 +13,7 @@ from typing import Literal, cast
 
 from pydantic import BaseModel
 
-from harness.contracts import Finding, Proposal, ResolutionReport, ReviewFindings
+from harness.contracts import Finding, OpenQuestion, Proposal, ResolutionReport, ReviewFindings
 from harness.core.ids import format_increment_id
 from harness.core.session import current_session
 from harness.folder import ProjectFolder, content_hash
@@ -428,6 +428,8 @@ class EscalationRecord(BaseModel):
     # the open findings ledger and numbered proposals (T-660)
     ledger: list[Finding] = []
     proposals: list[Proposal] = []
+    # what the implementer asked, with proposed answers (PBH-94)
+    questions: list[OpenQuestion] = []
     # the proposal the user picked, and every finding the user closed so far (PBH-45)
     chosen: Proposal | None = None
     closed: list[Finding] = []
@@ -507,9 +509,18 @@ def record_escalation(
     if record.closed:
         extras += "Closed by the user:\n" + "".join(f"- {f.render()}\n" for f in record.closed)
         extras += "\n"
+    if record.questions:
+        extras += "Questions:\n"
+        for number, question in enumerate(record.questions, start=1):
+            extras += f"{number}. {question.question}\n"
+            for choice, option in enumerate(question.ordered_options(), start=1):
+                mark = " (recommended)" if option.recommended else ""
+                extras += f"   {choice}) {option.text}{mark}\n"
+        extras += "\n"
     if record.proposals:
         extras += "Proposals (pick one with `harness resolve --choose N`):\n" + "".join(
-            f"{p.id}. {p.title} — {p.description}\n" for p in record.proposals
+            f"{p.id}. {p.title}{' (recommended)' if p.recommended else ''} — {p.description}\n"
+            for p in record.proposals
         )
         extras += "\n"
     block = (
@@ -594,6 +605,7 @@ def ask_old_answers_again(
                 ),
                 ledger=record.ledger,
                 proposals=record.proposals,
+                questions=record.questions,
                 basis=None if ticket is None else basis(ticket),
             ),
         )
@@ -626,6 +638,7 @@ def resolve_escalation(
             resolution=answer,
             ledger=open_escalation.ledger,
             proposals=open_escalation.proposals,
+            questions=open_escalation.questions,
             chosen=chosen,
             closed=_closed_by(open_escalation, chosen),
             basis=open_escalation.basis,
@@ -654,6 +667,41 @@ def choose_proposal(folder: ProjectFolder, ticket: str | None, number: int, now:
     answer = f"Chosen proposal {chosen.id}: {chosen.title} — {chosen.description}"
     resolve_escalation(folder, ticket, answer, now, chosen=chosen)
     return answer
+
+
+def answer_questions(
+    folder: ProjectFolder, ticket: str | None, answers: list[int | str], now: datetime
+) -> str:
+    """Resolve the open escalation by answering each of its questions, in order:
+    a number picks a proposed answer as it is shown (the recommended one is 1),
+    a text is an own answer (PBH-94). Returns the recorded resolution text."""
+    open_escalation = latest_escalation_for(folder, ticket)
+    if open_escalation is None or open_escalation.resolution is not None:
+        raise ValueError(f"no open escalation for {ticket or 'the run'!r} to resolve")
+    questions = open_escalation.questions
+    if not questions:
+        raise ValueError("this escalation has no questions to answer one by one")
+    if len(answers) != len(questions):
+        raise ValueError(f"answer each of the {len(questions)} question(s), in their order")
+    lines: list[str] = []
+    for number, (question, given) in enumerate(zip(questions, answers, strict=True), start=1):
+        if isinstance(given, int):
+            options = question.ordered_options()
+            if not 1 <= given <= len(options):
+                available = (
+                    f"choose 1 to {len(options)}" if options else "it has no proposed answers"
+                )
+                raise ValueError(f"no proposed answer {given} to question {number}: {available}")
+            option = options[given - 1]
+            text = " — ".join(part for part in (option.text, option.consequence) if part)
+        else:
+            text = given.strip()
+            if not text:
+                raise ValueError(f"the answer to question {number} is empty")
+        lines.append(f"Question: {question.question}\nAnswer: {text}")
+    resolution = "\n".join(lines)
+    resolve_escalation(folder, ticket, resolution, now)
+    return resolution
 
 
 class AcceptanceBaseline(BaseModel):

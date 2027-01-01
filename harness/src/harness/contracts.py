@@ -550,7 +550,7 @@ class ReviewFindings(BaseModel):
 
 
 class Proposal(BaseModel):
-    """One concrete way out of an exhausted review dialogue (T-650)."""
+    """One concrete way out of an escalation (T-650)."""
 
     id: int
     title: str
@@ -565,6 +565,13 @@ class Proposal(BaseModel):
         "other",
     ] = "other"
     finding_ids: list[str] = []
+    recommended: bool = False
+
+    @field_validator("recommended", mode="before")
+    @classmethod
+    def _only_a_clear_yes(cls, value: object) -> bool:
+        # anything else must not discard the model's proposals
+        return value is True or (isinstance(value, str) and value.strip().lower() == "true")
 
 
 class EscalationProposals(BaseModel):
@@ -575,7 +582,9 @@ class EscalationProposals(BaseModel):
     def _at_least_two(cls, value: list[Proposal]) -> list[Proposal]:
         if len(value) < 2:
             raise ValueError("an escalation needs at least 2 proposals")
-        return value
+        # of several recommendations the first one counts
+        first = next((i for i, p in enumerate(value) if p.recommended), None)
+        return [p.model_copy(update={"recommended": i == first}) for i, p in enumerate(value)]
 
 
 class DecisionItem(BaseModel):
@@ -590,6 +599,43 @@ class FindingResponse(BaseModel):
     explanation: str = ""
 
 
+def _is_blank_question(value: object) -> bool:
+    if isinstance(value, dict):
+        data = cast("dict[str, object]", value)
+        value = data.get("question", data.get("text"))
+    return isinstance(value, str) and not value.strip()
+
+
+class OpenQuestion(BaseModel):
+    """A question of the implementer to the user, with proposed answers
+    (PBH-94). A plain text is a question without any."""
+
+    question: str
+    options: list[ProposedAnswer] = []
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_text(cls, value: object) -> object:
+        if isinstance(value, str):
+            return {"question": value}
+        if isinstance(value, dict):
+            data = dict(cast("dict[str, object]", value))
+            if "question" not in data:
+                # never lose a question over the name of its key
+                data["question"] = data.pop("text", None) or json.dumps(value, ensure_ascii=False)
+            return data
+        return value
+
+    @field_validator("options", mode="before")
+    @classmethod
+    def _only_usable_options(cls, value: object) -> list[ProposedAnswer]:
+        return _usable_proposals(value)
+
+    def ordered_options(self) -> list[ProposedAnswer]:
+        """The proposals as they are shown: the recommended one first."""
+        return sorted(self.options, key=lambda option: not option.recommended)
+
+
 class ResolutionReport(BaseModel):
     """The implementer's structured report for one round (T-660): what it
     did, what it decided, and — per prior finding — whether it fixed or
@@ -601,7 +647,14 @@ class ResolutionReport(BaseModel):
     deviations: list[str] = []
     decisions: list[DecisionItem] = []
     finding_responses: list[FindingResponse] = []
-    open_questions: list[str] = []
+    open_questions: list[OpenQuestion] = []
+
+    @field_validator("open_questions", mode="before")
+    @classmethod
+    def _without_blank_ones(cls, value: object) -> object:
+        if not isinstance(value, list):
+            return value
+        return [q for q in cast("list[object]", value) if not _is_blank_question(q)]
 
     def validate_against(self, prior: "ReviewFindings | None") -> "ResolutionReport":
         """Every prior finding that is still `open` or `declined_rejected`
@@ -634,7 +687,7 @@ class ResolutionReport(BaseModel):
                 f"- {r.finding_id}: {r.action} — {r.explanation}" for r in self.finding_responses
             ]
         if self.open_questions:
-            lines += ["", "Open questions:"] + [f"- {q}" for q in self.open_questions]
+            lines += ["", "Open questions:"] + [f"- {q.question}" for q in self.open_questions]
         return "\n".join(lines) + "\n"
 
 

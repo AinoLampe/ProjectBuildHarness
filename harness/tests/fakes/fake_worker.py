@@ -150,6 +150,20 @@ def _build(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orches
         orchestrator.coding_adapter = FakeCodingAgent(
             [ScriptedRun(result=agent_ok("tried")) for _ in range(20)]
         )
+    if mode == "ask":  # the implementer asks two questions, once
+        question = {
+            "question": "Which store?",
+            "options": [
+                {"text": "SQLite", "consequence": "one file", "recommended": False},
+                {"text": "Postgres", "consequence": "a server", "recommended": True},
+            ],
+        }
+        orchestrator.coding_adapter = FakeCodingAgent(
+            [
+                ScriptedRun(result=agent_ok("asking", open_questions=[question, "Which port?"])),
+                *[ScriptedRun(result=agent_ok("done")) for _ in range(20)],
+            ]
+        )
     if mode == "usage":
 
         def limited(prompt: str, files: dict[str, str], **kwargs: str) -> GenerationResult:

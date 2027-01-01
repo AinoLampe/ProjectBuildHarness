@@ -50,8 +50,9 @@ read-only.
   difference before approving) and **Reject** (feedback required; the stage is
   generated once more, and a second rejection ends the run).
 - **Open questions:** escalations and differences found by the final check are
-  listed with proposals and what each one does. Choose one or write an answer,
-  then resume.
+  listed with proposals and what each one does, and the implementer's questions
+  with proposed answers; the recommended choice is marked and comes first. Choose
+  one or write an answer, then resume.
 - **Next phase:** when the active phase is implemented, the page offers to
   activate the next one.
 - **When a run ends,** see below.

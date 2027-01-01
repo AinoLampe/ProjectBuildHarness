@@ -400,6 +400,7 @@ class Integrator:
                             "the files that conflict."
                         ),
                         action="change_approach",
+                        recommended=True,
                     ),
                     Proposal(
                         id=2,
@@ -775,6 +776,27 @@ class _TicketScheduler:
                 ticket=ticket,
                 context=f"integrating {ticket} failed with a git error: {error}"
                 + (f". The finished work is kept on {branch}." if branch else ""),
+                proposals=[
+                    Proposal(
+                        id=1,
+                        title="Retry after fixing the git problem",
+                        description=(
+                            "Fix what the git error names, then implement and integrate the "
+                            "ticket again."
+                        ),
+                        action="other",
+                        recommended=True,
+                    ),
+                    Proposal(
+                        id=2,
+                        title="Retry with a different approach",
+                        description=(
+                            "Implement the ticket again with an explicit instruction to change "
+                            "approach."
+                        ),
+                        action="change_approach",
+                    ),
+                ],
             ),
         )
 

@@ -372,6 +372,27 @@ def test_an_escalation_is_answered_once_and_the_run_resumed(
     ui.runs.shutdown()
 
 
+def test_the_questions_of_the_implementer_are_answered_one_by_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FAKE_WORKER", "ask")
+    root = project(tmp_path)
+    ui = Ui(root, tmp_path / "presets")
+    ui.post("/api/run/start")
+    state = ui.wait(lambda s: s["result"])
+    [record] = state["progress"]["state"]["escalations"]
+    assert [q["question"] for q in record["questions"]] == ["Which store?", "Which port?"]
+    question = {"ticket": "T-010", "timestamp": record["timestamp"]}
+
+    short = ui.post("/api/run/resolve", **question, answers=[1])
+    assert short.status_code == 409 and "each of the 2" in short.json()["error"]
+    assert ui.post("/api/run/resolve", **question, answers=[1, "8080"]).status_code == 200
+
+    [resolved] = [e for e in current_escalations(ProjectFolder(root)) if e.resolution is not None]
+    assert resolved.resolution is not None and "Answer: Postgres" in resolved.resolution
+    ui.runs.shutdown()
+
+
 @pytest.mark.parametrize(
     ("ticket", "action", "text"),
     [

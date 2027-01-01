@@ -48,6 +48,7 @@ from harness.journal import (
     CLOSING_ACTIONS,
     EscalationRecord,
     GateOutcome,
+    answer_questions,
     choose_proposal,
     edited_before_rerun,
     latest_escalation_for,
@@ -211,8 +212,15 @@ def answers_file_ask_user(path: Path) -> Callable[[InterviewRound], InterviewAns
 def _echo_escalation_detail(escalation: EscalationRecord) -> None:
     for finding in escalation.ledger:
         typer.echo(f"      finding {finding.render()} [{finding.status}]")
+    for number, question in enumerate(escalation.questions, start=1):
+        typer.echo(f"      question {number}: {question.question}")
+        for choice, option in enumerate(question.ordered_options(), start=1):
+            mark = " (recommended)" if option.recommended else ""
+            consequence = f" — {option.consequence}" if option.consequence else ""
+            typer.echo(f"        answer {choice}: {option.text}{mark}{consequence}")
     for proposal in escalation.proposals:
-        typer.echo(f"      proposal {proposal.id}: {proposal.title} — {proposal.description}")
+        mark = " (recommended)" if proposal.recommended else ""
+        typer.echo(f"      proposal {proposal.id}: {proposal.title}{mark} — {proposal.description}")
 
 
 def _load_config(
@@ -531,7 +539,7 @@ def _report(folder: ProjectFolder, project: Path, outcome: RunOutcome) -> None:
         typer.echo(
             "Run `harness status --project <dir>` to see open escalations, then "
             "`harness resolve --project <dir> --ticket <id> --answer ...` (or `--choose N` "
-            "to pick a numbered proposal) to answer one."
+            "to pick a numbered proposal, or once per question) to answer one."
         )
         return
 
@@ -817,20 +825,28 @@ def resolve(
         None, "--ticket", help="Ticket id (e.g. T-010), or omit for a run-level escalation."
     ),
     answer: str | None = typer.Option(None, "--answer", help="The human's answer/decision."),
-    choose: int | None = typer.Option(
-        None, "--choose", help="Pick numbered proposal N from the escalation instead."
+    choose: list[int] | None = typer.Option(
+        None,
+        "--choose",
+        help="Pick numbered proposal N, or proposed answer N: once per question, in their order.",
     ),
 ) -> None:
     """Answer an open escalation (T-530) so the next `harness run` retries
     the affected ticket with the answer folded in and a fresh retry budget,
     instead of refusing to touch it again."""
-    if (answer is None) == (choose is None):
+    if (answer is None) == (not choose):
         typer.echo("specify exactly one of --answer or --choose", err=True)
         raise typer.Exit(code=1)
     folder = ProjectFolder(project)
     try:
-        if choose is not None:
-            choose_proposal(folder, ticket, choose, SystemClock().now())
+        if choose:
+            asked = latest_escalation_for(folder, ticket)
+            if asked is not None and asked.questions:
+                answer_questions(folder, ticket, list(choose), SystemClock().now())
+            elif len(choose) == 1:
+                choose_proposal(folder, ticket, choose[0], SystemClock().now())
+            else:
+                raise ValueError("choose one proposal")
         else:
             assert answer is not None
             resolve_escalation(folder, ticket, answer, SystemClock().now())

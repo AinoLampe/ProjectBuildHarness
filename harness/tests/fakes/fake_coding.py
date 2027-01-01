@@ -16,7 +16,7 @@ def report_json(
     summary: str = "implemented",
     *,
     responses: list[tuple[str, str, str]] | None = None,
-    open_questions: list[str] | None = None,
+    open_questions: list[Any] | None = None,
     decisions: list[tuple[str, str, str]] | None = None,
     deviations: list[str] | None = None,
 ) -> str:

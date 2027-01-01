@@ -28,6 +28,7 @@ from harness.contracts import (
     CheckCommands,
     EscalationProposals,
     Finding,
+    OpenQuestion,
     Proposal,
     ResolutionReport,
     ReviewFindings,
@@ -862,11 +863,12 @@ class ImplementStage:
     def _escalate_ambiguity(
         self,
         unit: DialogueUnit,
-        questions: list[str],
+        questions: list[OpenQuestion],
         prior: ReviewFindings | None,
         answered: EscalationRecord | None,
     ) -> None:
-        context = "the implementer raised open question(s) before review: " + "; ".join(questions)
+        asked = "; ".join(q.question for q in questions)
+        context = f"the implementer raised open question(s) before review: {asked}"
         if prior is None and answered is not None and self._still_holds(unit.unit_id, answered):
             # asked in the first round after an answer: what was open still is
             prior = ReviewFindings(
@@ -881,14 +883,20 @@ class ImplementStage:
                 ticket=unit.unit_id,
                 context=context,
                 basis=self._decision_key(unit.unit_id),
+                questions=questions,
                 ledger=unresolved,
                 carry_findings=bool(self._blocking(unresolved)),
             ),
         )
+        choose = (
+            " (or `--choose N`, once per question, for a proposed answer)"
+            if all(q.options for q in questions)
+            else ""
+        )
         raise EscalationRequired(
             f"{unit.unit_id} raised open question(s); answer them with "
-            f"`harness resolve --ticket {unit.unit_id} --answer ...` before running again: "
-            + "; ".join(questions)
+            f"`harness resolve --ticket {unit.unit_id} --answer ...`{choose} before running again: "
+            + asked
         )
 
     def _proposals(
@@ -912,7 +920,14 @@ class ImplementStage:
                 pass  # the escalation is recorded with the standard proposals
         open_ids = [f.id for f in ledger.unresolved()]
         return [
-            Proposal(id=i, title=title, description=text, action=action, finding_ids=open_ids)  # type: ignore[arg-type]  # fixed literals
+            Proposal(
+                id=i,
+                title=title,
+                description=text,
+                action=action,  # type: ignore[arg-type]  # fixed literals
+                finding_ids=open_ids,
+                recommended=action == "change_approach",
+            )
             for i, (title, text, action) in enumerate(_FALLBACK_PROPOSALS, 1)
         ]
 

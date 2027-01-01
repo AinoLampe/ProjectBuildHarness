@@ -468,9 +468,11 @@ function escalation(record, running) {
   const name = `choice-${record.ticket || "run"}`;
   const answer = (fields) => act("/api/run/resolve",
     { ticket: record.ticket, timestamp: record.timestamp, ...fields });
+  const saved = draft(key);
+  const keep = () => localStorage.setItem(key, JSON.stringify(saved));
   const text = el("textarea", { rows: "4", "aria-label": `Answer for ${record.ticket || "the run"}`,
-    oninput: () => localStorage.setItem(key, JSON.stringify({ text: text.value })) });
-  text.value = draft(key).text || "";
+    oninput: () => { saved.text = text.value; keep(); } });
+  text.value = saved.text || "";
   const problem = el("p", { class: "error", role: "alert" }, "");
   const title = record.drift ? "Final check: differences from the requirements (no ticket)"
     : record.ticket ? `${record.ticket}: ${record.kind.replaceAll("_", " ")}`
@@ -487,10 +489,15 @@ function escalation(record, running) {
       "This stays here until it is answered. The next run repeats the final check and takes "
       + "your answer into account."),
     running && el("p", { class: "hint" }, "It can be answered when the run has ended."),
+    !running && record.questions.some((q) => q.options.length)
+      && questionForm(record, saved, keep, answer, problem),
     !running && record.proposals.length > 0 && el("fieldset", {}, el("legend", {}, "Proposals"),
-      ...record.proposals.map((p) => el("div", { class: "item" },
+      // the recommended one first; each keeps its number
+      ...[...record.proposals].sort((a, b) => Number(b.recommended) - Number(a.recommended))
+        .map((p) => el("div", { class: "item" },
         el("label", {}, el("input", { type: "radio", name, value: p.id }),
-          ` ${p.id}. ${p.title}`),
+          ` ${p.id}. ${p.title}`, p.recommended && " ",
+          p.recommended && el("strong", { class: "recommended" }, "Recommended")),
         el("p", {}, p.description), el("p", { class: "hint" }, p.effect))),
       el("button", { type: "button", onclick: (event) => {
         const chosen = event.target.parentElement.querySelector("input:checked");
@@ -503,6 +510,52 @@ function escalation(record, running) {
         else problem.textContent = "Write an answer first.";
       } }, "Send answer")),
     problem);
+}
+
+// each question of the implementer: a proposed answer or an own one
+function questionForm(record, saved, keep, answer, problem) {
+  saved.picks ||= [];
+  const fields = record.questions.map((question, index) => {
+    const value = saved.picks[index] || {};
+    const label = `question ${index + 1} of ${record.ticket || "the run"}`;
+    const name = `question-${record.ticket || "run"}-${index}`;
+    const store = (more) => {
+      saved.picks[index] = { ...saved.picks[index], ...more };
+      keep();
+    };
+    const own = question.options.length > 0 && el("input", { type: "radio", name, value: "own",
+      checked: value.pick === "own", onchange: () => store({ pick: "own" }) });
+    const text = el("textarea", { rows: "3", "aria-label": `Own answer to ${label}`,
+      // typing is choosing the own answer
+      oninput: () => {
+        if (own) own.checked = true;
+        store({ pick: "own", text: text.value });
+      } });
+    text.value = value.text || "";
+    const field = el("fieldset", { class: "item" },
+      el("legend", {}, `${index + 1}. ${question.question}`),
+      ...proposals(question).map((option, number) => el("label", { class: "option" },
+        el("input", { type: "radio", name, value: number + 1,
+          checked: value.pick === String(number + 1),
+          onchange: () => store({ pick: String(number + 1) }) }),
+        el("span", {}, ...proposalName(option),
+          option.consequence && el("span", { class: "hint" }, option.consequence)))),
+      own && el("label", { class: "option" }, own, el("span", {}, "Own answer")),
+      text);
+    const given = () => {
+      const checked = field.querySelector("input:checked")?.value;
+      if (checked && checked !== "own") return Number(checked);
+      return (checked === "own" || !own) ? text.value.trim() : "";
+    };
+    return { field, given };
+  });
+  return el("div", {}, ...fields.map((f) => f.field),
+    el("button", { type: "button", class: "primary", onclick: () => {
+      const answers = fields.map((f) => f.given());
+      const missing = answers.findIndex((given) => !given);
+      if (missing < 0) answer({ answers });
+      else problem.textContent = `Answer question ${missing + 1} first.`;
+    } }, "Send answers"));
 }
 
 function questions(data) {
