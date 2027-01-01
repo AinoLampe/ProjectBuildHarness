@@ -927,7 +927,7 @@ const DOCUMENTS = {
     "Optional. Guides only the structuring of the requirements and the concept interview. " +
     "Coding and escalation rules belong in the guidelines (edit them at the guidelines " +
     "approval); rules for the implementer can also go in a CLAUDE.md in the project folder, " +
-    "which the reviewer does not load. Changing only this does not start a new increment " +
+    "which the reviewer does not load (commit it for parallel sessions). Changing only this does not start a new increment " +
     "or generate approved stages again."],
 };
 

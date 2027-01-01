@@ -81,9 +81,10 @@ An optional `instructions.md` guides the structuring of the requirements and the
 interview only; the concept, guidelines and tickets are not written with it, and the implementer
 and the reviewer do not get it. Put rules for the implementation in one of these places:
 
-* **The guidelines**: coding and escalation rules. Edit them at the guidelines approval.
+* **The guidelines**: coding and escalation rules. Edit them at the guidelines approval (with
+  `gates.guidelines: auto_approve` there is none).
 * **A `CLAUDE.md` in the project folder**: rules for the implementer's behaviour. The reviewer
-  does not load it.
+  does not load it. With parallel implementation, commit it, so that every session has it.
 
 The results are written into the same folder, mostly under `spec/`.
 
