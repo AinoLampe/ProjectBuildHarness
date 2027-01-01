@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Literal, cast
 
 from harness import config_store
+from harness.outcome import Kind
 from harness.ui.form import FIELDS, GROUPS
 from harness.ui.progress import REBUILD
 from harness.ui.stages import PIPELINE
@@ -303,7 +304,7 @@ class Ending:
     offered: Callable[[_Options], list[Option | None]]
 
 
-ENDINGS: dict[str, Ending] = {
+ENDINGS: dict[Kind, Ending] = {
     "finished": Ending(
         "Finished.",
         "The project is built. To change it, edit the requirements and start again.",
@@ -447,7 +448,7 @@ def describe(
 ) -> dict[str, Any]:
     """`headline`, `explanation` and `options` of a run that ended as `kind`."""
     options = _Options(project, stage, messages, progress, missing, holder)
-    ending = ENDINGS.get(kind, _UNKNOWN)
+    ending = ENDINGS.get(cast(Kind, kind), _UNKNOWN)
     return {
         "headline": ending.headline,
         "explanation": ending.explanation,

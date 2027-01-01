@@ -1,6 +1,6 @@
-"""The JSON API behind the settings page (PBH-23). It has no config rules of
-its own: reading, checking and writing are done by `config_store` and
-`presets`.
+"""The web app of `harness ui`: the page and the JSON API behind it (PBH-23).
+The API has no config rules of its own: reading, checking and writing are
+done by `config_store` and `presets`.
 
 `run_api` and `settings_api` hold the two parts of the API, `guard` what is
 served to whom. No key or token value is returned or logged.
