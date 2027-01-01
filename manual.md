@@ -77,8 +77,15 @@ outside the harness repository. It needs two files:
 * `harness.config.yaml`: the settings.
 * `requirements.md`: what should be built, in your own words.
 
-An optional `instructions.md` holds rules for how to work. The results are written into the
-same folder, mostly under `spec/`.
+An optional `instructions.md` guides the structuring of the requirements and the concept
+interview only; the concept, guidelines and tickets are not written with it, and the implementer
+and the reviewer do not get it. Put rules for the implementation in one of these places:
+
+* **The guidelines**: coding and escalation rules. Edit them at the guidelines approval.
+* **A `CLAUDE.md` in the project folder**: rules for the implementer's behaviour. The reviewer
+  does not load it.
+
+The results are written into the same folder, mostly under `spec/`.
 
 Create the folder:
 
