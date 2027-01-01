@@ -36,8 +36,6 @@ from harness.stages.review import (
 )
 from harness.stages.units import DialogueOutcome, DialogueUnit
 
-# how a merge-resolver escalation the harness answers itself is marked
-
 
 _FALLBACK_PROPOSALS = (
     (

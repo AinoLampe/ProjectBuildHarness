@@ -311,6 +311,8 @@ class StageContext:
             reviewer=rooted(root, **shared) if callable(rooted) else self.reviewer,
             work_root=root,
             parallel_implementation_enabled=False,
+            # only a sequential take-over fills it
+            code_elsewhere=set[str](),
         )
 
     def _linked_into(self, worktree: Path) -> list[Path]:
