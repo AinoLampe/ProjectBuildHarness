@@ -54,8 +54,9 @@ from harness.journal import (
     write_pending_merge,
 )
 from harness.prompts import render_prompt
-from harness.stages.implement import DialogueOutcome, DialogueUnit, ImplementStage
+from harness.stages.implement import ImplementStage
 from harness.stages.review import run_objective_checks
+from harness.stages.units import DialogueOutcome, DialogueUnit
 from harness.workspace import Session, Workspace, WorkspaceError
 
 
@@ -94,7 +95,7 @@ def keep_escalated(stage: ImplementStage, ws: Workspace, session: Session) -> st
         stage.folder,
         session.unit_id,
         head,
-        stage._decision_key(session.unit_id),  # pyright: ignore[reportPrivateUsage]
+        stage.decision_key(session.unit_id),
     )
     return ws.preserve_branch(session)
 
@@ -181,7 +182,7 @@ class Integrator:
             self.stage.folder,
             ticket,
             self.ws.git("rev-parse", branch),
-            self.stage._decision_key(ticket),  # pyright: ignore[reportPrivateUsage]
+            self.stage.decision_key(ticket),
         )
 
     # -- one merge attempt -------------------------------------------------------
@@ -201,7 +202,7 @@ class Integrator:
                 status = "resolved"
             self.ws.commit_merge(merge_session, f"{ticket}: merge into integration branch")
             if self.stage.require_tests_green:
-                checks = run_objective_checks(view.sandbox, [], self.stage._checks)  # pyright: ignore[reportPrivateUsage]
+                checks = run_objective_checks(view.sandbox, [], self.stage.checks)
                 if not checks.all_passed:
                     return _Attempt(
                         None,
@@ -223,7 +224,7 @@ class Integrator:
         stage = self.stage
         unit_id = merge_unit_id(spec.id)
         escalation = latest_escalation_for(stage.folder, unit_id)
-        decision = stage._decision_for(unit_id, escalation)  # pyright: ignore[reportPrivateUsage]
+        decision = stage.escalations.decision_for(unit_id, escalation)
         human = decision.resolution if decision is not None else None
         integration_summary = (
             "\n".join(
@@ -241,22 +242,22 @@ class Integrator:
                 "ticket_text": spec.text,
                 "conflicted_files": "\n".join(f"- {c}" for c in conflicts),
                 "integration_summary": integration_summary,
-                "frozen_concept_path": str(stage._frozen_version_dir / "concept.md"),  # pyright: ignore[reportPrivateUsage]
-                "frozen_guidelines_path": str(stage._frozen_version_dir / "guidelines.md"),  # pyright: ignore[reportPrivateUsage]
+                "frozen_concept_path": stage.concept_path,
+                "frozen_guidelines_path": stage.guidelines_path,
             },
             template_dir=stage.template_dir,
         )
         unit = DialogueUnit(
             unit_id=unit_id,
             ticket_text=spec.text,
-            first_prompt=stage._with_human_resolution(prompt, human),  # pyright: ignore[reportPrivateUsage]
-            round_prompt=lambda ctx: view._render_round(unit_id, spec.text, ctx, spec.epic),  # pyright: ignore[reportPrivateUsage]
-            review=view._gate_review(unit_id, spec.text, []),  # pyright: ignore[reportPrivateUsage]
+            first_prompt=stage.with_human_resolution(prompt, human),
+            round_prompt=lambda ctx: view.render_round(unit_id, spec.text, ctx, spec.epic),
+            review=view.gate_review(unit_id, spec.text, []),
             escalation_kind="merge_conflict",
         )
         token = current_session.set(unit_id)
         try:
-            view._run_dialogue(self.adapter, unit)  # pyright: ignore[reportPrivateUsage]
+            view.dialogue.run(self.adapter, unit)
         except EscalationRequired:
             # the resolver did not get there; the next step supersedes this
             resolve_escalation(
@@ -291,7 +292,7 @@ class Integrator:
         view = stage.session_view(session.path)
         escalation = latest_escalation_for(stage.folder, spec.id)
         resolution = escalation.resolution if escalation is not None else None
-        unit = view._ticket_unit(spec, resolution)  # pyright: ignore[reportPrivateUsage]
+        unit = view.ticket_unit(spec, resolution)
         note = (
             "\n\n## Integration note\nA first implementation of this ticket could not be merged "
             "into the integration branch other tickets have been merged into in the meantime "
@@ -301,7 +302,7 @@ class Integrator:
         unit = replace(unit, first_prompt=unit.first_prompt + note)
         token = current_session.set(spec.id)
         try:
-            outcome = view._run_dialogue(self.adapter, unit)  # pyright: ignore[reportPrivateUsage]
+            outcome = view.dialogue.run(self.adapter, unit)
         except EscalationRequired as exc:
             raise _ReimplementationEscalated(keep_escalated(stage, self.ws, session)) from exc
         finally:
@@ -377,7 +378,7 @@ class Integrator:
             stage.folder,
             EscalationRecord(
                 timestamp=stage.clock.now(),
-                basis=stage._decision_key(ticket),  # pyright: ignore[reportPrivateUsage]
+                basis=stage.decision_key(ticket),
                 kind="merge_conflict",
                 ticket=ticket,
                 context=(
@@ -457,10 +458,10 @@ def run_epics_parallel(
         # their worktrees are gone, so journalled rounds would describe code
         # that no longer exists: start those units over from round 1
         if ticket not in completed:
-            stage._stop_before_dropping_findings(ticket)  # pyright: ignore[reportPrivateUsage]
+            stage.escalations.stop_before_dropping_findings(ticket)
             archive_rounds(folder, ticket)
         # a resolver's findings are about a merge that is discarded here: say so
-        stage._tell_of_dropped_findings(merge_unit_id(ticket))  # pyright: ignore[reportPrivateUsage]
+        stage.escalations.tell_of_dropped_findings(merge_unit_id(ticket))
         archive_rounds(folder, merge_unit_id(ticket))
     clear_sessions(folder)
     integrator = Integrator(stage, adapter, ws, specs)
@@ -471,7 +472,7 @@ def run_epics_parallel(
         if unit_id in completed:
             return True
         try:
-            stage._record_unit(unit_id, run())  # pyright: ignore[reportPrivateUsage]
+            stage.record_unit(unit_id, run())
         except EscalationRequired:
             return False
         ws.commit_root(f"{unit_id}: barrier unit finished")
@@ -486,7 +487,7 @@ def run_epics_parallel(
             continue
         if stage.epics_acceptance_tests and not barrier(
             acceptance_unit_id(epic_id),
-            lambda epic=epic: stage._run_acceptance_unit(adapter, epic),  # pyright: ignore[reportPrivateUsage]
+            lambda epic=epic: stage.epics.run_acceptance(adapter, epic),
         ):
             blocked_epics.add(epic_id)
             continue
@@ -506,7 +507,7 @@ def run_epics_parallel(
             continue
         if not barrier(
             close_unit_id(epic_id),
-            lambda epic=epic: stage._run_epic_gate(adapter, epic),  # pyright: ignore[reportPrivateUsage]
+            lambda epic=epic: stage.epics.run_gate(adapter, epic),
         ):
             blocked_epics.add(epic_id)
 
@@ -538,7 +539,7 @@ class _TicketScheduler:
         try:
             view = self.stage.session_view(session.path)
             self._restore_code(view, session)
-            outcome = view._implement_one_ticket(self.adapter, spec)  # pyright: ignore[reportPrivateUsage]
+            outcome = view.implement_one_ticket(self.adapter, spec)
             self.ws.commit_session(session, f"{spec.id}: {outcome.summary[:70]}")
             return outcome
         finally:
@@ -652,7 +653,7 @@ class _TicketScheduler:
                                 self._mark(ticket, session, "failed", began)
                                 fail(ticket)
                             else:
-                                stage._record_unit(ticket, outcome)  # pyright: ignore[reportPrivateUsage]
+                                stage.record_unit(ticket, outcome)
                                 self._mark(ticket, session, "merged", began)
                                 done.add(ticket)
                         elif isinstance(error, EscalationRequired):
@@ -688,7 +689,7 @@ class _TicketScheduler:
         if session is None:
             clear_pending_merge(stage.folder, ticket)
             return None
-        if kept.basis != stage._decision_key(ticket):  # pyright: ignore[reportPrivateUsage]
+        if kept.basis != stage.decision_key(ticket):
             name = self.ws.set_aside_pending(ticket)
             clear_pending_merge(stage.folder, ticket)
             stage.notify(
@@ -723,7 +724,7 @@ class _TicketScheduler:
             PendingMerge(
                 commit=commit,
                 base_commit=session.base_commit,
-                basis=self.stage._decision_key(ticket),  # pyright: ignore[reportPrivateUsage]
+                basis=self.stage.decision_key(ticket),
                 summary=outcome.summary,
                 rounds=outcome.rounds,
                 report=outcome.report,
@@ -746,8 +747,8 @@ class _TicketScheduler:
         if escalation is None or kept is None:
             return
         view.code_restored = True
-        settles = view._settles(escalation)  # pyright: ignore[reportPrivateUsage]
-        current = kept[1] == stage._decision_key(unit)  # pyright: ignore[reportPrivateUsage]
+        settles = view.escalations.settles(escalation)
+        current = kept[1] == stage.decision_key(unit)
         wanted = settles and current
         view.code_restored = wanted and self.ws.restore(session, kept[0])
         view.restore_failed = wanted and not view.code_restored
@@ -763,7 +764,7 @@ class _TicketScheduler:
             self.stage.folder,
             EscalationRecord(
                 timestamp=self.stage.clock.now(),
-                basis=self.stage._decision_key(ticket),  # pyright: ignore[reportPrivateUsage]
+                basis=self.stage.decision_key(ticket),
                 kind="merge_conflict",
                 ticket=ticket,
                 context=f"integrating {ticket} failed with a git error: {error}"

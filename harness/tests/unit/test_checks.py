@@ -23,13 +23,14 @@ from harness.stages.guidelines import (
     extract_check_commands,
     sync_checks_yaml,
 )
-from harness.stages.implement import ImplementStage, diff_changed_paths, snapshot_tree
+from harness.stages.implement import ImplementStage
 from harness.stages.review import (
     ReviewerAdapter,
     run_epic_gate_checks,
     run_objective_checks,
 )
 from harness.stages.tickets import render_epic_md
+from harness.tree import diff_changed_paths, snapshot_tree
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
 from tests.fakes.fake_guidelines import CHECKS_BLOCK, with_checks
 from tests.fakes.fake_reviewer import review_result

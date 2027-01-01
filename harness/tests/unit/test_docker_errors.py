@@ -123,14 +123,14 @@ def test_for_other_test_tools_every_non_zero_baseline_is_red(
             return CommandResult(exit_code=exit_code, stdout="", stderr="")
 
     stage = make_stage(folder, version, Make(folder.root), UnitReviewer(Make(folder.root)))
-    stage._checks = CheckCommands(test=["make", "test"], test_scope_style="none")  # pyright: ignore[reportPrivateUsage]
+    stage.checks = CheckCommands(test=["make", "test"], test_scope_style="none")
     epic = parse_epic_file(
         folder.spec_epic_md("E01", "core"),
         folder.read_text(folder.spec_epic_md("E01", "core")) or "",
     )
     folder.write_text(folder.root / TEST_E01, "def test_x():\n    pass\n")
 
-    stage._acceptance_objective(epic)  # pyright: ignore[reportPrivateUsage]
+    stage.epics.acceptance_objective(epic)
 
     baseline = read_acceptance_baseline(folder, "E01")
     assert baseline is not None and baseline.expected_red is red

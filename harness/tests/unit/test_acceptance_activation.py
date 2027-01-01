@@ -41,7 +41,7 @@ def test_activation_leaves_what_a_link_leads_to(tmp_path: Path, linked: str) -> 
     else:
         _directory_link(pending, outside)
 
-    stage._activate_acceptance_tests(SimpleNamespace(id="E01"))  # type: ignore
+    stage.epics.activate_acceptance_tests(SimpleNamespace(id="E01"))  # type: ignore
 
     assert (outside / "test_mine.py").read_text(encoding="utf-8") == "mine"
     assert not (folder.tests_e2e_dir("E01") / "link").exists()

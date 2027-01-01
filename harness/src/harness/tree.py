@@ -96,3 +96,34 @@ def project_files(root: Path) -> Iterator[Path]:
         for name in files:
             if name not in ignored and not (own_spec and is_harness_spec_entry(name)):
                 yield here / name
+
+
+def snapshot_tree(root: Path) -> dict[Path, tuple[int, int]]:
+    """path -> (mtime_ns, size) for every file of the project under `root`
+    (T-520) — a before/after diff of this is how the reviewer learns exactly
+    which files an agent call touched, instead of being told "everything in
+    src/ changed" on every ticket regardless of what actually happened.
+    Size is included alongside mtime because some filesystems' mtime
+    resolution is too coarse to distinguish two writes within the same
+    tick. What counts as the project's is `tree.project_files`."""
+    if not root.is_dir():
+        return {}
+    snapshot: dict[Path, tuple[int, int]] = {}
+    for path in project_files(root):
+        try:
+            stat = path.stat()
+        except OSError:  # a link without a target, or gone meanwhile
+            try:
+                stat = path.lstat()
+            except OSError:
+                continue
+        snapshot[path] = (stat.st_mtime_ns, stat.st_size)
+    return snapshot
+
+
+def diff_changed_paths(
+    before: dict[Path, tuple[int, int]], after: dict[Path, tuple[int, int]]
+) -> list[Path]:
+    """The files added, changed or deleted between the two snapshots."""
+    changed = {p for p, fingerprint in after.items() if before.get(p) != fingerprint}
+    return sorted(changed | (before.keys() - after.keys()))

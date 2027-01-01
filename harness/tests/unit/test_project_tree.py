@@ -7,9 +7,8 @@ import pytest
 
 from harness.core.clock import FrozenClock
 from harness.protected import Protected
-from harness.stages.implement import snapshot_tree
 from harness.stages.survey import SurveyStage, build_inventory, is_greenfield
-from harness.tree import project_files
+from harness.tree import project_files, snapshot_tree
 from tests.fakes.fake_inspector import FakeInspector, inspect_result
 from tests.fakes.projects import make_project
 from tests.fakes.scripts import FIXED
