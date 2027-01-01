@@ -82,8 +82,8 @@ class ModelRoute(_Strict):
     provider: str | None = None
     agent: str | None = None
     model: str
-    # Text-stage generation ceiling (T-420); `None` uses the adapter's own
-    # default. Not meaningful for agent stages (implement/review).
+    # Text-stage generation ceiling (T-420); `None` means no limit but the
+    # model's own maximum (PBH-93). Not meaningful for agent stages.
     max_tokens: int | None = Field(default=None, ge=1)
     # Reasoning effort (PBH-20); `None` sends nothing, so the model's or the
     # CLI's own default applies. Higher levels use more output tokens.

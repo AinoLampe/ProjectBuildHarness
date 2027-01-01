@@ -7,14 +7,20 @@ import pytest
 import harness.adapters.anthropic_text as anthropic_text
 import harness.cli as cli_module
 import harness.orchestrator as orchestrator_module
-from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, TokenUsage
+import harness.presets as presets_module
+from harness.adapters.claude_code_text import ClaudeCodeTextAdapter
+from harness.adapters.text import GenerationResult, TokenUsage
 from harness.budget import BudgetGuard, estimate_cost_usd
 from harness.config import load_config
 from harness.core.clock import FrozenClock
-from harness.core.errors import BudgetExceeded
+from harness.core.errors import AdapterError, BudgetExceeded
 from harness.folder import ProjectFolder
+from harness.models_catalog import max_output_tokens
 from tests.unit.test_orchestrator import CONFIG_YAML, FIXED, setup_orchestrator
 from tests.unit.test_requirements import item, normalised_json
+
+# the model's own maximum: what an unset `max_tokens` means (PBH-93)
+MODEL_MAX = 128_000
 
 TICKETS_32K = CONFIG_YAML.replace(
     "tickets:    { provider: anthropic, model: claude-opus-4-8 }",
@@ -55,47 +61,54 @@ def test_the_configured_ceiling_reaches_the_headroom_check_of_its_own_stage(
     )
     assert by_template["epic_plan"] == 32000
     assert by_template["epic_tickets"] == 32000
-    assert by_template["brainstorm"] == DEFAULT_MAX_TOKENS  # other stages unaffected
-    assert by_template["guidelines"] == DEFAULT_MAX_TOKENS
+    assert by_template["brainstorm"] == MODEL_MAX  # other stages unaffected
+    assert by_template["guidelines"] == MODEL_MAX
 
 
-def test_an_unset_max_tokens_uses_the_adapter_default_everywhere(tmp_path: Path) -> None:
+def test_an_unset_max_tokens_is_the_models_maximum_everywhere(tmp_path: Path) -> None:
     orchestrator, _folder, _text, spy = spied(tmp_path, CONFIG_YAML)
 
     orchestrator.run()
 
     assert spy.checks
-    assert {ceiling for _model, ceiling in spy.checks} == {DEFAULT_MAX_TOKENS}
+    assert {ceiling for _model, ceiling in spy.checks} == {MODEL_MAX}
 
 
-def test_a_call_that_only_fits_at_the_placeholder_ceiling_halts_before_the_adapter(
+def test_a_call_that_only_fits_at_a_lower_ceiling_halts_before_the_adapter(
     tmp_path: Path,
 ) -> None:
-    # the default output tokens fit under this cap, 32000 do not
-    cap = estimate_cost_usd(
-        "claude-opus-4-8", input_tokens=20_000, output_tokens=DEFAULT_MAX_TOKENS
+    # a configured limit of 16000 output tokens fits under this cap, 32000 do not
+    limited = TICKETS_32K.replace(
+        "guidelines: { provider: anthropic, model: claude-sonnet-4-6 }",
+        "guidelines: { provider: anthropic, model: claude-sonnet-4-6, max_tokens: 16000 }",
+    ).replace(
+        "concept:    { provider: anthropic, model: claude-opus-4-8 }",
+        "concept:    { provider: anthropic, model: claude-opus-4-8, max_tokens: 16000 }",
     )
+    assert limited.count("max_tokens: 16000") == 2
+    cap = estimate_cost_usd("claude-opus-4-8", input_tokens=20_000, output_tokens=16_000)
     assert estimate_cost_usd("claude-opus-4-8", input_tokens=0, output_tokens=32000) > cap
-    orchestrator, folder, text, _spy = spied(tmp_path, TICKETS_32K, max_usd=cap)
+    orchestrator, folder, text, _spy = spied(tmp_path, limited, max_usd=cap)
 
     with pytest.raises(BudgetExceeded):
         orchestrator.run()
 
     templates = [name for name, _v in text.templates]
-    assert "guidelines" in templates  # earlier default-ceiling stages ran fine
+    assert "guidelines" in templates  # earlier stages with a lower ceiling ran fine
     assert "epic_plan" not in templates  # the tickets call never reached the adapter
     assert not (folder.spec_tickets_dir / "000-overview.md").exists()
 
 
-def test_the_same_cap_lets_the_default_ceiling_through(tmp_path: Path) -> None:
-    cap = estimate_cost_usd(
-        "claude-opus-4-8", input_tokens=20_000, output_tokens=DEFAULT_MAX_TOKENS
-    )
+def test_without_a_limit_the_budget_is_checked_against_the_models_maximum(
+    tmp_path: Path,
+) -> None:
+    cap = estimate_cost_usd("claude-opus-4-8", input_tokens=0, output_tokens=MODEL_MAX)
     orchestrator, _folder, text, _spy = spied(tmp_path, CONFIG_YAML, max_usd=cap)
 
-    orchestrator.run()
+    with pytest.raises(BudgetExceeded):
+        orchestrator.run()
 
-    assert "epic_plan" in [name for name, _v in text.templates]
+    assert text.templates == []
 
 
 def test_the_requirements_route_ceiling_is_used_for_stage_0a(tmp_path: Path) -> None:
@@ -125,8 +138,58 @@ def test_the_placeholder_constant_is_gone() -> None:
     assert "_DEFAULT_MAX_OUTPUT_TOKENS_ESTIMATE" not in source
 
 
-def test_default_max_tokens_lives_in_the_text_seam_and_is_re_exported() -> None:
-    assert anthropic_text.DEFAULT_MAX_TOKENS is DEFAULT_MAX_TOKENS == 16_000
+@pytest.mark.parametrize(
+    ("model", "subscription", "expected"),
+    [
+        ("claude-opus-5-6", False, 128_000),
+        ("claude-haiku-4-5", False, 64_000),
+        ("claude-haiku-4-5", True, 64_000),
+        # not listed: the API refuses too high a value, `claude` lowers it
+        ("claude-unknown-9", False, 64_000),
+        ("claude-unknown-9", True, 128_000),
+        ("opus", True, 128_000),
+    ],
+)
+def test_no_limit_means_the_models_maximum(model: str, subscription: bool, expected: int) -> None:
+    assert max_output_tokens(model, subscription=subscription) == expected
+
+
+@pytest.mark.parametrize(("configured", "expected"), [(None, 64_000), (1234, 1234)])
+def test_both_adapters_send_the_limit_or_the_models_maximum(
+    configured: int | None, expected: int
+) -> None:
+    sent: list[int] = []
+
+    class Stop(Exception):
+        pass
+
+    class Messages:
+        def stream(self, *, max_tokens: int, **_: object) -> None:
+            sent.append(max_tokens)
+            raise Stop
+
+    class Client:
+        messages = Messages()
+
+    api = anthropic_text.AnthropicTextAdapter(
+        Client(),  # type: ignore[arg-type]
+        "claude-haiku-4-5",
+        configured,
+    )
+    with pytest.raises(AdapterError):
+        api.generate("hi", {})
+    cli = ClaudeCodeTextAdapter("claude-haiku-4-5", configured, environ={})
+
+    assert sent == [expected]
+    assert cli.max_tokens == expected
+
+
+def test_the_builtin_presets_set_no_limit() -> None:
+    presets = sorted(Path(presets_module.__file__).with_name("builtin_presets").glob("*.yaml"))
+
+    assert presets
+    for preset in presets:
+        assert "max_tokens" not in preset.read_text(encoding="utf-8"), preset.name
 
 
 def test_cli_builds_a_separate_adapter_for_a_configured_requirements_route(

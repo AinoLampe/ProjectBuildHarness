@@ -8,7 +8,8 @@ disabled, no session persistence, no settings/MCP/skills, in a fresh empty
 temporary directory (so no project CLAUDE.md is discovered), and with the API
 credentials scrubbed from the environment. The prompt travels via stdin.
 
-`max_tokens` is passed to the CLI as `CLAUDE_CODE_MAX_OUTPUT_TOKENS`; a
+`max_tokens` is passed to the CLI as `CLAUDE_CODE_MAX_OUTPUT_TOKENS`, unset as
+the model's maximum (the CLI's own default can be lower); a
 response the CLI reports as cut off at that ceiling is never returned as
 complete.
 """
@@ -32,8 +33,9 @@ from harness.adapters.claude_cli import (
     scrubbed_env,
 )
 from harness.adapters.claude_code import as_float, envelope_is_error, usage_from_envelope
-from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, compose_message
+from harness.adapters.text import GenerationResult, compose_message
 from harness.core.errors import AdapterError, AnswerTruncated
+from harness.models_catalog import max_output_tokens
 from harness.processes import run_process
 
 # (command, cwd, stdin text, environment) -> completed process
@@ -63,16 +65,18 @@ class ClaudeCodeTextAdapter:
     def __init__(
         self,
         model: str,
-        max_tokens: int = DEFAULT_MAX_TOKENS,
+        max_tokens: int | None = None,
         *,
-        timeout_s: float = 600.0,
+        # a long answer takes more than a few minutes (PBH-93)
+        timeout_s: float = 1800.0,
         process_runner: TextProcessRunner | None = None,
         sleep: Callable[[float], None] = time.sleep,
         environ: Mapping[str, str] | None = None,
         effort: str | None = None,
     ) -> None:
         self._model = model
-        self._max_tokens = max_tokens
+        # unset: no limit of the harness's own, only the model's (PBH-93)
+        self._max_tokens = max_tokens or max_output_tokens(model, subscription=True)
         self._timeout_s = timeout_s
         self._runner = process_runner if process_runner is not None else _default_runner(timeout_s)
         self._sleep = sleep
@@ -103,7 +107,8 @@ class ClaudeCodeTextAdapter:
             raise AnswerTruncated(
                 f"response truncated at max_tokens={self._max_tokens} output tokens "
                 "(stop_reason='max_tokens'); the harness never treats truncated text as "
-                "complete — raise models.<stage>.max_tokens or shorten the expected output",
+                "complete — raise or remove models.<stage>.max_tokens (unset: the model's own "
+                "maximum), or shorten the expected output",
                 input_tokens=usage.input_tokens,
                 output_tokens=usage.output_tokens,
                 cost_usd=as_float(envelope.get("total_cost_usd")),

@@ -243,7 +243,7 @@ def test_default_runner_passes_stdin_cwd_and_env(
     adapter = ClaudeCodeTextAdapter("opus", environ={"ANTHROPIC_API_KEY": "k", "X": "1"})
     adapter.generate("hello", {})
     assert seen["input"] == "hello"
-    assert seen["timeout"] == 600.0
+    assert seen["timeout"] == 1800.0
     env = seen["env"]
     assert isinstance(env, dict)
     assert "ANTHROPIC_API_KEY" not in env

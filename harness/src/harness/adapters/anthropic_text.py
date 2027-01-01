@@ -16,11 +16,9 @@ from typing import Protocol, cast
 import anthropic
 import httpx
 
-from harness.adapters.text import DEFAULT_MAX_TOKENS, GenerationResult, TokenUsage, compose_message
+from harness.adapters.text import GenerationResult, TokenUsage, compose_message
 from harness.core.errors import AdapterError, AnswerTruncated
-
-__all__ = ["DEFAULT_MAX_TOKENS", "AnthropicTextAdapter"]  # the constant is re-exported (T-710)
-
+from harness.models_catalog import max_output_tokens
 
 # Transient/retriable failure classes (T-420): rate limits, transient
 # server-side errors, and connectivity issues are the most common failure
@@ -111,19 +109,20 @@ class AnthropicTextAdapter:
         self,
         client: _AnthropicClientLike,
         model: str,
-        max_tokens: int = DEFAULT_MAX_TOKENS,
+        max_tokens: int | None = None,
         sleep: Callable[[float], None] = time.sleep,
         effort: str | None = None,
     ) -> None:
         self._client = client
         self._model = model
-        self._max_tokens = max_tokens
+        # unset: no limit of the harness's own, only the model's (PBH-93)
+        self._max_tokens = max_tokens or max_output_tokens(model, subscription=False)
         self._sleep = sleep
         self._effort = effort
 
     @classmethod
     def from_api_key(
-        cls, model: str, max_tokens: int = DEFAULT_MAX_TOKENS, effort: str | None = None
+        cls, model: str, max_tokens: int | None = None, effort: str | None = None
     ) -> "AnthropicTextAdapter":
         """Build a real adapter authenticated via `ANTHROPIC_API_KEY` (or
         whatever credential the installed SDK resolves by default)."""
@@ -148,7 +147,8 @@ class AnthropicTextAdapter:
             raise AnswerTruncated(
                 f"response truncated at max_tokens={self._max_tokens} output tokens "
                 "(stop_reason='max_tokens'); the harness never treats truncated text as "
-                "complete — raise models.<stage>.max_tokens or shorten the expected output",
+                "complete — raise or remove models.<stage>.max_tokens (unset: the model's own "
+                "maximum), or shorten the expected output",
                 input_tokens=message.usage.input_tokens,
                 output_tokens=message.usage.output_tokens,
             )

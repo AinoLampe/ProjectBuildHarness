@@ -176,6 +176,11 @@ budget:
   warn_at_usd: 6
 ```
 
+The length of an answer is not limited: each text stage may use the model's own maximum. To
+limit a stage, set `models.<stage>.max_tokens` (**Max output** on the settings page). With an API
+key, the budget check before a call assumes the longest possible answer, so a run can stop for
+the budget some dollars before it is used up; a lower `max_tokens` narrows that.
+
 ### Run
 
 ```bash

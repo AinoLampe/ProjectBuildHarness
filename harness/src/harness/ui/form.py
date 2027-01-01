@@ -65,7 +65,9 @@ FIELDS: dict[str, Meta] = {
         "Effort", "Higher levels think longer and use more tokens. Unset: the default.", "models"
     ),
     "models.*.max_tokens": Meta(
-        "Max output", "Longest answer in tokens. Only for text stages; default 16000.", "models"
+        "Max output",
+        "Longest answer in tokens. Only for text stages; empty: no limit but the model's own.",
+        "models",
     ),
     "runtime.backend": Meta(
         "How Claude is reached",

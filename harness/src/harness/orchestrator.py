@@ -18,7 +18,6 @@ import yaml
 from harness.adapters.claude_cli import UsageLimitReached
 from harness.adapters.coding import AgentResult, CodingAgentAdapter, InspectorAdapter
 from harness.adapters.text import (
-    DEFAULT_MAX_TOKENS,
     GenerationResult,
     TextStageAdapter,
     TokenUsage,
@@ -80,6 +79,7 @@ from harness.journal import (
     stage_files,
     write_increment,
 )
+from harness.models_catalog import max_output_tokens
 from harness.phases import later_phase_waits, left_over_warning
 from harness.protected import check_interrupted
 from harness.sandbox import Sandbox
@@ -142,9 +142,9 @@ class _RecordingTextAdapter:
     stage: str
     folder: ProjectFolder
     clock: Clock
-    # the stage's configured output ceiling — the worst case the pre-call
-    # headroom check prices (T-370, T-710)
-    max_output_tokens: int = DEFAULT_MAX_TOKENS
+    # the stage's output ceiling, configured or the model's maximum: the worst
+    # case the pre-call headroom check prices (T-370, T-710)
+    max_output_tokens: int
     on_warning: Callable[[str], None] = field(default=_no_op_warning)
     # what the run log names as the provider/agent behind the calls
     provider: str = "anthropic"
@@ -917,7 +917,7 @@ class Orchestrator:
         self, inner: TextStageAdapter, *, stage: str, route: ModelRoute
     ) -> TextStageAdapter:
         """Budget-track and run-log `inner`. The headroom check prices the
-        route's real `max_tokens` (default `DEFAULT_MAX_TOKENS`). The survey
+        route's real `max_tokens` (unset: the model's maximum). The survey
         and reviewer paths are agent calls with self-reported cost and stay
         outside this check (T-510, T-710)."""
         return _RecordingTextAdapter(
@@ -927,7 +927,8 @@ class Orchestrator:
             stage,
             self.folder,
             self.clock,
-            max_output_tokens=route.max_tokens or DEFAULT_MAX_TOKENS,
+            max_output_tokens=route.max_tokens
+            or max_output_tokens(route.model, subscription=self.config.subscription_mode),
             on_warning=self.on_warning,
             provider="claude-code" if self.config.subscription_mode else "anthropic",
             effort=route.effort,

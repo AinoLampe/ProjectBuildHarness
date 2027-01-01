@@ -13,7 +13,7 @@ runtime:
 # stages need no `provider` (or use `claude-code`), model aliases (opus,
 # sonnet, haiku) and full model IDs are both accepted, and no USD rate is
 # required. Optional per stage: effort (low, medium, high, xhigh, max); a higher
-# effort uses more output tokens and may need a higher max_tokens.
+# effort uses more output tokens, so a max_tokens limit, if you set one, must be high enough.
 models:
   requirements: { model: sonnet }
   concept:      { model: opus, effort: high }
