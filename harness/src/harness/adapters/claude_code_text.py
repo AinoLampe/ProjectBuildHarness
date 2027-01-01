@@ -208,6 +208,6 @@ class ClaudeCodeTextAdapter:
     def _hit_output_ceiling(self, envelope: Envelope) -> bool:
         """Fail closed: an envelope that does not state why generation stopped
         and whose output reached the ceiling may have been cut off."""
-        if envelope.data.get("stop_reason"):
+        if envelope.stop_reason:
             return False
         return envelope.usage.output_tokens >= self._max_tokens

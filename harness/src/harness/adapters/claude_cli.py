@@ -1,6 +1,7 @@
-"""Shared plumbing for everything that shells out to the `claude` CLI on a
-Claude subscription (PBH-3): credential scrubbing, the login preflight, and
-recognising subscription usage / rate limits in the CLI's output.
+"""Shared plumbing for everything that shells out to the `claude` CLI: the
+argv of a call, its JSON envelope and what kind of failure it reports, and for a
+Claude subscription (PBH-3) credential scrubbing, the login preflight and
+recognising usage / rate limits in the CLI's output.
 
 A subscription is not billed per token but has usage and rate limits, so a
 limit hit is its own error type (`UsageLimitReached`): short rate limits are
@@ -148,7 +149,8 @@ def rate_limit_delay_s(attempt: int) -> float:
 @dataclass(frozen=True)
 class Failure:
     """What kind of failure a call reported: a usage or rate `limit`, a
-    `temporary` server or connection error, or, with neither, a final one."""
+    `temporary` server or connection error (both can apply, as for a 529), or,
+    with neither, a final one."""
 
     limit: UsageLimitReached | None
     temporary: bool
