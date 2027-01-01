@@ -8,11 +8,11 @@ from pathlib import Path
 import pytest
 
 from harness.adapters.text import GenerationResult
+from harness.build_plan import parse_epic_file, parse_ticket_file, plan_build_order
 from harness.core.clock import FrozenClock
 from harness.core.errors import DagCycleError, DagReferenceError, EpicClosureError, StageError
 from harness.folder import ProjectFolder
 from harness.freeze import freeze_spec
-from harness.stages.implement import parse_epic_file, parse_ticket_file, plan_build_order
 from harness.stages.tickets import TicketsStage
 from tests.fakes.fake_text import FakeTextAdapter
 from tests.fakes.fake_tickets import epic_json, plan_result, ticket_json, tickets_result

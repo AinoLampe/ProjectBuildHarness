@@ -5,14 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from harness.build_plan import EpicSpec, parse_ticket_file, plan_build_order
 from harness.core.errors import DagCycleError, StageError
-from harness.stages.implement import (
-    EpicSpec,
-    diff_changed_paths,
-    parse_ticket_file,
-    plan_build_order,
-    snapshot_tree,
-)
+from harness.stages.implement import diff_changed_paths, snapshot_tree
 
 TICKET_010 = """# T-010 — Scaffolding
 
@@ -137,7 +132,7 @@ def test_diff_changed_paths_is_empty_when_nothing_changed(tmp_path: Path) -> Non
 
 
 def test_plan_parallel_batches_groups_tickets_per_epic() -> None:
-    from harness.stages.implement import EpicSpec, TicketSpec, plan_parallel_batches
+    from harness.build_plan import EpicSpec, TicketSpec, plan_parallel_batches
 
     def spec(n: int, deps: list[str], epic: str) -> TicketSpec:
         return TicketSpec(

@@ -18,8 +18,14 @@ from harness.contracts import (
     parse_structured,
 )
 from harness.core.clock import Clock
-from harness.core.errors import DagReferenceError, StageError
-from harness.dag import TicketNode, topological_order
+from harness.core.errors import StageError
+from harness.dag import (
+    TicketNode,
+    check_references,
+    edges_within,
+    ticket_epic_id,
+    topological_order,
+)
 from harness.folder import ProjectFolder
 from harness.freeze import read_frozen
 from harness.journal import EscalationRecord, current_escalations, record_escalation
@@ -114,22 +120,16 @@ def decision_section(record: EscalationRecord | None) -> str:
 def _check_order(tickets: list[TicketItem], existing: set[str]) -> None:
     """Known references and no cycle, checked before anything is written."""
     new = {t.id for t in tickets}
-    for ticket in tickets:
-        for ref in (*ticket.connections.depends_on, *ticket.connections.blocks):
-            if ref not in new | existing:
-                raise DagReferenceError(
-                    f"ticket {ticket.id!r} references unknown ticket id {ref!r}"
-                )
-    topological_order(
-        [
-            TicketNode(
-                id=t.id,
-                depends_on=[d for d in t.connections.depends_on if d in new],
-                blocks=[b for b in t.connections.blocks if b in new],
-            )
-            for t in tickets
-        ]
-    )
+    nodes = [
+        TicketNode(
+            id=t.id,
+            depends_on=list(t.connections.depends_on),
+            blocks=list(t.connections.blocks),
+        )
+        for t in tickets
+    ]
+    check_references(nodes, new | existing, "")
+    topological_order(edges_within(nodes, new))
 
 
 @dataclass
@@ -150,13 +150,8 @@ class GapTickets:
         """Write the epic and its tickets, once. Returns the epic id."""
         folder = self.folder
         marker = f"the final check of {record.timestamp.isoformat()}"
-        epics_dir = folder.spec_tickets_epics_dir
         epic_id = next(
-            (
-                p.name[:3]
-                for p in sorted(epics_dir.glob("E*.md"))
-                if marker in (folder.read_text(p) or "")
-            ),
+            (p.name[:3] for p in folder.epic_files() if marker in (folder.read_text(p) or "")),
             None,
         )
         if epic_id is None:
@@ -177,7 +172,7 @@ class GapTickets:
 
     def _write(self, record: EscalationRecord, marker: str) -> str:
         folder = self.folder
-        epics = [p.name[:3] for p in folder.spec_tickets_epics_dir.glob("E*.md")]
+        epics = [p.name[:3] for p in folder.epic_files()]
         epic_id = f"E{max((int(e[1:]) for e in epics), default=0) + 1:02d}"
         self._discard_leftovers(epic_id)
         missing = [f for f in record.ledger if f.is_unresolved]
@@ -250,6 +245,6 @@ class GapTickets:
         """Tickets of an interrupted attempt have no epic file yet."""
         aside = self.folder.spec_invalidated_dir / "interrupted-tickets"
         for path in sorted(self.folder.spec_tickets_dir.glob("[0-9]*.md")):
-            if re.search(rf"### Epic\s+{epic_id}\b", self.folder.read_text(path) or ""):
+            if ticket_epic_id(self.folder.read_text(path) or "") == epic_id:
                 aside.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(path), str(aside / path.name))

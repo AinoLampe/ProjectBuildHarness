@@ -5,6 +5,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
+from harness.build_plan import current_unit_bases
 from harness.cli import app
 from harness.folder import ProjectFolder
 from harness.journal import (
@@ -17,7 +18,7 @@ from harness.journal import (
     record_escalation,
     record_progress,
 )
-from harness.stages.implement import FINAL_ACCEPTANCE_MARKER, current_unit_bases
+from harness.stages.implement import FINAL_ACCEPTANCE_MARKER
 from tests.fakes.projects import seed_project
 from tests.fakes.scripts import FIXED
 

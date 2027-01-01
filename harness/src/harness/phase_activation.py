@@ -6,11 +6,11 @@ from typing import cast
 
 import yaml
 
+from harness.build_plan import load_tickets
 from harness.config import HarnessConfig
 from harness.core.errors import HarnessError
 from harness.folder import ProjectFolder
 from harness.journal import latest_gate_outcome, open_escalations, read_progress
-from harness.stages.implement import parse_ticket_file
 
 
 class PhaseRefused(HarnessError):
@@ -42,8 +42,7 @@ def activate_phase(
 
     active_phase = next((p for p in phases if p.get("active") is True), None)
     if active_phase is not None:
-        ticket_paths = folder.ticket_files()
-        ticket_ids = [parse_ticket_file(p, folder.read_text(p) or "").id for p in ticket_paths]
+        ticket_ids = [spec.id for spec in load_tickets(folder)]
         done_ids = {entry.ticket for entry in read_progress(folder)}
         incomplete = [tid for tid in ticket_ids if tid not in done_ids]
         if incomplete:

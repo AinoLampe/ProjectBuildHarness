@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from harness.adapters.text import GenerationResult
+from harness.build_plan import EpicSpec
 from harness.completion import (
     built_units,
     finish_set_aside,
@@ -17,7 +18,7 @@ from harness.core.errors import AgentCallFailed
 from harness.folder import ProjectFolder
 from harness.journal import read_progress
 from harness.orchestrator import Orchestrator
-from harness.stages.implement import EpicSpec, ImplementStage
+from harness.stages.implement import ImplementStage
 from tests.fakes.configs import CONFIG_YAML, PARALLEL_CONFIG
 from tests.fakes.fake_parallel import ParallelAgent, RootSandbox
 from tests.fakes.fake_reviewer import AlwaysPassReviewer

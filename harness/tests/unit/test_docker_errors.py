@@ -9,6 +9,7 @@ from typer.testing import CliRunner
 
 import harness.cli as cli_module
 from harness.adapters.claude_code import ClaudeCodeAdapter
+from harness.build_plan import parse_epic_file
 from harness.cli import app
 from harness.config import HarnessConfig
 from harness.contracts import CheckCommands
@@ -18,7 +19,6 @@ from harness.folder import ProjectFolder
 from harness.journal import read_acceptance_baseline, read_rounds
 from harness.orchestrator import Orchestrator, OrchestratorResult
 from harness.sandbox import CommandResult, Sandbox
-from harness.stages.implement import parse_epic_file
 from tests.fakes.docker import linux_docker
 from tests.fakes.fake_coding import FakeCodingAgent
 from tests.fakes.fake_orchestrator import StubOrchestrator

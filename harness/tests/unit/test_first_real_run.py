@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from harness.stages.implement import _parse_test_paths  # pyright: ignore[reportPrivateUsage]
+from harness.build_plan import _parse_test_paths  # pyright: ignore[reportPrivateUsage]
 from tests.fakes.configs import PARALLEL_CONFIG
 from tests.fakes.fake_parallel import ParallelAgent
 from tests.fakes.fake_reviewer import UnitReviewer

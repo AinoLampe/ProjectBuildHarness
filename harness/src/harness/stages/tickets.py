@@ -16,14 +16,27 @@ import yaml
 from harness.adapters.text import TextStageAdapter
 from harness.contracts import Epic, EpicPlan, TicketItem, TicketSet, parse_structured
 from harness.core.clock import Clock
-from harness.core.errors import DagReferenceError, EpicClosureError, StageError
-from harness.dag import TicketNode, topological_order
+from harness.core.errors import EpicClosureError, StageError
+from harness.dag import TicketNode, check_references, edges_within, topological_order
 from harness.folder import ProjectFolder
 from harness.freeze import is_stale, read_frozen
 from harness.journal import DecisionRecord, record_decision
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.stages.base import StageResult, declared_io_for
 from harness.stages.requirements import parse_requirement_lines
+
+_NOT_PRODUCED = " — no such ticket was produced by this stage"
+
+
+def _nodes(tickets: list[TicketItem]) -> list[TicketNode]:
+    return [
+        TicketNode(
+            id=t.id,
+            depends_on=list(t.connections.depends_on),
+            blocks=list(t.connections.blocks),
+        )
+        for t in tickets
+    ]
 
 
 def _epic_order(plan: EpicPlan) -> list[str]:
@@ -73,13 +86,7 @@ def check_epic_closure(plan: EpicPlan, tickets: list[TicketItem]) -> None:
     `DagReferenceError` first."""
     by_id = {t.id: t for t in tickets}
     epics = {e.id: e for e in plan.epics}
-    for ticket in tickets:
-        for ref in (*ticket.connections.depends_on, *ticket.connections.blocks):
-            if ref not in by_id:
-                raise DagReferenceError(
-                    f"ticket {ticket.id!r} references unknown ticket id {ref!r} — no such "
-                    "ticket was produced by this stage"
-                )
+    check_references(_nodes(tickets), set(by_id), _NOT_PRODUCED)
     for ticket in tickets:
         for ref in ticket.connections.depends_on:
             other = by_id[ref]
@@ -119,24 +126,10 @@ def validate_build_order(
     ticket outside the scoped set (a deferred phase) is a legitimate cross-
     phase dependency: dropped from ordering and returned as `dropped_edges`
     for the caller to journal. Returns `(build_order, dropped_edges)`."""
-    all_ids = {t.id for t in all_tickets}
-    for t in all_tickets:
-        for ref in (*t.connections.depends_on, *t.connections.blocks):
-            if ref not in all_ids:
-                raise DagReferenceError(
-                    f"ticket {t.id!r} references unknown ticket id {ref!r} — no such "
-                    "ticket was produced by this stage"
-                )
+    check_references(_nodes(all_tickets), {t.id for t in all_tickets}, _NOT_PRODUCED)
     scoped_ids = {t.id for t in scoped_tickets}
     dropped_edges = _dropped_cross_phase_edges(scoped_tickets, scoped_ids)
-    nodes = [
-        TicketNode(
-            id=t.id,
-            depends_on=[d for d in t.connections.depends_on if d in scoped_ids],
-            blocks=[b for b in t.connections.blocks if b in scoped_ids],
-        )
-        for t in scoped_tickets
-    ]
+    nodes = edges_within(_nodes(scoped_tickets), scoped_ids)
     return topological_order(nodes), dropped_edges
 
 

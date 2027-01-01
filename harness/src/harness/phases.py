@@ -2,15 +2,13 @@
 PBH-60). The tickets of later phases wait in `spec/tickets/deferred/<phase>/`
 until `harness phase` promotes them."""
 
-import re
 from dataclasses import dataclass
 from typing import cast
 
 import yaml
 
+from harness.dag import ticket_epic_id
 from harness.folder import ProjectFolder
-
-_EPIC = re.compile(r"^### Epic\s*\n\s*(E\d{2})", re.MULTILINE)
 
 
 @dataclass(frozen=True)
@@ -23,8 +21,8 @@ class DeferredTicket:
 def deferred_tickets(folder: ProjectFolder) -> list[DeferredTicket]:
     tickets: list[DeferredTicket] = []
     for path in sorted(folder.spec_tickets_deferred_dir.glob("*/*.md")):
-        match = _EPIC.search(folder.read_text(path) or "")
-        tickets.append(DeferredTicket(path.stem, path.parent.name, match.group(1) if match else ""))
+        epic = ticket_epic_id(folder.read_text(path) or "") or ""
+        tickets.append(DeferredTicket(path.stem, path.parent.name, epic))
     return tickets
 
 

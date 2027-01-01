@@ -12,12 +12,13 @@ from harness.core.errors import DagCycleError, DagReferenceError
 
 _ID_PREFIX_RE = re.compile(r"^T-", re.IGNORECASE)
 _ID_NUMBER_RE = re.compile(r"^(\d{3})")
+_EPIC_SECTION_RE = re.compile(r"###\s*Epic\s*\n\s*(E\d{2})\b", re.IGNORECASE)
 
 
 def normalise_ticket_id(raw: str) -> str:
     """Canonicalise a ticket-id reference to its bare 3-digit form: `T-010`,
     `010`, and `010-some-slug` all normalise to `010` (T-360) — so the
-    stages that parse Connections (`tickets.py`, `implement.py`) agree on
+    modules that parse Connections (`tickets.py`, `build_plan.py`) agree on
     one id shape regardless of how a model spells the reference."""
     stripped = _ID_PREFIX_RE.sub("", raw.strip())
     match = _ID_NUMBER_RE.match(stripped)
@@ -34,14 +35,33 @@ class TicketNode:
     relates_to: list[str] = field(default_factory=list[str])
 
 
-def _validate_references(nodes: list[TicketNode], all_ids: set[str]) -> None:
+def ticket_epic_id(text: str) -> str | None:
+    """The epic a ticket's `### Epic` section names, or None without one."""
+    match = _EPIC_SECTION_RE.search(text)
+    return match.group(1).upper() if match else None
+
+
+def check_references(nodes: list[TicketNode], known: set[str], detail: str) -> None:
+    """`DagReferenceError` for the first `depends on` / `blocks` id that is not
+    in `known`; `detail` ends the message."""
     for node in nodes:
         for ref in (*node.depends_on, *node.blocks):
-            if ref not in all_ids:
+            if ref not in known:
                 raise DagReferenceError(
-                    f"ticket {node.id!r} references unknown ticket id {ref!r} in its "
-                    "Connections (depends on / blocks)"
+                    f"ticket {node.id!r} references unknown ticket id {ref!r}{detail}"
                 )
+
+
+def edges_within(nodes: list[TicketNode], members: set[str]) -> list[TicketNode]:
+    """`nodes` with only the edges that lead to one of `members`."""
+    return [
+        TicketNode(
+            id=node.id,
+            depends_on=[d for d in node.depends_on if d in members],
+            blocks=[b for b in node.blocks if b in members],
+        )
+        for node in nodes
+    ]
 
 
 def topological_order(nodes: list[TicketNode]) -> list[str]:
@@ -49,21 +69,8 @@ def topological_order(nodes: list[TicketNode]) -> list[str]:
     precedes its dependent. Raises `DagCycleError` naming the cycle if the
     graph is cyclic, or `DagReferenceError` if a node references an id not
     present among `nodes` (T-360) — never a bare `KeyError`."""
-    all_ids = {node.id for node in nodes}
-    _validate_references(nodes, all_ids)
-    successors: dict[str, set[str]] = {node_id: set() for node_id in all_ids}
-    in_degree: dict[str, int] = {node_id: 0 for node_id in all_ids}
-
-    def add_edge(prerequisite: str, dependent: str) -> None:
-        if dependent not in successors[prerequisite]:
-            successors[prerequisite].add(dependent)
-            in_degree[dependent] += 1
-
-    for node in nodes:
-        for prerequisite in node.depends_on:
-            add_edge(prerequisite, node.id)
-        for dependent in node.blocks:
-            add_edge(node.id, dependent)
+    prerequisites, successors = _edges(nodes)
+    in_degree = {node_id: len(before) for node_id, before in prerequisites.items()}
 
     ready = [node_id for node_id, degree in in_degree.items() if degree == 0]
     heapq.heapify(ready)
@@ -77,8 +84,8 @@ def topological_order(nodes: list[TicketNode]) -> list[str]:
             if in_degree[successor] == 0:
                 heapq.heappush(ready, successor)
 
-    if len(order) != len(all_ids):
-        remaining = sorted(all_ids - set(order))
+    if len(order) != len(in_degree):
+        remaining = sorted(set(in_degree) - set(order))
         raise DagCycleError(f"ticket dependency graph has a cycle among: {remaining}")
 
     return order
@@ -102,24 +109,16 @@ def topological_order_grouped(
     ordered: list[tuple[str, list[str]]] = []
     for group_id in topological_order(group_nodes):
         members = groups[group_id]
-        member_ids = {node.id for node in members}
-        local = [
-            TicketNode(
-                id=node.id,
-                depends_on=[d for d in node.depends_on if d in member_ids],
-                blocks=[b for b in node.blocks if b in member_ids],
-            )
-            for node in members
-        ]
+        local = edges_within(members, {node.id for node in members})
         ordered.append((group_id, topological_order(local)))
     return ordered
 
 
 def _edges(nodes: list[TicketNode]) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
     """(prerequisites, successors) per id, after reference validation. `blocks`
-    is folded into the inverse `depends_on` edge, like `topological_order`."""
+    is folded into the inverse `depends_on` edge."""
     all_ids = {node.id for node in nodes}
-    _validate_references(nodes, all_ids)
+    check_references(nodes, all_ids, " in its Connections (depends on / blocks)")
     prerequisites: dict[str, set[str]] = {node_id: set() for node_id in all_ids}
     successors: dict[str, set[str]] = {node_id: set() for node_id in all_ids}
     for node in nodes:
@@ -194,14 +193,6 @@ def parallel_batches_grouped(
     result: list[tuple[str, list[list[str]]]] = []
     for group_id, _ordered in topological_order_grouped(groups, group_deps):
         members = groups[group_id]
-        member_ids = {node.id for node in members}
-        local = [
-            TicketNode(
-                id=node.id,
-                depends_on=[d for d in node.depends_on if d in member_ids],
-                blocks=[b for b in node.blocks if b in member_ids],
-            )
-            for node in members
-        ]
+        local = edges_within(members, {node.id for node in members})
         result.append((group_id, parallel_batches(local)))
     return result
