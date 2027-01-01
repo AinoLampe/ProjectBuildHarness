@@ -1,6 +1,5 @@
 """Fake-driven end-to-end tests for Stage 3 (T-210)."""
 
-from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -9,109 +8,24 @@ import pytest
 from harness.adapters.claude_code import ReviewResult
 from harness.adapters.coding import AgentResult
 from harness.adapters.text import TokenUsage
-from harness.contracts import Epic
 from harness.core.clock import FrozenClock
 from harness.core.errors import EscalationRequired, StageError
 from harness.folder import ProjectFolder
 from harness.freeze import freeze_spec
 from harness.journal import ProgressEntry, latest_escalation_for, record_progress
-from harness.sandbox import CommandResult, Sandbox
+from harness.sandbox import CommandResult
 from harness.stages.implement import ImplementStage
-from harness.stages.tickets import render_epic_md
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
-from tests.fakes.fake_reviewer import review_result
-from tests.fakes.fake_tickets import epic_json
+from tests.fakes.fake_reviewer import FakeReviewerAdapter, review_result
+from tests.fakes.projects import setup_project, write_epic
+from tests.fakes.sandbox import ScriptedSandbox
+from tests.fakes.stages import make_stage
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 
 
-class ScriptedSandbox(Sandbox):
-    def __init__(self, root: Path, exit_codes: dict[str, int] | None = None) -> None:
-        super().__init__(root=root)
-        self._exit_codes = exit_codes or {}
-
-    def for_root(self, root: Path, *, read_only: Sequence[Path] = ()) -> "ScriptedSandbox":
-        return ScriptedSandbox(root, self._exit_codes)
-
-    def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:
-        tool = command[0]
-        exit_code = self._exit_codes.get(tool, 0)
-        return CommandResult(exit_code=exit_code, stdout=f"{tool} ok", stderr="")
-
-
-class FakeReviewerAdapter:
-    def __init__(self, verdicts: list[ReviewResult]) -> None:
-        self._verdicts = list(verdicts)
-        self._index = 0
-        self.calls: list[str] = []
-        self.diff_paths_calls: list[list[Path]] = []
-        self.objective_results_calls: list[str] = []
-
-    def review(
-        self,
-        ticket: str,
-        diff_paths: list[Path],
-        criteria: str,
-        objective_results: str,
-        prompt: str,
-    ) -> ReviewResult:
-        self.calls.append(ticket)
-        self.diff_paths_calls.append(diff_paths)
-        self.objective_results_calls.append(objective_results)
-        verdict = self._verdicts[min(self._index, len(self._verdicts) - 1)]
-        self._index += 1
-        return verdict
-
-
-class RecordingSandbox(Sandbox):
-    def __init__(self, root: Path) -> None:
-        super().__init__(root=root)
-        self.commands: list[list[str]] = []
-
-    def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:
-        self.commands.append(command)
-        return CommandResult(exit_code=0, stdout="ok", stderr="")
-
-
 def make_agent_result(summary: str = "did it") -> AgentResult:
     return agent_ok(summary)
-
-
-def write_epic(folder: ProjectFolder, epic_id: str = "E01") -> None:
-    epic = Epic.model_validate(epic_json(epic_id, "core"))
-    folder.write_text(folder.spec_epic_md(epic.id, epic.slug), render_epic_md(epic))
-
-
-def setup_project(tmp_path: Path) -> tuple[ProjectFolder, str]:
-    folder = ProjectFolder(tmp_path)
-    folder.write_text(folder.requirements_md, "build a thing")
-    folder.write_text(folder.spec_concept_md, "# Concept")
-    folder.write_text(folder.spec_guidelines_md, "# Guidelines")
-    frozen = freeze_spec(folder, FrozenClock(FIXED))
-    folder.write_text(
-        folder.spec_tickets_dir / "010-scaffolding.md",
-        "# T-010\n\n### Epic\nE01\n\n## Connections\n- depends on:\n- blocks: 020\n",
-    )
-    folder.write_text(
-        folder.spec_tickets_dir / "020-core.md",
-        "# T-020\n\n### Epic\nE01\n\n## Connections\n- depends on: 010\n",
-    )
-    write_epic(folder)
-    return folder, frozen.version
-
-
-def make_stage(
-    folder: ProjectFolder, version: str, *, max_review_rounds: int = 3
-) -> ImplementStage:
-    return ImplementStage(
-        epics_acceptance_tests=False,
-        folder=folder,
-        frozen_version=version,
-        clock=FrozenClock(FIXED),
-        sandbox=ScriptedSandbox(folder.root),
-        reviewer=FakeReviewerAdapter(verdicts=[]),
-        max_review_rounds=max_review_rounds,
-    )
 
 
 def test_tickets_run_in_build_order(tmp_path: Path) -> None:
@@ -285,7 +199,7 @@ def test_declared_test_scope_runs_pytest_scoped_not_the_whole_suite(tmp_path: Pa
         "# T-010\n\n### Epic\nE01\n\n## Connections\n- depends on:\n\n"
         "### Tests\n- tests/unit/test_dag.py\n",
     )
-    sandbox = RecordingSandbox(folder.root)
+    sandbox = ScriptedSandbox(folder.root)
     coding_agent = FakeCodingAgent(script=[ScriptedRun(result=make_agent_result())])
     reviewer = FakeReviewerAdapter(
         verdicts=[review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))]

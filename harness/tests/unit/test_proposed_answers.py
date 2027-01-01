@@ -25,9 +25,11 @@ from tests.fakes.fake_interview import (
     SURVEY_JSON,
     scripted_answers,
 )
-from tests.fakes.fake_text import FakeTextAdapter
-from tests.unit.test_concept_stage import READY_CONCEPT_WITH_PHASING, gen
-from tests.unit.test_interview import drive, make_stage, seeded_folder
+from tests.fakes.fake_text import FakeTextAdapter, gen
+from tests.fakes.fake_ui import drive
+from tests.fakes.projects import seeded_folder
+from tests.fakes.scripts import READY_CONCEPT_WITH_PHASING
+from tests.fakes.stages import make_concept_stage as make_stage
 
 
 def survey_round() -> InterviewRound:

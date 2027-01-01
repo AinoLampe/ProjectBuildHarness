@@ -18,9 +18,10 @@ from harness.core.errors import StageError, UnusableAnswer
 from harness.outcome import outcome_of_error
 from harness.prompts import render_prompt
 from tests.fakes.fake_interview import ALL_READY_JSON, NO_BLOCKING_JSON, scripted_answers
-from tests.fakes.fake_text import FakeTextAdapter
-from tests.unit.test_concept_stage import READY_CONCEPT_WITH_PHASING, gen
-from tests.unit.test_interview import make_stage, seeded_folder
+from tests.fakes.fake_text import FakeTextAdapter, gen
+from tests.fakes.projects import seeded_folder
+from tests.fakes.scripts import READY_CONCEPT_WITH_PHASING
+from tests.fakes.stages import make_concept_stage as make_stage
 
 SENTENCES = [
     "§9 says 'Nothing is defined'; name the default so the decision stays unambiguous.",

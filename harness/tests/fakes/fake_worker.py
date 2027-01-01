@@ -29,11 +29,14 @@ from harness.interview_progress import load_progress
 from harness.orchestrator import Orchestrator, OrchestratorResult
 from harness.processes import run_process
 from harness.sandbox import Sandbox
+from tests.fakes.configs import CONFIG_YAML
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
 from tests.fakes.fake_interview import SURVEY_JSON, WITH_BLOCKING_JSON
-from tests.fakes.fake_parallel import ParallelAgent, UnitReviewer
-from tests.test_e2e_pipeline import CONFIG_YAML, build_orchestrator, text_script
-from tests.unit.test_parallel import make_stage
+from tests.fakes.fake_parallel import ParallelAgent
+from tests.fakes.fake_reviewer import UnitReviewer
+from tests.fakes.pipeline import build_orchestrator
+from tests.fakes.scripts import text_script
+from tests.fakes.stages import make_parallel_stage as make_stage
 
 # a command that would outlive the worker if nobody ended it; it says who it is
 SLEEPER = (
@@ -146,7 +149,7 @@ def _build(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orches
     )
     folder.requirements_md.write_text(requirements, encoding="utf-8")
     if mode == "escalate":
-        orchestrator.reviewer_adapter = UnitReviewer({"T-010"})
+        orchestrator.reviewer_adapter = UnitReviewer(failing={"T-010"})
         orchestrator.coding_adapter = FakeCodingAgent(
             [ScriptedRun(result=agent_ok("tried")) for _ in range(20)]
         )

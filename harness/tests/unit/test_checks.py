@@ -1,6 +1,7 @@
 """Guideline-declared check commands and root-wide change detection (T-700)."""
 
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -34,8 +35,12 @@ from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
 from tests.fakes.fake_guidelines import CHECKS_BLOCK, with_checks
 from tests.fakes.fake_reviewer import review_result
 from tests.fakes.fake_text import FakeTextAdapter
+from tests.fakes.fake_text import gen as _gen
 from tests.fakes.fake_tickets import epic_json
-from tests.unit.test_cli import seed_project
+from tests.fakes.projects import seed_project
+from tests.fakes.sandbox import ScriptedSandbox
+
+gen = partial(_gen, input_tokens=1, output_tokens=1)
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -46,16 +51,6 @@ checks:
   types: [npx, tsc, --noEmit]
   e2e_test: [npx, playwright, test]
 ```"""
-
-
-class RecordingSandbox(Sandbox):
-    def __init__(self, root: Path) -> None:
-        super().__init__(root=root)
-        self.commands: list[list[str]] = []
-
-    def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:
-        self.commands.append(command)
-        return CommandResult(exit_code=0, stdout="ok", stderr="")
 
 
 def node_checks() -> CheckCommands:
@@ -107,10 +102,6 @@ def no_conflict() -> GenerationResult:
         '"revised_concept": null}',
         usage=TokenUsage(1, 1),
     )
-
-
-def gen(text: str) -> GenerationResult:
-    return GenerationResult(text=text, usage=TokenUsage(1, 1))
 
 
 def guidelines_folder(tmp_path: Path) -> ProjectFolder:
@@ -227,7 +218,7 @@ def test_an_old_manifest_without_a_checks_hash_loads_with_none(tmp_path: Path) -
 
 
 def test_no_declared_checks_run_exactly_the_python_defaults(tmp_path: Path) -> None:
-    sandbox = RecordingSandbox(tmp_path)
+    sandbox = ScriptedSandbox(tmp_path)
     run_objective_checks(sandbox, ["tests/unit/test_a.py"])
     assert sandbox.commands == [
         ["pytest", "tests/unit/test_a.py"],
@@ -238,7 +229,7 @@ def test_no_declared_checks_run_exactly_the_python_defaults(tmp_path: Path) -> N
 
 
 def test_declared_commands_run_in_order_with_the_ticket_paths_appended(tmp_path: Path) -> None:
-    sandbox = RecordingSandbox(tmp_path)
+    sandbox = ScriptedSandbox(tmp_path)
     result = run_objective_checks(sandbox, ["tests/a.test.ts"], node_checks())
     assert sandbox.commands == [
         ["npm", "test", "--", "tests/a.test.ts"],
@@ -251,21 +242,21 @@ def test_declared_commands_run_in_order_with_the_ticket_paths_appended(tmp_path:
 
 
 def test_a_project_declaring_only_test_runs_only_that(tmp_path: Path) -> None:
-    sandbox = RecordingSandbox(tmp_path)
+    sandbox = ScriptedSandbox(tmp_path)
     result = run_objective_checks(sandbox, [], CheckCommands(test=["go", "test", "./..."]))
     assert sandbox.commands == [["go", "test", "./..."]]
     assert result.lint_passed and result.format_passed and result.types_passed
 
 
 def test_test_scope_style_none_runs_the_test_command_as_written(tmp_path: Path) -> None:
-    sandbox = RecordingSandbox(tmp_path)
+    sandbox = ScriptedSandbox(tmp_path)
     checks = CheckCommands(test=["make", "test"], test_scope_style="none")
     run_objective_checks(sandbox, ["tests/a.py"], checks)
     assert sandbox.commands == [["make", "test"]]
 
 
 def test_a_failing_declared_command_fails_its_slot(tmp_path: Path) -> None:
-    class FailingLint(RecordingSandbox):
+    class FailingLint(ScriptedSandbox):
         def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:
             self.commands.append(command)
             return CommandResult(
@@ -277,7 +268,7 @@ def test_a_failing_declared_command_fails_its_slot(tmp_path: Path) -> None:
 
 
 def test_the_epic_gate_uses_the_declared_e2e_command(tmp_path: Path) -> None:
-    sandbox = RecordingSandbox(tmp_path)
+    sandbox = ScriptedSandbox(tmp_path)
     run_epic_gate_checks(sandbox, "tests/e2e/E01", node_checks())
     assert sandbox.commands[0] == ["npx", "playwright", "test"]  # e2e alone, no linters
     assert sandbox.commands[1:] == [
@@ -288,7 +279,7 @@ def test_the_epic_gate_uses_the_declared_e2e_command(tmp_path: Path) -> None:
 
 
 def test_the_epic_gate_without_e2e_test_appends_the_e2e_dir_to_test(tmp_path: Path) -> None:
-    sandbox = RecordingSandbox(tmp_path)
+    sandbox = ScriptedSandbox(tmp_path)
     checks = CheckCommands(test=["go", "test"])
     run_epic_gate_checks(sandbox, "tests/e2e/E01", checks)
     assert sandbox.commands == [["go", "test", "tests/e2e/E01"], ["go", "test"]]
@@ -299,7 +290,7 @@ def test_the_review_gate_receives_the_declared_checks_and_renders_no_changes(
 ) -> None:
     import asyncio
 
-    sandbox = RecordingSandbox(tmp_path)
+    sandbox = ScriptedSandbox(tmp_path)
     prompts: list[str] = []
 
     class Reviewer:
@@ -417,7 +408,7 @@ class CapturingReviewer:
 
 
 def test_the_implement_stage_runs_the_frozen_declared_commands(tmp_path: Path) -> None:
-    sandbox = RecordingSandbox(tmp_path)
+    sandbox = ScriptedSandbox(tmp_path)
     stage, folder = stage_with_checks(
         tmp_path, sandbox, CapturingReviewer(), checks_block=NODE_BLOCK
     )
@@ -432,7 +423,7 @@ def test_the_implement_stage_runs_the_frozen_declared_commands(tmp_path: Path) -
 
 
 def test_a_pre_t700_freeze_keeps_the_python_defaults(tmp_path: Path) -> None:
-    sandbox = RecordingSandbox(tmp_path)
+    sandbox = ScriptedSandbox(tmp_path)
     stage, folder = stage_with_checks(tmp_path, sandbox, CapturingReviewer())
     agent = FakeCodingAgent([ScriptedRun(agent_ok("done")), ScriptedRun(agent_ok("ok"))])
 
@@ -446,7 +437,7 @@ def test_tests_and_sources_both_reach_the_reviewer_but_journal_and_spec_writes_d
     tmp_path: Path,
 ) -> None:
     reviewer = CapturingReviewer()
-    stage, folder = stage_with_checks(tmp_path, RecordingSandbox(tmp_path), reviewer)
+    stage, folder = stage_with_checks(tmp_path, ScriptedSandbox(tmp_path), reviewer)
     agent = FakeCodingAgent(
         [
             ScriptedRun(
@@ -475,7 +466,7 @@ def test_tests_and_sources_both_reach_the_reviewer_but_journal_and_spec_writes_d
 
 def test_a_round_that_changes_nothing_reports_an_empty_changed_set(tmp_path: Path) -> None:
     reviewer = CapturingReviewer()
-    stage, folder = stage_with_checks(tmp_path, RecordingSandbox(tmp_path), reviewer)
+    stage, folder = stage_with_checks(tmp_path, ScriptedSandbox(tmp_path), reviewer)
     agent = FakeCodingAgent([ScriptedRun(agent_ok("nothing to do")), ScriptedRun(agent_ok("ok"))])
 
     stage.run(folder, agent, "")

@@ -8,12 +8,10 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
-from harness.adapters.claude_code import ReviewResult
 from harness.adapters.coding import AgentResult
 from harness.budget import BudgetGuard
 from harness.sandbox import CommandResult, Sandbox
 from tests.fakes.fake_coding import agent_ok
-from tests.fakes.fake_reviewer import review_result
 
 _TICKET_RE = re.compile(r"T-\d{3}")
 
@@ -100,22 +98,3 @@ class ParallelAgent:
         finally:
             with self.lock:
                 self.active -= 1
-
-
-class UnitReviewer:
-    """Passes everything except the units in `failing`."""
-
-    def __init__(self, failing: set[str] | None = None) -> None:
-        self.failing = failing or set()
-
-    def review(
-        self,
-        ticket: str,
-        diff_paths: list[Path],
-        criteria: str,
-        objective_results: str,
-        prompt: str,
-    ) -> ReviewResult:
-        if ticket in self.failing:
-            return review_result(passed=False, reasons=["not good enough"])
-        return review_result(passed=True)

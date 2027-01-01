@@ -9,11 +9,9 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from harness.adapters.claude_code import ReviewResult
 from harness.adapters.text import TokenUsage
 from harness.cli import app
 from harness.contracts import ReviewFindings
-from harness.core.clock import FrozenClock
 from harness.core.errors import EscalationRequired
 from harness.folder import ProjectFolder
 from harness.journal import (
@@ -22,93 +20,16 @@ from harness.journal import (
     read_progress,
     read_rounds,
 )
-from harness.sandbox import CommandResult, Sandbox
 from harness.stages.implement import ImplementStage
+from tests.fakes.configs import VALID_CONFIG
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
 from tests.fakes.fake_inspector import FakeInspector, inspect_result
-from tests.fakes.fake_reviewer import finding, ledger, review_result
-from tests.unit.test_cli import VALID_CONFIG
-from tests.unit.test_implement_stage import setup_project
+from tests.fakes.fake_reviewer import ScriptedReviewer, finding
+from tests.fakes.scripts import coding, result_of
+from tests.fakes.stages import make_dialogue_stage as make_stage
+from tests.fakes.stages import make_stage_from
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
-OK = review_result(passed=True)
-
-
-class ScriptedSandbox(Sandbox):
-    """Records every command; `red_for` makes the first N pytest runs fail."""
-
-    def __init__(self, root: Path, *, red_pytest_runs: int = 0) -> None:
-        super().__init__(root=root)
-        self.commands: list[list[str]] = []
-        self._red = red_pytest_runs
-
-    def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:
-        self.commands.append(command)
-        if command[0] == "pytest" and self._red > 0:
-            self._red -= 1
-            return CommandResult(exit_code=1, stdout="1 failed", stderr="")
-        return CommandResult(exit_code=0, stdout="ok", stderr="")
-
-
-class ScriptedReviewer:
-    """Returns scripted `ReviewResult`s in order, then passes; records the
-    prompt of every call."""
-
-    def __init__(self, script: list[ReviewResult]) -> None:
-        self._script = list(script)
-        self.prompts: list[str] = []
-        self.tickets: list[str] = []
-
-    def review(
-        self,
-        ticket: str,
-        diff_paths: list[Path],
-        criteria: str,
-        objective_results: str,
-        prompt: str,
-    ) -> ReviewResult:
-        self.prompts.append(prompt)
-        self.tickets.append(ticket)
-        return self._script.pop(0) if self._script else OK
-
-
-def result_of(
-    *findings_: object, verdict: str | None = None, round_number: int = 1
-) -> ReviewResult:
-    from harness.contracts import Finding
-
-    items = [f for f in findings_ if isinstance(f, Finding)]
-    return ReviewResult(
-        findings=ledger(*items, verdict=verdict, round_number=round_number),
-        usage=TokenUsage(0, 0),
-    )
-
-
-def make_stage(
-    tmp_path: Path,
-    reviewer: ScriptedReviewer,
-    *,
-    max_rounds: int = 3,
-    red_pytest_runs: int = 0,
-    inspector: FakeInspector | None = None,
-) -> tuple[ImplementStage, ProjectFolder]:
-    folder, version = setup_project(tmp_path)
-    stage = ImplementStage(
-        epics_acceptance_tests=False,
-        folder=folder,
-        frozen_version=version,
-        clock=FrozenClock(FIXED),
-        sandbox=ScriptedSandbox(folder.root, red_pytest_runs=red_pytest_runs),
-        reviewer=reviewer,
-        max_review_rounds=max_rounds,
-        proposals_inspector=inspector,
-    )
-    return stage, folder
-
-
-def coding(*first: ScriptedRun) -> FakeCodingAgent:
-    # the scripted rounds for T-010, then plenty of valid runs for T-020
-    return FakeCodingAgent([*first, *[ScriptedRun(agent_ok("later")) for _ in range(6)]])
 
 
 def test_fix_and_argue_dialogue_passes_in_two_rounds_and_persists_every_round(
@@ -331,23 +252,6 @@ def test_a_crash_after_round_one_resumes_at_round_two_with_the_ledger_from_disk(
     assert "round 2 of" in agent.calls[0][1]
     assert "disk-ledger-marker" in agent.calls[0][1]
     assert [r.round for r in read_rounds(folder, "T-010")] == [1, 2]
-
-
-def make_stage_from(
-    folder: ProjectFolder, reviewer: ScriptedReviewer, like: ImplementStage
-) -> tuple[ImplementStage, ProjectFolder]:
-    return (
-        ImplementStage(
-            epics_acceptance_tests=False,
-            folder=folder,
-            frozen_version=like.frozen_version,
-            clock=FrozenClock(FIXED),
-            sandbox=ScriptedSandbox(folder.root),
-            reviewer=reviewer,
-            max_review_rounds=like.max_review_rounds,
-        ),
-        folder,
-    )
 
 
 def _escalated(tmp_path: Path) -> tuple[ImplementStage, ProjectFolder]:

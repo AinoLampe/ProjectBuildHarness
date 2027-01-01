@@ -11,7 +11,7 @@ from harness.adapters.text import TokenUsage
 from harness.contracts import ReviewFindings
 from harness.sandbox import CommandResult
 from harness.stages.review import GateResult, run_review_gate
-from tests.fakes.fake_reviewer import finding, ledger, review_result
+from tests.fakes.fake_reviewer import FakeReviewerAdapter, finding, ledger, review_result
 
 
 class FakeSandbox:
@@ -24,28 +24,6 @@ class FakeSandbox:
         tool = command[0]
         exit_code = self._exit_codes.get(tool, 0)
         return CommandResult(exit_code=exit_code, stdout=f"{tool} output", stderr="")
-
-
-class FakeReviewerAdapter:
-    def __init__(self, *, verdict: ReviewResult) -> None:
-        self._verdict = verdict
-        self.review_calls: list[tuple[str, list[Path], str, str, str]] = []
-        self.run_was_called = False
-
-    def review(
-        self,
-        ticket: str,
-        diff_paths: list[Path],
-        criteria: str,
-        objective_results: str,
-        prompt: str,
-    ) -> ReviewResult:
-        self.review_calls.append((ticket, diff_paths, criteria, objective_results, prompt))
-        return self._verdict
-
-    def run(self, *args: object, **kwargs: object) -> None:
-        self.run_was_called = True
-        raise AssertionError("the review gate must never call adapter.run()")
 
 
 def run(coro: Coroutine[Any, Any, GateResult]) -> GateResult:

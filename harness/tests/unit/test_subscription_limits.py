@@ -17,12 +17,10 @@ from harness.core.errors import AdapterError, AgentCallFailed, BudgetExceeded
 from harness.journal import RunLogEntry, append_run_log, read_decisions, read_progress, read_run_log
 from harness.orchestrator import OrchestratorResult
 from harness.sandbox import Sandbox
-from tests.test_e2e_pipeline import (
-    SUBSCRIPTION_CONFIG_YAML,
-    build_orchestrator,
-    text_script,
-)
-from tests.unit.test_cli import FIXED, seed_project
+from tests.fakes.configs import SUBSCRIPTION_CONFIG_YAML
+from tests.fakes.pipeline import build_orchestrator
+from tests.fakes.projects import seed_project
+from tests.fakes.scripts import FIXED, text_script
 
 # -- BudgetGuard: informational accounting -------------------------------------
 

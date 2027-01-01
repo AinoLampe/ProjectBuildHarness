@@ -19,16 +19,11 @@ from harness.journal import (
     record_escalation,
 )
 from harness.ui.progress import describe_escalation
+from tests.fakes.configs import CONFIG_YAML
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
-from tests.unit.test_orchestrator import CONFIG_YAML
-from tests.unit.test_review_dialogue import (
-    FIXED,
-    ScriptedReviewer,
-    coding,
-    finding,
-    make_stage,
-    result_of,
-)
+from tests.fakes.fake_reviewer import ScriptedReviewer, finding
+from tests.fakes.scripts import FIXED, coding, result_of
+from tests.fakes.stages import make_dialogue_stage as make_stage
 
 TEMPLATES = Path(harness.__file__).parent / "prompt_templates" / "v1"
 

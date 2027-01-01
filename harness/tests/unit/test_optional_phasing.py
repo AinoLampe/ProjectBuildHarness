@@ -14,8 +14,8 @@ from harness.stages.concept import (
     phasing_notice,
 )
 from tests.fakes.fake_interview import auto_answers, readiness_json
-from tests.fakes.fake_text import FakeTextAdapter
-from tests.unit.test_concept_stage import NO_BLOCKING_QUESTIONS, READY_CONCEPT_WITH_PHASING, gen
+from tests.fakes.fake_text import FakeTextAdapter, gen
+from tests.fakes.scripts import NO_BLOCKING_QUESTIONS, READY_CONCEPT_WITH_PHASING
 
 NONE = "phases: []\nstop_after_active_phase: false\n"
 HEADINGS = [

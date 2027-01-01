@@ -152,7 +152,8 @@ def test_status_shows_the_backend(tmp_path: Path) -> None:
 
 
 def test_backend_decision_is_recorded_once_per_change(tmp_path: Path) -> None:
-    from tests.test_e2e_pipeline import SUBSCRIPTION_CONFIG_YAML, build_orchestrator
+    from tests.fakes.configs import SUBSCRIPTION_CONFIG_YAML
+    from tests.fakes.pipeline import build_orchestrator
 
     orchestrator, folder, _text, _coding = build_orchestrator(
         tmp_path, config_text=SUBSCRIPTION_CONFIG_YAML
@@ -165,7 +166,7 @@ def test_backend_decision_is_recorded_once_per_change(tmp_path: Path) -> None:
 
 
 def test_no_backend_decision_for_the_default_api_backend(tmp_path: Path) -> None:
-    from tests.test_e2e_pipeline import build_orchestrator
+    from tests.fakes.pipeline import build_orchestrator
 
     orchestrator, folder, _text, _coding = build_orchestrator(tmp_path)
     orchestrator.run()

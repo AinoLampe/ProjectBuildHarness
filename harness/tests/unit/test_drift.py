@@ -4,11 +4,9 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from harness.adapters.claude_code import ReviewResult
-from harness.adapters.coding import TokenUsage
 from harness.adapters.text import GenerationResult
 from harness.cli import app
-from harness.contracts import Finding, ReviewFindings
+from harness.contracts import Finding
 from harness.drift import decision_section, drift_proposals, latest_drift
 from harness.folder import ProjectFolder
 from harness.journal import (
@@ -20,41 +18,13 @@ from harness.journal import (
     resolve_escalation,
 )
 from harness.orchestrator import Orchestrator
+from tests.fakes.configs import CONFIG_YAML
 from tests.fakes.fake_parallel import ParallelAgent
+from tests.fakes.fake_reviewer import DriftReviewer as Reviewer
 from tests.fakes.fake_text import FakeTextAdapter
 from tests.fakes.fake_tickets import ticket_json, tickets_result
-from tests.test_e2e_parallel import build, clean_files
-from tests.test_e2e_pipeline import CONFIG_YAML, FIXED
-
-
-class Reviewer:
-    """Passes every unit; the final check reports a missing page."""
-
-    def __init__(self, missing: bool = True) -> None:
-        self.missing = missing
-        self.final_prompts: list[str] = []
-        self.units: list[str] = []
-
-    def review(
-        self,
-        ticket: str,
-        diff_paths: list[Path],
-        criteria: str,
-        objective_results: str,
-        prompt: str,
-    ) -> ReviewResult:
-        self.units.append(ticket)
-        findings: list[Finding] = []
-        if ticket == "__final_acceptance__":
-            self.final_prompts.append(prompt)
-            if self.missing:
-                findings = [
-                    Finding(id="F-001", severity="major", location="R-001", description="no page")
-                ]
-        verdict = "changes_requested" if findings else "pass"
-        return ReviewResult(
-            findings=ReviewFindings(verdict=verdict, findings=findings), usage=TokenUsage(0, 0)
-        )
+from tests.fakes.pipeline import build
+from tests.fakes.scripts import FIXED, clean_files
 
 
 def _run(

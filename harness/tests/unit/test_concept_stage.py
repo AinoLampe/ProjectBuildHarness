@@ -4,7 +4,6 @@ from pathlib import Path
 
 import pytest
 
-from harness.adapters.text import GenerationResult, TokenUsage
 from harness.contracts import InterviewRound
 from harness.core.errors import FolderError
 from harness.folder import ProjectFolder
@@ -15,48 +14,13 @@ from tests.fakes.fake_interview import (
     questions_json,
     recording_answers,
 )
-from tests.fakes.fake_text import FakeTextAdapter
+from tests.fakes.fake_text import FakeTextAdapter, gen
+from tests.fakes.scripts import NO_BLOCKING_QUESTIONS, READY_CONCEPT_WITH_PHASING
 
-NO_BLOCKING_QUESTIONS = questions_json(
-    assumptions=(("A-1", "low", "Single relational DB."),),
-    suggestions=(("S-1", "low", "Add caching."),),
-)
 WITH_BLOCKING_QUESTIONS = questions_json(
     assumptions=(("A-1", "low", "Single relational DB."),),
     blocking=(("Q-1", "high", "Auth: cookies or JWT?"),),
 )
-
-READY_CONCEPT_WITH_PHASING = """# Concept
-
-## Components
-Auth service, API gateway.
-
-## Data Model
-User, Project entities.
-
-## External Interfaces
-REST API.
-
-## Technology Stack
-Python, Postgres.
-
-## Data and Control Flows
-Request flows through the gateway.
-
-## Phasing
-```yaml
-phases:
-  - id: phase-1
-    name: MVP
-    scope: core
-    active: true
-stop_after_active_phase: true
-```
-"""
-
-
-def gen(text: str) -> GenerationResult:
-    return GenerationResult(text=text, usage=TokenUsage(10, 20))
 
 
 def test_concept_stage_emits_exactly_its_declared_outputs(tmp_path: Path) -> None:

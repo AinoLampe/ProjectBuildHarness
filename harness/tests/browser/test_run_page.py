@@ -14,7 +14,7 @@ from harness.folder import ProjectFolder
 from harness.journal import current_escalations
 from harness.outcome import EXIT_CODES
 from harness.ui import endings
-from tests.unit.test_worker import INTERACTIVE, ROOT, project
+from tests.fakes.worker_project import INTERACTIVE, ROOT, project
 
 expect.set_options(timeout=30_000)
 

@@ -11,7 +11,7 @@ from harness.editor import edit_text
 from harness.folder import ProjectFolder
 from harness.gates import ApprovalRequest
 from harness.journal import latest_gate_outcome
-from tests.test_e2e_pipeline import CONFIG_YAML as CONFIG
+from tests.fakes.configs import CONFIG_YAML as CONFIG
 
 
 def _answers(monkeypatch: pytest.MonkeyPatch, *answers: str) -> None:

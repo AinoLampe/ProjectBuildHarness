@@ -21,9 +21,9 @@ from harness.presets import PresetStore
 from harness.ui import render
 from harness.ui.app import create_app
 from harness.ui.progress import describe_escalation as describe
+from tests.fakes.configs import CONFIG_YAML
 from tests.fakes.fake_ui import command
-from tests.test_e2e_pipeline import CONFIG_YAML
-from tests.unit.test_worker import INTERACTIVE, ROOT, WAIT_S, project
+from tests.fakes.worker_project import INTERACTIVE, ROOT, WAIT_S, project
 
 HEADERS = {"X-Harness-Token": "secret"}
 Get = Callable[[], dict[str, Any]]

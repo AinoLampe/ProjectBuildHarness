@@ -18,145 +18,23 @@ from harness.folder import ProjectFolder
 from harness.gates import ApprovalRequest, GateResponse
 from harness.journal import GateOutcome, read_progress, read_run_log, record_gate_outcome
 from harness.orchestrator import Orchestrator
-from harness.sandbox import CommandResult, Sandbox
+from tests.fakes.configs import CONFIG_YAML
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
-from tests.fakes.fake_guidelines import with_checks
 from tests.fakes.fake_inspector import FakeInspector, inspect_result
-from tests.fakes.fake_interview import ALL_READY_JSON, NO_BLOCKING_JSON, auto_answers
-from tests.fakes.fake_reviewer import review_result
+from tests.fakes.fake_interview import ALL_READY_JSON, auto_answers
+from tests.fakes.fake_reviewer import AlwaysPassReviewer, review_result
 from tests.fakes.fake_text import FakeTextAdapter
 from tests.fakes.fake_tickets import single_epic_script, ticket_json, tickets_result
-
-FIXED = datetime(2026, 1, 1, tzinfo=UTC)
-
-NO_BLOCKING = NO_BLOCKING_JSON
-
-READY_CONCEPT = """# Concept
-
-## Components
-A, B.
-
-## Data Model
-User.
-
-## External Interfaces
-REST.
-
-## Technology Stack
-Python.
-
-## Data and Control Flows
-Flow.
-
-## Phasing
-No phasing is needed for this project.
-"""
-
-GUIDELINES_TEXT = with_checks("# Guidelines\n\nBest practices.")
-CONSOLIDATION_NO_CONFLICT = (
-    '{"conflict_found": false, "conflict": null, "resolution": null, "revised_concept": null}'
+from tests.fakes.pipeline import setup_orchestrator
+from tests.fakes.sandbox import ScriptedSandbox
+from tests.fakes.scripts import (
+    CONSOLIDATION_NO_CONFLICT,
+    GUIDELINES_TEXT,
+    NO_BLOCKING,
+    READY_CONCEPT,
 )
 
-CONFIG_YAML = """
-project:
-  name: test-project
-  root: .
-  requirements: requirements.md
-
-models:
-  concept:    { provider: anthropic, model: claude-opus-4-8 }
-  guidelines: { provider: anthropic, model: claude-sonnet-4-6 }
-  tickets:    { provider: anthropic, model: claude-opus-4-8 }
-  implement:  { agent: claude-code,  model: claude-sonnet-4-6 }
-  review:     { agent: claude-code,  model: claude-opus-4-8 }
-
-gates:
-  requirements: auto_approve
-  concept: auto_approve
-  guidelines: auto_approve
-  tickets: auto_approve
-  phase_boundary: stop
-
-budget:
-  max_usd_per_run: 1000
-  warn_at_usd: 900
-
-requirements:
-  mode: passthrough
-
-implementation:
-  epics:
-    acceptance_tests: false
-"""
-
-
-class ScriptedSandbox(Sandbox):
-    def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:
-        return CommandResult(exit_code=0, stdout="ok", stderr="")
-
-
-class AlwaysPassReviewer:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    def review(
-        self,
-        ticket: str,
-        diff_paths: list[Path],
-        criteria: str,
-        objective_results: str,
-        prompt: str,
-    ) -> ReviewResult:
-        self.calls += 1
-        return review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))
-
-
-def setup_orchestrator(
-    tmp_path: Path, *, config_text: str = CONFIG_YAML, concept_text: str = READY_CONCEPT
-) -> tuple[Orchestrator, ProjectFolder, FakeTextAdapter, FakeCodingAgent]:
-    folder = ProjectFolder(tmp_path)
-    folder.write_text(folder.requirements_md, "build a thing")
-    config_path = tmp_path / "harness.config.yaml"
-    config_path.write_text(config_text, encoding="utf-8")
-    config = load_config(config_path)
-
-    text_adapter = FakeTextAdapter(
-        script=[
-            GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),  # brainstorm
-            GenerationResult(text=concept_text, usage=TokenUsage(10, 10)),  # concept write
-            GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),  # self-review
-            GenerationResult(text=ALL_READY_JSON, usage=TokenUsage(10, 10)),  # readiness
-            GenerationResult(text=GUIDELINES_TEXT, usage=TokenUsage(10, 10)),  # guidelines
-            GenerationResult(
-                text=CONSOLIDATION_NO_CONFLICT, usage=TokenUsage(10, 10)
-            ),  # consolidation
-            *single_epic_script(),  # epic plan + one epic's tickets
-        ]
-    )
-    coding_agent = FakeCodingAgent(
-        script=[
-            ScriptedRun(result=agent_ok("implemented")),
-            ScriptedRun(result=agent_ok("no drift")),
-        ]
-    )
-    sandbox = ScriptedSandbox(root=tmp_path)
-    orchestrator = Orchestrator(
-        folder=folder,
-        config=config,
-        clock=FrozenClock(FIXED),
-        concept_adapter=text_adapter,
-        guidelines_adapter=text_adapter,
-        tickets_adapter=text_adapter,
-        coding_adapter=coding_agent,
-        reviewer_adapter=AlwaysPassReviewer(),
-        sandbox=sandbox,
-        gate_io=lambda artifact: GateResponse(decision="approve"),
-        ask_user=auto_answers,
-        budget_guard=BudgetGuard(
-            max_usd_per_run=config.budget.max_usd_per_run, warn_at_usd=config.budget.warn_at_usd
-        ),
-    )
-    return orchestrator, folder, text_adapter, coding_agent
+FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def test_full_sequence_runs_end_to_end_with_fakes(tmp_path: Path) -> None:

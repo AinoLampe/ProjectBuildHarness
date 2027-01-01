@@ -7,12 +7,10 @@ skeleton actually walks (guidelines §4.3).
 import json
 import subprocess
 from collections.abc import Mapping
-from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from harness.adapters.claude_code import ReviewResult
 from harness.adapters.claude_code_text import ClaudeCodeTextAdapter
 from harness.adapters.text import GenerationResult, TokenUsage
 from harness.budget import BudgetGuard
@@ -21,190 +19,23 @@ from harness.core.clock import FrozenClock
 from harness.core.errors import BudgetExceeded, GateRejected
 from harness.folder import ProjectFolder
 from harness.freeze import latest_version
-from harness.gates import ApprovalRequest, GateIO, GateResponse
+from harness.gates import ApprovalRequest, GateResponse
 from harness.journal import read_decisions, read_progress, read_run_log
 from harness.orchestrator import Orchestrator
-from harness.sandbox import CommandResult, Sandbox
-from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
-from tests.fakes.fake_guidelines import with_checks
-from tests.fakes.fake_interview import ALL_READY_JSON, NO_BLOCKING_JSON, auto_answers
-from tests.fakes.fake_reviewer import review_result
+from tests.fakes.configs import CONFIG_YAML, SUBSCRIPTION_CONFIG_YAML
+from tests.fakes.fake_coding import FakeCodingAgent
+from tests.fakes.fake_interview import auto_answers
+from tests.fakes.fake_reviewer import AlwaysPassReviewer
 from tests.fakes.fake_text import FakeTextAdapter
 from tests.fakes.fake_tickets import (
     epic_json,
     plan_result,
-    single_epic_script,
     ticket_json,
     tickets_result,
 )
-
-FIXED = datetime(2026, 1, 1, tzinfo=UTC)
-
-NO_BLOCKING = NO_BLOCKING_JSON
-
-READY_CONCEPT = """# Concept
-
-## Components
-Auth service, API gateway.
-
-## Data Model
-User, Project.
-
-## External Interfaces
-REST API.
-
-## Technology Stack
-Python, Postgres.
-
-## Data and Control Flows
-Request flows through the gateway.
-
-## Phasing
-No phasing is needed for this project.
-"""
-
-PHASED_CONCEPT = READY_CONCEPT.replace(
-    "No phasing is needed for this project.",
-    "```yaml\nphases:\n  - id: phase-1\n    name: MVP\n    scope: core\n    active: true\n"
-    "  - id: phase-2\n    name: Later\n    scope: rest\n    active: false\n"
-    "stop_after_active_phase: true\n```",
-)
-
-GUIDELINES_TEXT = with_checks("# Guidelines\n\nTest-first, typed, small modules.")
-CONSOLIDATION_NO_CONFLICT = (
-    '{"conflict_found": false, "conflict": null, "resolution": null, "revised_concept": null}'
-)
-
-CONFIG_YAML = """
-project:
-  name: e2e-project
-  root: .
-  requirements: requirements.md
-
-models:
-  concept:    { provider: anthropic, model: claude-opus-4-8 }
-  guidelines: { provider: anthropic, model: claude-sonnet-4-6 }
-  tickets:    { provider: anthropic, model: claude-opus-4-8 }
-  implement:  { agent: claude-code,  model: claude-sonnet-4-6 }
-  review:     { agent: claude-code,  model: claude-opus-4-8 }
-
-gates:
-  requirements: auto_approve
-  concept: auto_approve
-  guidelines: auto_approve
-  tickets: auto_approve
-  phase_boundary: stop
-
-budget:
-  max_usd_per_run: 1000
-  warn_at_usd: 900
-
-requirements:
-  mode: passthrough
-
-implementation:
-  epics:
-    acceptance_tests: false
-"""
-
-
-# The same project, run on a Claude subscription (PBH-3): aliases instead of
-# rate-table models, no API provider, and no USD budget enforcement.
-SUBSCRIPTION_CONFIG_YAML = (
-    CONFIG_YAML.replace("models:\n", "runtime:\n  backend: claude_subscription\n\nmodels:\n", 1)
-    .replace("{ provider: anthropic, model: claude-opus-4-8 }", "{ model: opus }")
-    .replace("{ provider: anthropic, model: claude-sonnet-4-6 }", "{ model: sonnet }")
-    .replace(
-        "{ agent: claude-code,  model: claude-sonnet-4-6 }", "{ agent: claude-code, model: sonnet }"
-    )
-    .replace(
-        "{ agent: claude-code,  model: claude-opus-4-8 }", "{ agent: claude-code, model: opus }"
-    )
-)
-
-
-class FakeSandbox(Sandbox):
-    """Confinement behaves for real (pure path logic); command execution
-    never touches Docker — automated checks always report green."""
-
-    def run(self, command: list[str], *, timeout_s: float | None = None) -> CommandResult:
-        return CommandResult(exit_code=0, stdout=f"{command[0]} ok", stderr="")
-
-
-class AlwaysPassReviewer:
-    def review(
-        self,
-        ticket: str,
-        diff_paths: list[Path],
-        criteria: str,
-        objective_results: str,
-        prompt: str,
-    ) -> ReviewResult:
-        return review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))
-
-
-def text_script(concept_text: str = READY_CONCEPT) -> list[GenerationResult | Exception]:
-    return [
-        GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),  # brainstorm
-        GenerationResult(text=concept_text, usage=TokenUsage(10, 10)),  # concept write
-        GenerationResult(text=NO_BLOCKING, usage=TokenUsage(10, 10)),  # self-review
-        GenerationResult(text=ALL_READY_JSON, usage=TokenUsage(10, 10)),  # readiness
-        GenerationResult(text=GUIDELINES_TEXT, usage=TokenUsage(10, 10)),  # guidelines
-        GenerationResult(text=CONSOLIDATION_NO_CONFLICT, usage=TokenUsage(10, 10)),
-        *single_epic_script(),  # epic plan + one epic's tickets
-    ]
-
-
-def coding_script() -> list[ScriptedRun | Exception]:
-    return [
-        ScriptedRun(result=agent_ok("implemented")),
-        ScriptedRun(result=agent_ok("matches requirements")),
-    ]
-
-
-def build_orchestrator(
-    tmp_path: Path,
-    *,
-    config_text: str = CONFIG_YAML,
-    concept_text: str = READY_CONCEPT,
-    max_usd_per_run: float | None = None,
-    gate_io: GateIO | None = None,
-    text_script_override: list[GenerationResult | Exception] | None = None,
-) -> tuple[Orchestrator, ProjectFolder, FakeTextAdapter, FakeCodingAgent]:
-    folder = ProjectFolder(tmp_path)
-    folder.write_text(folder.requirements_md, "build an authenticated project API")
-    config_path = tmp_path / "harness.config.yaml"
-    config_path.write_text(config_text, encoding="utf-8")
-    config = load_config(config_path)
-
-    text_adapter = FakeTextAdapter(script=text_script_override or text_script(concept_text))
-    coding_agent = FakeCodingAgent(script=coding_script())
-    budget = BudgetGuard(
-        max_usd_per_run=max_usd_per_run or config.budget.max_usd_per_run,
-        warn_at_usd=config.budget.warn_at_usd,
-        enforce=not config.subscription_mode,
-    )
-
-    def default_io(_request: ApprovalRequest) -> GateResponse:
-        return GateResponse(decision="approve")
-
-    io = gate_io if gate_io is not None else default_io
-
-    orchestrator = Orchestrator(
-        folder=folder,
-        config=config,
-        clock=FrozenClock(FIXED),
-        concept_adapter=text_adapter,
-        guidelines_adapter=text_adapter,
-        tickets_adapter=text_adapter,
-        coding_adapter=coding_agent,
-        reviewer_adapter=AlwaysPassReviewer(),
-        sandbox=FakeSandbox(root=tmp_path),
-        gate_io=io,
-        ask_user=auto_answers,
-        budget_guard=budget,
-    )
-    return orchestrator, folder, text_adapter, coding_agent
+from tests.fakes.pipeline import build_orchestrator
+from tests.fakes.sandbox import ScriptedSandbox
+from tests.fakes.scripts import FIXED, PHASED_CONCEPT, coding_script, text_script
 
 
 def test_full_pipeline_runs_green_end_to_end_with_no_phasing(tmp_path: Path) -> None:
@@ -248,7 +79,7 @@ def test_crash_and_resume_continues_from_first_incomplete_unit(tmp_path: Path) -
         tickets_adapter=text_adapter,
         coding_adapter=FakeCodingAgent(script=[]),  # crashes on first implement call
         reviewer_adapter=AlwaysPassReviewer(),
-        sandbox=FakeSandbox(root=tmp_path),
+        sandbox=ScriptedSandbox(root=tmp_path),
         gate_io=lambda artifact: GateResponse(decision="approve"),
         ask_user=auto_answers,
         budget_guard=BudgetGuard(max_usd_per_run=1000, warn_at_usd=900),
@@ -273,7 +104,7 @@ def test_crash_and_resume_continues_from_first_incomplete_unit(tmp_path: Path) -
         tickets_adapter=text_adapter,
         coding_adapter=resumed_coding_agent,
         reviewer_adapter=AlwaysPassReviewer(),
-        sandbox=FakeSandbox(root=tmp_path),
+        sandbox=ScriptedSandbox(root=tmp_path),
         gate_io=lambda artifact: GateResponse(decision="approve"),
         ask_user=auto_answers,
         budget_guard=BudgetGuard(max_usd_per_run=1000, warn_at_usd=900),
@@ -427,7 +258,7 @@ def test_full_pipeline_runs_in_subscription_mode_without_an_api_key(
         tickets_adapter=text_adapter,
         coding_adapter=FakeCodingAgent(script=coding_script()),
         reviewer_adapter=AlwaysPassReviewer(),
-        sandbox=FakeSandbox(root=tmp_path),
+        sandbox=ScriptedSandbox(root=tmp_path),
         gate_io=lambda artifact: GateResponse(decision="approve"),
         ask_user=auto_answers,
         budget_guard=BudgetGuard(max_usd_per_run=0.000001, warn_at_usd=0.0, enforce=False),

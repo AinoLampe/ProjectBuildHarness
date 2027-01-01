@@ -18,7 +18,8 @@ from harness.journal import (
     record_progress,
 )
 from harness.stages.implement import FINAL_ACCEPTANCE_MARKER, current_unit_bases
-from tests.unit.test_cli import FIXED, seed_project
+from tests.fakes.projects import seed_project
+from tests.fakes.scripts import FIXED
 
 runner = CliRunner()
 

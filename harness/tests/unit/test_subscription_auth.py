@@ -21,7 +21,7 @@ from harness.cli import app
 from harness.config import HarnessConfig, load_config
 from harness.core.errors import AdapterError
 from harness.sandbox import Sandbox
-from tests.unit.test_cli import seed_project
+from tests.fakes.projects import seed_project
 
 SUBSCRIPTION_CONFIG = """
 project:

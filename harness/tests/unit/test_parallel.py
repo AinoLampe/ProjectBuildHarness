@@ -2,7 +2,6 @@
 git repos (PBH-8, PBH-9)."""
 
 import subprocess
-from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -10,11 +9,8 @@ import pytest
 
 from harness.adapters.claude_code import ReviewResult
 from harness.budget import BudgetGuard
-from harness.contracts import Epic
-from harness.core.clock import FrozenClock
 from harness.core.errors import AdapterError, BudgetExceeded
 from harness.folder import ProjectFolder
-from harness.freeze import freeze_spec
 from harness.journal import (
     CLOSING_ACTIONS,
     ProgressEntry,
@@ -23,84 +19,18 @@ from harness.journal import (
     open_escalations,
     read_decisions,
     read_merges,
-    read_progress,
     read_sessions,
     record_progress,
 )
-from harness.stages.implement import ImplementStage
-from harness.stages.tickets import render_epic_md
 from harness.workspace import Workspace
-from tests.fakes.fake_parallel import ParallelAgent, RootSandbox, UnitReviewer
-from tests.fakes.fake_reviewer import review_result
-from tests.fakes.fake_tickets import epic_json
+from tests.fakes.fake_parallel import ParallelAgent
+from tests.fakes.fake_reviewer import UnitReviewer, review_result
+from tests.fakes.git_state import merged_files, progress_tickets
+from tests.fakes.projects import make_project, ticket_md
+from tests.fakes.scripts import CONFLICT_FILES, once_merged, shared_first
+from tests.fakes.stages import make_parallel_stage as make_stage
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
-
-
-def ticket_md(number: int, depends: list[int] | None = None, epic: str = "E01") -> str:
-    deps = ", ".join(f"{d:03d}" for d in depends or [])
-    return (
-        f"# T-{number:03d}\n\n### Epic\n{epic}\n\n## Connections\n- depends on: {deps}\n- blocks:\n"
-    )
-
-
-def make_project(
-    tmp_path: Path, tickets: dict[int, list[int]], extra_epics: dict[str, list[str]] | None = None
-) -> tuple[ProjectFolder, str]:
-    root = tmp_path / "proj"
-    folder = ProjectFolder(root)
-    folder.write_text(folder.requirements_md, "build a thing")
-    folder.write_text(folder.spec_concept_md, "# Concept")
-    folder.write_text(folder.spec_guidelines_md, "# Guidelines")
-    frozen = freeze_spec(folder, FrozenClock(FIXED))
-    for number, depends in tickets.items():
-        folder.write_text(
-            folder.spec_tickets_dir / f"{number:03d}-t.md", ticket_md(number, depends)
-        )
-    epic = Epic.model_validate(epic_json("E01", "core"))
-    folder.write_text(folder.spec_epic_md(epic.id, epic.slug), render_epic_md(epic))
-    for epic_id, deps in (extra_epics or {}).items():
-        other = Epic.model_validate(epic_json(epic_id, epic_id.lower(), depends_on=deps))
-        folder.write_text(folder.spec_epic_md(other.id, other.slug), render_epic_md(other))
-    return folder, frozen.version
-
-
-def make_stage(
-    folder: ProjectFolder,
-    version: str,
-    *,
-    reviewer: UnitReviewer | None = None,
-    max_sessions: int = 2,
-    red: Callable[[Path], bool] | None = None,
-    budget: BudgetGuard | None = None,
-    reserve: float = 0.0,
-    rounds: int = 1,
-) -> ImplementStage:
-    return ImplementStage(
-        folder=folder,
-        frozen_version=version,
-        clock=FrozenClock(FIXED),
-        sandbox=RootSandbox(folder.root, red),
-        reviewer=reviewer or UnitReviewer(),
-        max_review_rounds=rounds,
-        epics_acceptance_tests=False,
-        parallel_implementation_enabled=True,
-        max_parallel_sessions=max_sessions,
-        budget=budget,
-        session_reserve_usd=reserve,
-    )
-
-
-def merged_files(folder: ProjectFolder) -> set[str]:
-    return set(
-        subprocess.run(
-            ["git", "ls-files"], cwd=folder.root, capture_output=True, text=True, check=True
-        ).stdout.split()
-    )
-
-
-def progress_tickets(folder: ProjectFolder) -> list[str]:
-    return [e.ticket for e in read_progress(folder)]
 
 
 def test_independent_tickets_run_concurrently_up_to_the_limit(tmp_path: Path) -> None:
@@ -167,7 +97,7 @@ def test_escalated_unit_blocks_only_its_dependents(tmp_path: Path) -> None:
             ("implement", "T-030"): [{"src/c.py": "C\n"}],
         }
     )
-    stage = make_stage(folder, version, reviewer=UnitReviewer({"T-010"}))
+    stage = make_stage(folder, version, reviewer=UnitReviewer(failing={"T-010"}))
     result = stage.run(folder, agent, rendered_prompt="")
     assert progress_tickets(folder) == ["T-030"]
     assert "src/c.py" in merged_files(folder)
@@ -183,7 +113,7 @@ def test_later_epics_depending_on_a_blocked_epic_are_not_started(tmp_path: Path)
     folder, version = make_project(tmp_path, {10: []}, extra_epics={"E02": ["E01"]})
     folder.write_text(folder.spec_tickets_dir / "020-t.md", ticket_md(20, [], epic="E02"))
     agent = ParallelAgent({("implement", "T-010"): [{"src/a.py": "A\n"}]})
-    stage = make_stage(folder, version, reviewer=UnitReviewer({"T-010"}))
+    stage = make_stage(folder, version, reviewer=UnitReviewer(failing={"T-010"}))
     result = stage.run(folder, agent, rendered_prompt="")
     assert "T-020" not in {c[1] for c in agent.calls}
     assert any("E02 was not started" in q for q in result.blocking_questions)
@@ -252,21 +182,6 @@ def test_budget_exceeded_inside_a_session_halts_new_work(tmp_path: Path) -> None
 
 # -- merge handling ------------------------------------------------------------------
 
-CONFLICT_FILES = {
-    ("implement", "T-010"): [{"src/shared.py": "VALUE = 'from ten'\n"}],
-    ("implement", "T-020"): [{"src/shared.py": "VALUE = 'from twenty'\n"}],
-}
-
-
-def once_merged(folder: ProjectFolder, path: str) -> Callable[[], bool]:
-    """True when `path` has reached the integration branch (the project root)."""
-    return lambda: (folder.root / path).exists()
-
-
-def shared_first(folder: ProjectFolder) -> dict[str, Callable[[], bool]]:
-    """T-010 merges first, T-020 then conflicts."""
-    return {"T-020": once_merged(folder, "src/shared.py")}
-
 
 def test_conflict_is_resolved_by_the_resolver_agent(tmp_path: Path) -> None:
     folder, version = make_project(tmp_path, {10: [], 20: []})
@@ -332,7 +247,7 @@ def test_failed_resolver_review_is_superseded_by_reimplementation(tmp_path: Path
         },
         after=shared_first(folder),
     )
-    stage = make_stage(folder, version, reviewer=UnitReviewer({"T-020::merge"}))
+    stage = make_stage(folder, version, reviewer=UnitReviewer(failing={"T-020::merge"}))
     result = stage.run(folder, agent, rendered_prompt="")
     assert result.blocking_questions == []
     assert {m.unit: m.status for m in read_merges(folder)}["T-020"] == "reimplemented"

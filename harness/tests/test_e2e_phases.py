@@ -12,12 +12,13 @@ from harness.contracts import Finding, ReviewFindings
 from harness.folder import ProjectFolder
 from harness.orchestrator import Orchestrator
 from harness.sandbox import Sandbox
+from tests.fakes.configs import CONFIG_YAML
 from tests.fakes.fake_parallel import ParallelAgent
+from tests.fakes.fake_reviewer import DriftReviewer as Reviewer
 from tests.fakes.fake_text import FakeTextAdapter
 from tests.fakes.fake_tickets import epic_json, plan_result, ticket_json, tickets_result
-from tests.test_e2e_parallel import build, clean_files
-from tests.test_e2e_pipeline import CONFIG_YAML, PHASED_CONCEPT, text_script
-from tests.unit.test_drift import Reviewer
+from tests.fakes.pipeline import build
+from tests.fakes.scripts import PHASED_CONCEPT, clean_files, text_script
 
 
 def _build(

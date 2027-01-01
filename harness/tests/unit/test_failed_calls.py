@@ -22,10 +22,11 @@ from harness.orchestrator import OrchestratorResult
 from harness.sandbox import Sandbox
 from harness.stages.implement import FINAL_ACCEPTANCE_MARKER
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
-from tests.fakes.fake_reviewer import review_result
-from tests.test_e2e_pipeline import build_orchestrator
-from tests.unit.test_cli import StubOrchestrator, seed_project
-from tests.unit.test_implement_stage import FakeReviewerAdapter, make_stage, setup_project
+from tests.fakes.fake_orchestrator import StubOrchestrator
+from tests.fakes.fake_reviewer import FakeReviewerAdapter, review_result
+from tests.fakes.pipeline import build_orchestrator
+from tests.fakes.projects import seed_project, setup_project
+from tests.fakes.stages import make_stage
 
 PASS = review_result(passed=True, reasons=[], usage=TokenUsage(0, 0))
 

@@ -20,11 +20,12 @@ from harness.journal import latest_gate_outcome, read_run_log
 from harness.stages.concept import ConceptStage
 from harness.stages.guidelines import GuidelinesStage
 from harness.stages.tickets import TicketsStage
+from tests.fakes.configs import CONFIG_YAML, VALID_CONFIG
 from tests.fakes.fake_inspector import FakeInspector, inspect_result
 from tests.fakes.fake_interview import auto_answers
+from tests.fakes.fake_orchestrator import StubOrchestrator
 from tests.fakes.fake_text import FakeTextAdapter
-from tests.unit.test_cli import VALID_CONFIG, StubOrchestrator
-from tests.unit.test_orchestrator import CONFIG_YAML, setup_orchestrator
+from tests.fakes.pipeline import setup_orchestrator
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 INTERACTIVE_SURVEY = CONFIG_YAML.replace("gates:\n", "gates:\n  survey: interactive\n")

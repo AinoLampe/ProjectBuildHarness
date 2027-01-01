@@ -8,7 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from tests.unit.test_epic_gate import RecordingSandbox, UnitReviewer, make_stage, write_project
+from tests.fakes.fake_reviewer import UnitReviewer
+from tests.fakes.projects import write_project
+from tests.fakes.sandbox import epic_sandbox
+from tests.fakes.stages import make_epic_stage as make_stage
 
 
 def _directory_link(link: Path, target: Path) -> None:
@@ -24,7 +27,7 @@ def _directory_link(link: Path, target: Path) -> None:
 @pytest.mark.parametrize("linked", ["inside", "the directory itself"])
 def test_activation_leaves_what_a_link_leads_to(tmp_path: Path, linked: str) -> None:
     folder, version = write_project(tmp_path)
-    sandbox = RecordingSandbox(folder.root)
+    sandbox = epic_sandbox(folder.root)
     stage = make_stage(folder, version, sandbox, UnitReviewer(sandbox))
     outside = tmp_path / "outside"
     outside.mkdir()

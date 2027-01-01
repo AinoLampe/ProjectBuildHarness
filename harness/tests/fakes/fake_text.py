@@ -2,7 +2,7 @@
 no spend. The workhorse for stage and orchestration tests (guidelines §4.3).
 """
 
-from harness.adapters.text import GenerationResult
+from harness.adapters.text import GenerationResult, TokenUsage
 from harness.core.errors import AdapterError
 
 
@@ -49,3 +49,8 @@ class FakeTextAdapter:
         if isinstance(next_item, Exception):
             raise AdapterError(str(next_item)) from next_item
         return next_item
+
+
+def gen(text: str, input_tokens: int = 10, output_tokens: int = 20) -> GenerationResult:
+    """One answer of the model, for a `FakeTextAdapter` script (PBH-96)."""
+    return GenerationResult(text=text, usage=TokenUsage(input_tokens, output_tokens))

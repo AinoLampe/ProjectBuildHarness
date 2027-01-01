@@ -18,16 +18,12 @@ from harness.folder import ProjectFolder
 from harness.journal import read_progress
 from harness.orchestrator import Orchestrator
 from harness.stages.implement import EpicSpec, ImplementStage
+from tests.fakes.configs import CONFIG_YAML, PARALLEL_CONFIG
 from tests.fakes.fake_parallel import ParallelAgent, RootSandbox
+from tests.fakes.fake_reviewer import AlwaysPassReviewer
 from tests.fakes.fake_text import FakeTextAdapter
-from tests.test_e2e_parallel import (
-    PARALLEL_CONFIG,
-    UNITS,
-    build,
-    clean_files,
-    two_ticket_script,
-)
-from tests.test_e2e_pipeline import CONFIG_YAML, FIXED, AlwaysPassReviewer
+from tests.fakes.pipeline import build
+from tests.fakes.scripts import FIXED, UNITS, clean_files, two_ticket_script
 
 _MODES = pytest.mark.parametrize("parallel", [False, True], ids=["sequential", "parallel"])
 

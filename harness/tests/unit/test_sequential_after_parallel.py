@@ -15,9 +15,11 @@ from harness.journal import (
 from harness.stages import parallel
 from harness.stages.parallel import Integrator
 from harness.workspace import Workspace, WorkspaceError
-from tests.fakes.fake_parallel import ParallelAgent, UnitReviewer
-from tests.test_e2e_parallel import PARALLEL_CONFIG, build, clean_files
-from tests.test_e2e_pipeline import FIXED
+from tests.fakes.configs import PARALLEL_CONFIG
+from tests.fakes.fake_parallel import ParallelAgent
+from tests.fakes.fake_reviewer import UnitReviewer
+from tests.fakes.pipeline import build
+from tests.fakes.scripts import FIXED, clean_files
 
 SEQUENTIAL = PARALLEL_CONFIG.replace(
     "parallel_implementation_enabled: true", "parallel_implementation_enabled: false"
@@ -43,7 +45,7 @@ def _escalate_and_accept(tmp_path: Path) -> Path:
     """A parallel run escalates T-010, keeps its code, and the user accepts."""
     assert SEQUENTIAL != PARALLEL_CONFIG
     orchestrator, folder = build(tmp_path, PARALLEL_CONFIG, ParallelAgent(clean_files()))
-    orchestrator.reviewer_adapter = UnitReviewer({"T-010"})
+    orchestrator.reviewer_adapter = UnitReviewer(failing={"T-010"})
     assert orchestrator.run().warnings
     assert KEPT in _branches(folder.root)
     choose_proposal(folder, "T-010", 2, FIXED)
@@ -138,7 +140,7 @@ def _kill_during(
         during.setattr(owner, name, killed)
         orchestrator, folder = build(tmp_path, PARALLEL_CONFIG, ParallelAgent(clean_files()))
         if reviewer:
-            orchestrator.reviewer_adapter = UnitReviewer(reviewer)
+            orchestrator.reviewer_adapter = UnitReviewer(failing=reviewer)
         with pytest.raises(KeyboardInterrupt):
             orchestrator.run()
     return folder
@@ -202,7 +204,7 @@ def test_a_project_without_a_parallel_run_does_not_need_git(
 
 def test_an_attempt_that_newer_work_replaced_is_forgotten(tmp_path: Path) -> None:
     orchestrator, folder = build(tmp_path, PARALLEL_CONFIG, ParallelAgent(clean_files()))
-    orchestrator.reviewer_adapter = UnitReviewer({"T-010"})
+    orchestrator.reviewer_adapter = UnitReviewer(failing={"T-010"})
     assert orchestrator.run().warnings
     assert read_kept_code(folder, "T-010") is not None
     resolve_escalation(folder, "T-010", "do it differently", FIXED)

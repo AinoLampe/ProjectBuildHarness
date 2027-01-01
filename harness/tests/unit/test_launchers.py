@@ -19,8 +19,8 @@ from harness.folder import ProjectFolder
 from harness.journal import EscalationRecord, record_escalation
 from harness.processes import resolved, run_process
 from harness.sandbox import Sandbox
+from tests.fakes.configs import CONFIG_YAML
 from tests.fakes.launcher import python_launcher
-from tests.unit.test_orchestrator import CONFIG_YAML
 
 # Opt-in, because it starts the installed CLI. CI sets it where it installs one.
 needs_claude = pytest.mark.skipif(

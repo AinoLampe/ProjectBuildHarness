@@ -12,17 +12,9 @@ from playwright.sync_api import Dialog, Locator, Page, Route, expect
 from harness.config import load_config
 from harness.folder import ProjectFolder
 from harness.journal import IncrementRecord, write_increment
+from tests.fakes.configs import UI_CONFIG
 
-CONFIG = """\
-project: { name: a, root: ., requirements: requirements.md }
-# keep me
-models:
-  concept: { provider: anthropic, model: claude-opus-4-8 }
-  guidelines: { provider: anthropic, model: claude-sonnet-4-6 }
-  tickets: { provider: anthropic, model: claude-opus-4-8 }
-  implement: { agent: claude-code, model: claude-sonnet-4-6 }
-  review: { agent: claude-code, model: claude-opus-4-8 }
-"""
+CONFIG = UI_CONFIG
 
 
 @pytest.fixture

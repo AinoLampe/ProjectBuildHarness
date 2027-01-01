@@ -9,13 +9,10 @@ from harness.core.errors import AdapterError, BudgetExceeded
 from harness.journal import read_sessions
 from harness.stages.parallel import Integrator, _Attempt  # pyright: ignore[reportPrivateUsage]
 from harness.workspace import Session
-from tests.unit.test_parallel import (
-    ParallelAgent,
-    make_project,
-    make_stage,
-    merged_files,
-    progress_tickets,
-)
+from tests.fakes.fake_parallel import ParallelAgent
+from tests.fakes.git_state import merged_files, progress_tickets
+from tests.fakes.projects import make_project
+from tests.fakes.stages import make_parallel_stage as make_stage
 
 _ERRORS: list[Exception] = [
     AdapterError("the check timed out"),

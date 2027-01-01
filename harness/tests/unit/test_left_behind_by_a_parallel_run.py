@@ -14,17 +14,15 @@ from harness.journal import (
 )
 from harness.stages import parallel
 from harness.workspace import Workspace
-from tests.fakes.fake_parallel import ParallelAgent, UnitReviewer
-from tests.test_e2e_parallel import PARALLEL_CONFIG, build, clean_files
-from tests.test_e2e_pipeline import FIXED
-from tests.unit.test_parallel import (
-    CONFLICT_FILES,
-    make_project,
-    make_stage,
-    progress_tickets,
-    shared_first,
-)
-from tests.unit.test_sequential_held_back import _hold_back  # pyright: ignore[reportPrivateUsage]
+from tests.fakes.configs import PARALLEL_CONFIG
+from tests.fakes.fake_parallel import ParallelAgent
+from tests.fakes.fake_reviewer import UnitReviewer
+from tests.fakes.git_state import progress_tickets
+from tests.fakes.held_back import hold_back as _hold_back
+from tests.fakes.pipeline import build
+from tests.fakes.projects import make_project
+from tests.fakes.scripts import CONFLICT_FILES, FIXED, clean_files, shared_first
+from tests.fakes.stages import make_parallel_stage as make_stage
 
 
 def test_an_open_merge_escalation_costs_no_new_implementation(
@@ -39,7 +37,7 @@ def test_an_open_merge_escalation_costs_no_new_implementation(
         # between the resolver's escalation and the line that supersedes it
         patch.setattr(parallel, "resolve_escalation", killed)
         agent = ParallelAgent(CONFLICT_FILES, after=shared_first(folder))
-        stage = make_stage(folder, version, reviewer=UnitReviewer({"T-020::merge"}))
+        stage = make_stage(folder, version, reviewer=UnitReviewer(failing={"T-020::merge"}))
         with pytest.raises(KeyboardInterrupt):
             stage.run(folder, agent, rendered_prompt="")
 
@@ -75,11 +73,11 @@ def test_an_open_merge_escalation_keeps_the_held_back_work(
 def test_accepting_a_later_escalation_does_not_bring_back_rejected_code(tmp_path: Path) -> None:
     def run(agent: ParallelAgent) -> None:
         orchestrator, _folder = build(tmp_path, PARALLEL_CONFIG, agent)
-        orchestrator.reviewer_adapter = UnitReviewer({"T-010"})
+        orchestrator.reviewer_adapter = UnitReviewer(failing={"T-010"})
         orchestrator.run()
 
     orchestrator, folder = build(tmp_path, PARALLEL_CONFIG, ParallelAgent(clean_files()))
-    orchestrator.reviewer_adapter = UnitReviewer({"T-010"})
+    orchestrator.reviewer_adapter = UnitReviewer(failing={"T-010"})
     orchestrator.run()
     resolve_escalation(folder, "T-010", "throw that away and do it differently", FIXED)
     run(ParallelAgent({}))  # the new attempt changes nothing and is escalated too
@@ -94,7 +92,7 @@ def test_accepting_a_later_escalation_does_not_bring_back_rejected_code(tmp_path
 
 def test_accepted_code_that_no_longer_merges_is_not_counted_as_done(tmp_path: Path) -> None:
     orchestrator, folder = build(tmp_path, PARALLEL_CONFIG, ParallelAgent(clean_files()))
-    orchestrator.reviewer_adapter = UnitReviewer({"T-010"})
+    orchestrator.reviewer_adapter = UnitReviewer(failing={"T-010"})
     orchestrator.run()
     choose_proposal(folder, "T-010", 2, FIXED)
     # the project moved on where the accepted code wants to go
@@ -105,7 +103,7 @@ def test_accepted_code_that_no_longer_merges_is_not_counted_as_done(tmp_path: Pa
     git("commit", "-q", "-m", "by hand")
 
     orchestrator, folder = build(tmp_path, PARALLEL_CONFIG, ParallelAgent({}))
-    orchestrator.reviewer_adapter = UnitReviewer({"T-010"})
+    orchestrator.reviewer_adapter = UnitReviewer(failing={"T-010"})
     told: list[str] = []
     orchestrator.on_notice = told.append
     orchestrator.on_warning = told.append

@@ -3,8 +3,11 @@
 from pathlib import Path
 
 from harness.stages.implement import _parse_test_paths  # pyright: ignore[reportPrivateUsage]
-from tests.fakes.fake_parallel import ParallelAgent, UnitReviewer
-from tests.test_e2e_parallel import PARALLEL_CONFIG, build, clean_files
+from tests.fakes.configs import PARALLEL_CONFIG
+from tests.fakes.fake_parallel import ParallelAgent
+from tests.fakes.fake_reviewer import UnitReviewer
+from tests.fakes.pipeline import build
+from tests.fakes.scripts import clean_files
 
 TICKET = """# Roman numerals
 
@@ -33,7 +36,7 @@ def test_only_the_tests_section_names_test_files() -> None:
 
 def test_a_parallel_run_with_an_open_question_says_that_it_needs_input(tmp_path: Path) -> None:
     orchestrator, folder = build(tmp_path, PARALLEL_CONFIG, ParallelAgent(clean_files()))
-    orchestrator.reviewer_adapter = UnitReviewer({"T-010"})
+    orchestrator.reviewer_adapter = UnitReviewer(failing={"T-010"})
 
     result = orchestrator.run()
 

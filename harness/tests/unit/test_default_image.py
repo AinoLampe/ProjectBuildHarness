@@ -2,7 +2,6 @@
 command, and runs commands as the host user."""
 
 import os
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -15,9 +14,11 @@ from harness.core.errors import SandboxSetupError
 from harness.journal import read_progress
 from harness.sandbox import DEFAULT_IMAGE, DEFAULT_IMAGE_BUILD, Sandbox
 from harness.stages.review import run_objective_checks
+from tests.fakes.docker import default_image_built as _default_image_built
 from tests.fakes.fake_coding import FakeCodingAgent, ScriptedRun, agent_ok
-from tests.fakes.fake_reviewer import review_result
-from tests.unit.test_implement_stage import FakeReviewerAdapter, make_stage, setup_project
+from tests.fakes.fake_reviewer import FakeReviewerAdapter, review_result
+from tests.fakes.projects import setup_project
+from tests.fakes.stages import make_stage
 
 HARNESS_DIR = Path(__file__).resolve().parents[2]
 REAL_PREFLIGHT = Sandbox.preflight
@@ -126,13 +127,6 @@ def test_rootless_docker_needs_the_image_user(
     with pytest.raises(SandboxSetupError, match="sandbox.user: image"):
         REAL_PREFLIGHT(Sandbox(root=tmp_path))
     REAL_PREFLIGHT(Sandbox(root=tmp_path, run_as_host_user=False))
-
-
-def _default_image_built() -> bool:
-    if shutil.which("docker") is None:
-        return False
-    inspect = ["docker", "image", "inspect", DEFAULT_IMAGE]
-    return subprocess.run(inspect, capture_output=True, check=False).returncode == 0
 
 
 @pytest.mark.skipif(not _default_image_built(), reason="needs Docker and the built default image")

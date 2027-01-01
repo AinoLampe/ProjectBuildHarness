@@ -8,7 +8,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-import typer
 from typer.testing import CliRunner
 
 import harness.cli as cli_module
@@ -22,24 +21,27 @@ from harness.contracts import (
     parse_structured,
     render_open_questions_md,
 )
-from harness.core.clock import Clock, FrozenClock
+from harness.core.clock import Clock
 from harness.core.errors import ConfigError, StageError
 from harness.editor import edit_text
 from harness.folder import ProjectFolder
 from harness.gates import ApprovalRequest
 from harness.journal import read_decisions
 from harness.orchestrator import OrchestratorResult
-from harness.stages.concept import ConceptStage
+from tests.fakes.configs import VALID_CONFIG
 from tests.fakes.fake_interview import (
     ALL_READY_JSON,
     NO_BLOCKING_JSON,
     questions_json,
     scripted_answers,
 )
-from tests.fakes.fake_text import FakeTextAdapter
+from tests.fakes.fake_orchestrator import StubOrchestrator
+from tests.fakes.fake_text import FakeTextAdapter, gen
+from tests.fakes.fake_ui import drive
 from tests.fakes.launcher import python_launcher
-from tests.unit.test_cli import VALID_CONFIG, StubOrchestrator, seed_project
-from tests.unit.test_concept_stage import READY_CONCEPT_WITH_PHASING, gen
+from tests.fakes.projects import seed_project, seeded_folder
+from tests.fakes.scripts import READY_CONCEPT_WITH_PHASING
+from tests.fakes.stages import make_concept_stage as make_stage
 
 FIXED = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -49,24 +51,6 @@ ROUND_ONE = questions_json(
     suggestions=(("S-1", "low", "Add response caching."),),
 )
 ROUND_TWO = questions_json(assumptions=(("A-1", "low", "Single relational DB."),))
-
-
-def seeded_folder(tmp_path: Path) -> ProjectFolder:
-    folder = ProjectFolder(tmp_path)
-    folder.write_text(folder.requirements_md, "build a thing")
-    folder.write_text(folder.spec_project_state_md, "# Project state\n\nMode: greenfield")
-    return folder
-
-
-def make_stage(folder: ProjectFolder, ask: object, **kwargs: object) -> ConceptStage:
-    return ConceptStage(
-        folder=folder,
-        max_rounds=3,
-        ask_user=ask,  # type: ignore[arg-type]
-        phasing_policy="concept_decides",
-        clock=FrozenClock(FIXED),
-        **kwargs,  # type: ignore[arg-type]
-    )
 
 
 def test_interview_items_are_tracked_and_the_writer_sees_questions_with_answers(
@@ -245,22 +229,6 @@ def test_concept_draft_config_defaults_to_none_and_resolves_against_the_root(
 
 def make_round() -> InterviewRound:
     return InterviewRound(**parse_structured(ROUND_ONE, OpenQuestions).model_dump(), round=1)
-
-
-def drive[T](call: Callable[[], T], *, input_text: str) -> T:
-    """Run a prompt-using function inside a throwaway typer app with `input_text`
-    as the terminal input."""
-    wrapper = typer.Typer()
-    results: list[T] = []
-
-    def go() -> None:
-        results.append(call())
-
-    wrapper.command()(go)
-
-    outcome = CliRunner().invoke(wrapper, [], input=input_text)
-    assert outcome.exit_code == 0, outcome.output
-    return results[0]
 
 
 def test_interactive_ask_walks_each_item_with_defaults_for_assumptions_and_suggestions() -> None:
