@@ -358,6 +358,7 @@ class TicketsStage:
 
     def _write_files(
         self,
+        folder: ProjectFolder,
         plan: EpicPlan,
         epic_order: list[str],
         scoped: list[TicketItem],
@@ -365,7 +366,6 @@ class TicketsStage:
     ) -> list[Path]:
         """Write the overview, epics, tickets and `tickets.zip`; returns what
         was written."""
-        folder = self.folder
         epics = {e.id: e for e in plan.epics}
         tickets_by_epic = {e: [t.id for t in scoped if t.epic == e] for e in epic_order}
         # PBH-43: every file is rendered and checked before the first is written
@@ -444,7 +444,9 @@ class TicketsStage:
         scoped_ids = {t.id for t in scoped_tickets}
         deferred_tickets = [t for t in all_tickets if t.id not in scoped_ids]
 
-        outputs_written = self._write_files(plan, epic_order, scoped_tickets, deferred_tickets)
+        outputs_written = self._write_files(
+            folder, plan, epic_order, scoped_tickets, deferred_tickets
+        )
         if dropped_edges:
             record_decision(
                 folder,
