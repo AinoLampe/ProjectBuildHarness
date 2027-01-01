@@ -14,6 +14,7 @@ from harness.core.hashing import sha256_text
 from harness.folder import ProjectFolder, content_hash
 from harness.freeze import differs_from_spec, freeze_spec, latest_version, read_frozen
 from harness.journal import (
+    BUILD_FILE,
     DecisionRecord,
     IncrementRecord,
     edited_before_rerun,
@@ -66,7 +67,7 @@ class SpecArchive:
         for path in (
             *(p for stage in stage_artifacts(self.folder).values() for p in stage.all_files),
             self.folder.spec_lock_dir,
-            journal / "build.json",
+            journal / BUILD_FILE,
             journal / "concept-change.json",
             journal / "edited-before-rerun.json",
             journal / "PROGRESS.md",

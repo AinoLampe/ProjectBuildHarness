@@ -10,8 +10,6 @@ from harness.folder import ProjectFolder
 from harness.journal._store import RecordList, UnitFile, serialised
 from harness.journal.increments import active_increment
 
-# -- parallel implementation (PBH-9, PBH-10) ---------------------------------
-
 MergeStatus = Literal["clean", "resolved", "reimplemented", "escalated"]
 
 

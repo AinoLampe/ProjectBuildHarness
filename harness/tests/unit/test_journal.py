@@ -190,7 +190,7 @@ def test_latest_gate_outcome_is_none_for_an_ungated_stage(tmp_path: Path) -> Non
 
 
 def test_timestamps_come_from_injected_clock_in_caller_code(tmp_path: Path) -> None:
-    # journal.py itself takes pre-built entries (timestamp already set by the
+    # the journal itself takes pre-built entries (timestamp already set by the
     # caller's injected Clock); this proves the round trip preserves it exactly.
     clock = FrozenClock(FIXED)
     folder = ProjectFolder(tmp_path)

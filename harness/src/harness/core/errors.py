@@ -114,6 +114,6 @@ class EscalationRequired(HarnessError):
     """Raised when a run cannot proceed without human input — retry-budget
     exhaustion, unresolved ambiguity, or final-acceptance drift (T-530).
     Carries no attachment beyond its message; the caller is expected to
-    have already recorded an `EscalationRecord` (journal.py) before
+    have already recorded an `EscalationRecord` (harness.journal) before
     raising, and the orchestrator turns this into a clean halt rather than
     letting it surface as a traceback."""
