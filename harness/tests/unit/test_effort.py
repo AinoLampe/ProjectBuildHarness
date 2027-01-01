@@ -10,20 +10,20 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-import typer
 from typer.testing import CliRunner
 
 from harness.adapters.anthropic_text import AnthropicTextAdapter
 from harness.adapters.claude_cli import EFFORT_ENV_VAR, require_effort_support
 from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.adapters.claude_code_text import ClaudeCodeTextAdapter
-from harness.cli import app, build_orchestrator, preflight_effort
+from harness.cli import app, build_orchestrator
 from harness.config import HarnessConfig, validate_config
 from harness.core.clock import FrozenClock
-from harness.core.errors import AdapterError
+from harness.core.errors import AdapterError, PreflightFailed
 from harness.folder import ProjectFolder
 from harness.journal import RunLogEntry, append_run_log
 from harness.sandbox import Sandbox
+from harness.setup_run import preflight_effort
 
 NOW = datetime(2026, 12, 28, tzinfo=UTC)
 
@@ -263,7 +263,7 @@ def test_the_preflight_asks_only_the_claude_that_gets_the_option(
     def record(command: list[str] | None = None) -> None:
         calls.append(command)
 
-    monkeypatch.setattr("harness.cli.require_effort_support", record)
+    monkeypatch.setattr("harness.setup_run.require_effort_support", record)
     raw = data(backend, **efforts)
     raw["sandbox"] = {"agent_in_container": in_container}
 
@@ -273,17 +273,15 @@ def test_the_preflight_asks_only_the_claude_that_gets_the_option(
 
 
 def test_a_failed_preflight_exits_with_a_message(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def refuse(command: list[str] | None = None) -> None:
         raise AdapterError("too old")
 
-    monkeypatch.setattr("harness.cli.require_effort_support", refuse)
+    monkeypatch.setattr("harness.setup_run.require_effort_support", refuse)
 
-    with pytest.raises(typer.Exit):
+    with pytest.raises(PreflightFailed, match="too old"):
         preflight_effort(ProjectFolder(tmp_path), config_of(tmp_path, data(review="low")))
-
-    assert "too old" in capsys.readouterr().err
 
 
 def test_harness_log_shows_the_effort(tmp_path: Path) -> None:

@@ -19,9 +19,7 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, cast
 
-import typer
-
-from harness import cli
+from harness import setup_run
 from harness.config import load_config
 from harness.contracts import InterviewAnswers, InterviewRound
 from harness.core.clock import SystemClock, archive_stamp
@@ -181,16 +179,12 @@ def _run(project: Path, from_stage: str | None, channel: Channel) -> RunOutcome:
 
     def pipeline() -> OrchestratorResult:
         config = load_config(folder.harness_config_yaml, on_warning=warn)
-        cli.preflight_backend(config)
-        cli.preflight_sandbox(folder, config)
-        cli.preflight_effort(folder, config)
         try:
-            cli.preflight_parallel(folder, config)
+            orchestrator = setup_run.check_and_build(folder, config, parallel=True)
         except ProjectNotReady as problem:
             return OrchestratorResult(
                 [], True, "setup_error", [str(problem)], problem="ProjectNotReady"
             )
-        orchestrator = cli.build_orchestrator(folder, config, SystemClock())
         orchestrator.ask_user = channel.ask_user
         orchestrator.gate_io = channel.gate
         orchestrator.on_warning = warn
@@ -205,10 +199,7 @@ def _run(project: Path, from_stage: str | None, channel: Channel) -> RunOutcome:
             stamp = archive_stamp(SystemClock().now())
             if changed := check_interrupted(project, stamp):
                 return RunOutcome("files_changed", [changed])
-            try:
-                return execute(pipeline, passthrough=(typer.Exit,))
-            except typer.Exit as exit_:  # a preflight; its reason is the cause
-                return RunOutcome("preflight_failed", [str(exit_.__cause__)])
+            return execute(pipeline)
     except ProjectBusy as busy:
         return RunOutcome("project_busy", [str(busy)])
     except (LockFailed, OSError) as error:

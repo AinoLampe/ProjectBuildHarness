@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import cast
 
-from harness import cli, worker
+from harness import setup_run, worker
 from harness.adapters.claude_cli import UsageLimitReached
 from harness.adapters.coding import AgentResult
 from harness.adapters.text import GenerationResult, TokenUsage
@@ -189,11 +189,11 @@ def _build(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orches
 
 
 def main() -> None:
-    cli.build_orchestrator = _build
+    setup_run.build_orchestrator = _build
     # neither Docker nor the `claude` CLI is there on every machine that tests
-    cli.preflight_backend = lambda config, environ=None: None
-    cli.preflight_effort = lambda folder, config: None
-    cli.preflight_sandbox = lambda folder, config: None
+    setup_run.preflight_backend = lambda config, environ=None: None
+    setup_run.preflight_effort = lambda folder, config: None
+    setup_run.preflight_sandbox = lambda folder, config: None
     worker.main(sys.argv[1:])
 
 

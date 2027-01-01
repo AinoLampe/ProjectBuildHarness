@@ -10,6 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 import harness.cli as cli_module
+from harness import setup_run
 from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.cli import app
 from harness.config import ModelRoute, SandboxConfig, load_config
@@ -296,7 +297,7 @@ def test_build_orchestrator_wires_the_agent_sandbox_fields(
     def stub_route(_route: ModelRoute) -> object:
         return object()
 
-    monkeypatch.setattr(cli_module, "_from_route", stub_route)
+    monkeypatch.setattr(setup_run, "_from_route", stub_route)
     folder = ProjectFolder(tmp_path)
     folder.write_text(folder.requirements_md, "x")
     folder.write_text(
