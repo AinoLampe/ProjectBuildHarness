@@ -10,6 +10,7 @@ import harness.adapters.anthropic_text as anthropic_text
 import harness.cli as cli_module
 import harness.orchestrator as orchestrator_module
 import harness.presets as presets_module
+from harness import setup_run
 from harness.adapters.claude_code_text import ClaudeCodeTextAdapter
 from harness.adapters.text import GenerationResult, TokenUsage
 from harness.budget import BudgetGuard, estimate_cost_usd
@@ -229,7 +230,7 @@ def test_cli_builds_a_separate_adapter_for_a_configured_requirements_route(
         ) -> GenerationResult:
             return GenerationResult(text="", usage=TokenUsage(0, 0))
 
-    monkeypatch.setattr(cli_module, "_from_route", Marker)
+    monkeypatch.setattr(setup_run, "_from_route", Marker)
     config_text = CONFIG_YAML.replace(
         "review:     { agent: claude-code,  model: claude-opus-4-8 }",
         "review:     { agent: claude-code,  model: claude-opus-4-8 }\n"

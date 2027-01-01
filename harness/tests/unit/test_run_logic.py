@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from harness import setup_run
 from harness.cli import app
 from harness.core.errors import (
     AdapterError,
@@ -116,7 +117,7 @@ def test_run_reports_a_failure_instead_of_a_traceback(
         return None
 
     monkeypatch.setattr(cli, "build_orchestrator", build)
-    monkeypatch.setattr(cli, "preflight_sandbox", passes)
+    monkeypatch.setattr(setup_run, "preflight_sandbox", passes)
 
     ran = CliRunner().invoke(app, ["run", "--project", str(tmp_path)])
 

@@ -10,6 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 import harness.cli as cli_module
+from harness import setup_run
 from harness.adapters.claude_cli import (
     API_CREDENTIAL_ENV_VARS,
     LoginStatus,
@@ -19,7 +20,7 @@ from harness.adapters.claude_cli import (
 from harness.adapters.claude_code import ClaudeCodeAdapter
 from harness.cli import app
 from harness.config import HarnessConfig, load_config
-from harness.core.errors import AdapterError
+from harness.core.errors import AdapterError, PreflightFailed
 from harness.sandbox import Sandbox
 from tests.fakes.projects import seed_project
 
@@ -251,38 +252,33 @@ def test_preflight_backend_is_a_noop_for_the_api_backend(
     def boom() -> None:
         raise AssertionError("must not be called")
 
-    monkeypatch.setattr(cli_module, "preflight_subscription", boom)
+    monkeypatch.setattr(setup_run, "preflight_subscription", boom)
     seed_project(tmp_path)
     config = load_config(tmp_path / "harness.config.yaml")
-    cli_module.preflight_backend(config)
+    setup_run.preflight_backend(config)
 
 
-def test_preflight_backend_exits_with_the_instruction_on_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+def test_preflight_backend_says_what_to_do_on_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def fail() -> LoginStatus:
         raise AdapterError("claude is not logged in — run `claude login`")
 
-    monkeypatch.setattr(cli_module, "preflight_subscription", fail)
-    import typer
+    monkeypatch.setattr(setup_run, "preflight_subscription", fail)
 
-    with pytest.raises(typer.Exit) as info:
-        cli_module.preflight_backend(_config(tmp_path))
-    assert info.value.exit_code == 1
-    assert "claude login" in capsys.readouterr().err
+    with pytest.raises(PreflightFailed, match="claude login"):
+        setup_run.preflight_backend(_config(tmp_path))
 
 
 def test_preflight_backend_requires_the_token_for_the_container(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(cli_module, "preflight_subscription", lambda: LoginStatus("2.1.5", "x"))
+    monkeypatch.setattr(setup_run, "preflight_subscription", lambda: LoginStatus("2.1.5", "x"))
     config = _config(tmp_path, "sandbox:\n  agent_in_container: true\n")
-    import typer
 
-    with pytest.raises(typer.Exit):
-        cli_module.preflight_backend(config, {})
-    assert "CLAUDE_CODE_OAUTH_TOKEN" in capsys.readouterr().err
-    cli_module.preflight_backend(config, {"CLAUDE_CODE_OAUTH_TOKEN": "tok"})  # passes
+    with pytest.raises(PreflightFailed, match="CLAUDE_CODE_OAUTH_TOKEN"):
+        setup_run.preflight_backend(config, {})
+    setup_run.preflight_backend(config, {"CLAUDE_CODE_OAUTH_TOKEN": "tok"})  # passes
 
 
 def test_run_command_aborts_before_building_when_preflight_fails(
@@ -297,9 +293,12 @@ def test_run_command_aborts_before_building_when_preflight_fails(
     def must_not_build(*_args: object) -> None:
         raise AssertionError("orchestrator must not be built")
 
-    monkeypatch.setattr(cli_module, "preflight_subscription", fail)
+    monkeypatch.setattr(setup_run, "preflight_subscription", fail)
     monkeypatch.setattr(cli_module, "build_orchestrator", must_not_build)
     for command in ("run", "survey"):
         result = CliRunner().invoke(app, [command, "--project", str(tmp_path)])
         assert result.exit_code == 1
-        assert "Preflight failed" in result.output
+        assert (
+            "Preflight failed (runtime.backend: claude_subscription): claude is not logged in"
+            in result.output
+        )

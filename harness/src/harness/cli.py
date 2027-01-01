@@ -6,30 +6,23 @@ orchestrator (T-220) and config (T-030); `status` reads the journal (T-050);
 import contextlib
 import io
 import json
-import os
 import re
 import sys
 import traceback
-from collections.abc import Callable, Generator, Mapping
+from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Literal, cast
 
 import click
 import typer
 
-from harness.adapters.anthropic_text import AnthropicTextAdapter
+from harness import setup_run
 from harness.adapters.claude_cli import (
     UsageLimitReached,
-    preflight_subscription,
-    require_effort_support,
 )
-from harness.adapters.claude_code import ClaudeCodeAdapter
-from harness.adapters.claude_code_text import ClaudeCodeTextAdapter
-from harness.adapters.text import TextStageAdapter
 from harness.artifacts import REBUILD_STAGES
-from harness.budget import RATE_TABLE, BudgetGuard, ModelRate
 from harness.completion import unfinished_stages
-from harness.config import HarnessConfig, ModelRoute, load_config
+from harness.config import HarnessConfig, load_config
 from harness.contracts import InterviewAnswers, InterviewRound, ItemDecision, QuestionItem
 from harness.core.clock import Clock, SystemClock, archive_stamp
 from harness.core.errors import (
@@ -38,7 +31,6 @@ from harness.core.errors import (
     GateRejected,
     HarnessError,
     PreflightFailed,
-    SandboxSetupError,
     StageError,
 )
 from harness.core.hashing import sha256_text
@@ -65,9 +57,7 @@ from harness.phase_activation import PhaseRefused, activate_phase
 from harness.phases import check_phasing, sync_phasing
 from harness.processes import stop_on_signals
 from harness.protected import check_interrupted
-from harness.sandbox import Sandbox
 from harness.state import GATE_STAGES, ProjectState, gate_artifacts, read_state
-from harness.workspace import Workspace
 
 app = typer.Typer(help="AI harness for project initialisation.")
 
@@ -233,178 +223,25 @@ def _load_config(
         raise typer.Exit(code=1) from exc
 
 
-def _merged_rate_table(config: HarnessConfig) -> dict[str, ModelRate]:
-    """`budget.model_rates` overrides/extends `RATE_TABLE`'s defaults
-    (T-370)."""
-    merged = dict(RATE_TABLE)
-    for model, rate in config.budget.model_rates.items():
-        merged[model] = ModelRate(
-            input_per_mtok_usd=rate.input_per_mtok_usd, output_per_mtok_usd=rate.output_per_mtok_usd
-        )
-    return merged
-
-
-def _from_route(route: ModelRoute) -> AnthropicTextAdapter:
-    return AnthropicTextAdapter.from_api_key(route.model, route.max_tokens, route.effort)
-
-
-def _text_adapter(config: HarnessConfig, route: ModelRoute) -> TextStageAdapter:
-    """The text adapter for one stage route under the configured backend: the
-    Anthropic API (`api`) or the `claude` CLI on the subscription (PBH-3)."""
-    if config.subscription_mode:
-        return ClaudeCodeTextAdapter(route.model, route.max_tokens, effort=route.effort)
-    return _from_route(route)
-
-
-def preflight_backend(config: HarnessConfig, environ: Mapping[str, str] | None = None) -> None:
-    """Fail early, before any stage runs, when the subscription backend cannot
-    work: `claude` missing/too old/not logged in, or — for the in-container
-    agent — the OAuth token the container needs is not set on the host (PBH-3).
-    A no-op for the `api` backend."""
-    if not config.subscription_mode:
-        return
-    env = os.environ if environ is None else environ
-    try:
-        preflight_subscription()
-        if config.sandbox.agent_in_container:
-            missing = [name for name in config.agent_env_passthrough if not env.get(name)]
-            if missing:
-                raise AdapterError(
-                    f"agent_in_container needs {', '.join(missing)} in the environment — run "
-                    "`claude setup-token` and export the token it prints"
-                )
-    except AdapterError as exc:
-        typer.echo(f"Preflight failed (runtime.backend: claude_subscription): {exc}", err=True)
-        raise typer.Exit(code=1) from PreflightFailed(str(exc))
-
-
-def preflight_effort(folder: ProjectFolder, config: HarnessConfig) -> None:
-    """When an effort is configured, fail before the first paid call if the
-    `claude` that would receive `--effort` does not know it (PBH-20)."""
-    models = config.models
-    agent_routes = [models.implement, models.review, models.survey]
-    agent_effort = any(route is not None and route.effort for route in agent_routes)
-    text_effort = any(route.effort for route in models.text_routes().values())
-    try:
-        # text stages use the host's `claude` on a subscription, the API otherwise
-        host_agent = agent_effort and not config.sandbox.agent_in_container
-        if host_agent or (text_effort and config.subscription_mode):
-            require_effort_support()
-        if agent_effort and config.sandbox.agent_in_container:
-            sandbox = Sandbox(root=folder.root, container_image=config.sandbox.container_image)
-            require_effort_support(
-                command=sandbox.build_docker_command(["claude", "--help"], env=[])
-            )
-    except AdapterError as exc:
-        typer.echo(f"Preflight failed: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
-
-
-def preflight_sandbox(folder: ProjectFolder, config: HarnessConfig) -> None:
-    """Fail before the first paid call when Docker or the container image is
-    not usable (PBH-40). Skipped when the configuration runs nothing in a
-    container."""
-    implementation = config.implementation
-    if not (
-        implementation.review.require_tests_green
-        or implementation.epics.acceptance_tests
-        or config.sandbox.agent_in_container
-    ):
-        return
-    sandbox = Sandbox(
-        root=folder.root,
-        container_image=config.sandbox.container_image,
-        default_timeout_s=config.sandbox.command_timeout_s,
-        run_as_host_user=config.sandbox.user == "host",
-    )
-    try:
-        sandbox.preflight()
-    except SandboxSetupError as exc:
-        typer.echo(f"Preflight failed: {exc}", err=True)
-        raise typer.Exit(code=1) from exc
-
-
-def preflight_parallel(folder: ProjectFolder, config: HarnessConfig) -> None:
-    """For a run started in the UI: what parallel mode would refuse later,
-    found before the first paid call (PBH-59). Raises `ProjectNotReady`."""
-    if not config.implementation.parallel_active:
-        return
-    draft = config.project.concept_draft
-    Workspace(
-        folder.root,
-        input_files=(folder.resolve_project_path(draft),) if draft is not None else (),
-    ).check_ready()
-
-
 def build_orchestrator(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orchestrator:
-    """Build a real, single-provider (v0) orchestrator from config. Tests
+    """The orchestrator with the terminal's prompts and output. Tests
     monkeypatch this function to inject fakes instead."""
-    concept_adapter = _text_adapter(config, config.models.concept)
-    guidelines_adapter = _text_adapter(config, config.models.guidelines)
-    tickets_adapter = _text_adapter(config, config.models.tickets)
-    requirements_route = config.models.requirements
-    requirements_adapter = _text_adapter(config, requirements_route) if requirements_route else None
-    sandbox = Sandbox(
-        root=folder.root,
-        network=config.sandbox.network,
-        container_image=config.sandbox.container_image,
-        ephemeral=config.sandbox.ephemeral,
-        default_timeout_s=config.sandbox.command_timeout_s,
-        agent_network=config.sandbox.agent_network,
-        run_as_host_user=config.sandbox.user == "host",
-    )
-    coding_adapter = ClaudeCodeAdapter(
-        project_root=folder.root,
-        implement_model=config.models.implement.model,
-        review_model=config.models.review.model,
-        command_timeout_s=config.implementation.agent_timeout_s,
-        sandbox=sandbox,
-        agent_in_container=config.sandbox.agent_in_container,
-        agent_env_passthrough=config.agent_env_passthrough,
-        subscription=config.subscription_mode,
-        implement_effort=config.models.implement.effort,
-        review_effort=config.models.review.effort,
-    )
-    budget_guard = BudgetGuard(
-        max_usd_per_run=config.budget.max_usd_per_run,
-        warn_at_usd=config.budget.warn_at_usd,
-        rate_table=_merged_rate_table(config),
-        enforce=not config.subscription_mode,
-    )
-    survey_route = config.models.survey
-    inspector_adapter = (
-        ClaudeCodeAdapter(
-            project_root=folder.root,
-            implement_model=config.models.implement.model,
-            review_model=survey_route.model,
-            command_timeout_s=config.implementation.agent_timeout_s,
-            sandbox=sandbox,
-            agent_in_container=config.sandbox.agent_in_container,
-            agent_env_passthrough=config.agent_env_passthrough,
-            subscription=config.subscription_mode,
-            review_effort=survey_route.effort,
-        )
-        if survey_route is not None
-        else coding_adapter
-    )
-    return Orchestrator(
-        folder=folder,
-        inspector_adapter=inspector_adapter,
-        config=config,
-        clock=clock,
-        concept_adapter=concept_adapter,
-        guidelines_adapter=guidelines_adapter,
-        tickets_adapter=tickets_adapter,
-        requirements_adapter=requirements_adapter,
-        coding_adapter=coding_adapter,
-        reviewer_adapter=coding_adapter,
-        sandbox=sandbox,
+    return setup_run.build_orchestrator(
+        folder,
+        config,
+        clock,
         gate_io=interactive_gate_io,
         ask_user=interactive_ask_user,
-        budget_guard=budget_guard,
         on_warning=lambda message: typer.echo(message, err=True),
         on_notice=typer.echo,
     )
+
+
+def _refused(failed: PreflightFailed) -> typer.Exit:
+    """Say why a check before the run failed; returns how to end."""
+    check = f" ({failed.check})" if failed.check else ""
+    typer.echo(f"Preflight failed{check}: {failed}", err=True)
+    return typer.Exit(code=1)
 
 
 @app.command()
@@ -453,12 +290,12 @@ def _run_project(project: Path, from_stage: str | None, answers_file: Path | Non
         typer.echo(changed, err=True)
         raise typer.Exit(code=7)
     config = _load_config(folder, on_warning=lambda m: typer.echo(m, err=True))
-    preflight_backend(config)
-    preflight_sandbox(folder, config)
-    preflight_effort(folder, config)
 
     def pipeline() -> OrchestratorResult:
-        orchestrator = build_orchestrator(folder, config, SystemClock())
+        try:
+            orchestrator = setup_run.check_and_build(folder, config, build=build_orchestrator)
+        except PreflightFailed as failed:
+            raise _refused(failed) from failed
         if answers_file is not None:
             orchestrator.ask_user = answers_file_ask_user(answers_file)
         if from_stage is not None:
@@ -766,10 +603,13 @@ def survey_command(
 def _survey_project(project: Path) -> None:
     folder = ProjectFolder(project)
     config = _load_config(folder)
-    preflight_backend(config)
-    if config.sandbox.agent_in_container:
-        preflight_sandbox(folder, config)
-    preflight_effort(folder, config)
+    try:
+        setup_run.preflight_backend(config)
+        if config.sandbox.agent_in_container:
+            setup_run.preflight_sandbox(folder, config)
+        setup_run.preflight_effort(folder, config)
+    except PreflightFailed as failed:
+        raise _refused(failed) from failed
     orchestrator = build_orchestrator(folder, config, SystemClock())
     try:
         orchestrator.rerun_survey()

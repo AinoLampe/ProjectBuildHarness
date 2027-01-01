@@ -26,7 +26,12 @@ class UnusableAnswer(StageError):
 
 
 class PreflightFailed(HarnessError):
-    """A check before the run found that it cannot work; nothing was paid."""
+    """A check before the run found that it cannot work; nothing was paid.
+    `check` names the check where its message does not."""
+
+    def __init__(self, message: str, *, check: str | None = None) -> None:
+        super().__init__(message)
+        self.check = check
 
 
 class BudgetExceeded(HarnessError):
