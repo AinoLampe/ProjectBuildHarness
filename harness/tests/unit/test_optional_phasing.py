@@ -7,12 +7,8 @@ import pytest
 
 from harness.core.errors import StageError
 from harness.folder import ProjectFolder
-from harness.stages.concept import (
-    ConceptStage,
-    check_phasing,
-    extract_phasing_yaml,
-    phasing_notice,
-)
+from harness.phases import check_phasing, extract_phasing_yaml, phasing_notice
+from harness.stages.concept import ConceptStage
 from tests.fakes.fake_interview import auto_answers, readiness_json
 from tests.fakes.fake_text import FakeTextAdapter, gen
 from tests.fakes.scripts import NO_BLOCKING_QUESTIONS, READY_CONCEPT_WITH_PHASING

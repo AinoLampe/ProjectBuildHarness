@@ -9,9 +9,6 @@ renders the files, so the mandatory `### Epic`, `### Tests` and
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import cast
-
-import yaml
 
 from harness.adapters.text import TextStageAdapter
 from harness.contracts import Epic, EpicPlan, TicketItem, TicketSet, parse_structured
@@ -21,6 +18,7 @@ from harness.dag import TicketNode, check_references, edges_within, topological_
 from harness.folder import ProjectFolder
 from harness.freeze import is_stale, read_frozen
 from harness.journal import DecisionRecord, record_decision
+from harness.phases import parse_phasing
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
 from harness.stages.base import StageResult, declared_io_for
 from harness.stages.requirements import parse_requirement_lines
@@ -209,21 +207,6 @@ def render_overview_md(
     return plan.overview_md.rstrip() + "\n\n" + "\n".join(lines) + "\n"
 
 
-def _active_phase_from_yaml(phasing_yaml_text: str) -> str | None:
-    loaded: object = yaml.safe_load(phasing_yaml_text) or {}
-    parsed: dict[str, object] = (
-        cast("dict[str, object]", loaded) if isinstance(loaded, dict) else {}
-    )
-    raw_phases: object = parsed.get("phases") or []
-    phases = cast("list[object]", raw_phases) if isinstance(raw_phases, list) else []
-    for phase in phases:
-        if isinstance(phase, dict):
-            phase_dict = cast("dict[str, object]", phase)
-            if phase_dict.get("active") is True:
-                return str(phase_dict.get("id"))
-    return None
-
-
 _MAX_FILE_NAME_BYTES = 200
 
 
@@ -295,7 +278,8 @@ class TicketsStage:
             guard.read_text(self.folder.spec_lock_dir / self.frozen_version / "project-state.md")
             or ""
         )
-        active_phase = _active_phase_from_yaml(phasing_text)
+        active = parse_phasing(phasing_text).active
+        active_phase = active.id if active else None
         base_files = {
             "concept.md": frozen.concept_text,
             "guidelines.md": frozen.guidelines_text,

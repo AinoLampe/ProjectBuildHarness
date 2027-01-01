@@ -3,7 +3,6 @@ the concept in a fresh context (no brainstorming history — the stage's only
 input is `concept.md`), then consolidate, with the concept winning any
 conflict."""
 
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +23,7 @@ from harness.concept_change import (
 from harness.contracts import CheckCommands, ConsolidationVerdict, parse_structured
 from harness.core.clock import Clock
 from harness.core.errors import StageError
+from harness.core.markdown import YAML_FENCE_RE
 from harness.folder import ProjectFolder
 from harness.journal import DecisionRecord, record_decision
 from harness.prompts import DEFAULT_TEMPLATE_VERSION, render_prompt
@@ -42,13 +42,14 @@ def parse_consolidation(
     return parse_structured(text, ConsolidationVerdict, re_ask=re_ask, task=task)
 
 
-_YAML_FENCE_RE = re.compile(r"```ya?ml\s*\n(.*?)```", re.DOTALL)
+class NoChecksBlock(StageError):
+    """The guidelines have no `checks:` block at all."""
 
 
 def extract_check_commands(guidelines_md: str) -> CheckCommands:
     """The `checks:` block of the guidelines as a validated `CheckCommands`
     (T-700). Pure; `StageError` when the block is missing or invalid."""
-    for match in _YAML_FENCE_RE.finditer(guidelines_md):
+    for match in YAML_FENCE_RE.finditer(guidelines_md):
         try:
             loaded: object = yaml.safe_load(match.group(1))
         except yaml.YAMLError as exc:
@@ -59,7 +60,7 @@ def extract_check_commands(guidelines_md: str) -> CheckCommands:
                 return CheckCommands.model_validate(checks)
             except ValidationError as exc:
                 raise StageError(f"the guidelines' `checks:` block is invalid: {exc}") from exc
-    raise StageError("the guidelines contain no fenced YAML block with a `checks:` key")
+    raise NoChecksBlock("the guidelines contain no fenced YAML block with a `checks:` key")
 
 
 def render_checks_yaml(checks: CheckCommands) -> str:
@@ -76,10 +77,8 @@ def sync_checks_yaml(folder: ProjectFolder) -> CheckCommands | None:
         return None
     try:
         checks = extract_check_commands(text)
-    except StageError as exc:
-        if "contain no fenced YAML block" in str(exc):
-            return None
-        raise
+    except NoChecksBlock:
+        return None
     rendered = render_checks_yaml(checks)
     if folder.read_text(folder.spec_checks_yaml, required=False) != rendered:
         folder.write_text(folder.spec_checks_yaml, rendered)

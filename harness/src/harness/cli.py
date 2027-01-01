@@ -62,10 +62,10 @@ from harness.lock import LockFailed, ProjectBusy, project_lock
 from harness.orchestrator import Orchestrator, OrchestratorResult
 from harness.outcome import RunOutcome, execute
 from harness.phase_activation import PhaseRefused, activate_phase
+from harness.phases import check_phasing, sync_phasing
 from harness.processes import stop_on_signals
 from harness.protected import check_interrupted
 from harness.sandbox import Sandbox
-from harness.stages.concept import check_phasing, sync_phasing
 from harness.state import GATE_STAGES, ProjectState, gate_artifacts, read_state
 from harness.workspace import Workspace
 
