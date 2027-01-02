@@ -6,49 +6,13 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 
-import pytest
 from playwright.sync_api import Dialog, Locator, Page, Route, expect
 
 from harness.config import load_config
 from harness.folder import ProjectFolder
 from harness.journal import IncrementRecord, write_increment
-from tests.fakes.configs import UI_CONFIG
-
-CONFIG = UI_CONFIG
-
-
-@pytest.fixture
-def project(tmp_path: Path) -> Path:
-    folder = tmp_path / "project"
-    folder.mkdir()
-    (folder / "harness.config.yaml").write_text(CONFIG, encoding="utf-8")
-    return folder
-
-
-def open_settings(page: Page) -> None:
-    """The page starts on the run area."""
-    page.get_by_role("button", name="Settings", exact=True).click()
-
-
-@pytest.fixture
-def settings(page: Page, project: Path, serve: Callable[[Path], str]) -> Page:
-    page.goto(serve(project))
-    open_settings(page)
-    expect(page.locator('[data-path="models.concept.model"]')).to_have_value("claude-opus-4-8")
-    return page
-
-
-def field(page: Page, path: str) -> Locator:
-    return page.locator(f'[data-path="{path}"]')
-
-
-def save(page: Page) -> None:
-    page.get_by_role("button", name="Save", exact=True).click()
-    expect(page.locator("#status")).to_have_text("No unsaved changes")
-
-
-def group(page: Page, name: str) -> None:
-    page.locator("#nav").get_by_role("button", name=name).click()
+from tests.fakes.browser import apply_preset, field, group, open_settings, save
+from tests.fakes.configs import UI_CONFIG as CONFIG
 
 
 def test_change_model_and_effort_review_and_save(settings: Page, project: Path) -> None:
@@ -208,11 +172,6 @@ def test_leaving_with_unsaved_changes_warns(settings: Page) -> None:
     settings.wait_for_event("close")
 
     assert asked == ["beforeunload"]
-
-
-def apply_preset(page: Page, name: str, picker: str = "#preset") -> None:
-    page.locator(picker).select_option(name)
-    page.locator(f"{picker}-apply").click()
 
 
 def save_as_preset(page: Page, name: str) -> None:

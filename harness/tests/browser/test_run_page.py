@@ -1,62 +1,19 @@
 """The run page in a real browser, with runs that use fake adapters (PBH-32)."""
 
-import os
 import re
-import subprocess
-import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 
-import pytest
-from playwright.sync_api import Dialog, Page, Route, expect
+from playwright.sync_api import Page, Route, expect
 
 from harness.folder import ProjectFolder
 from harness.journal import current_escalations
 from harness.outcome import EXIT_CODES
 from harness.ui import endings
-from tests.fakes.worker_project import INTERACTIVE, ROOT, project
+from tests.fakes.browser import accept
+from tests.fakes.worker_project import INTERACTIVE, project
 
 expect.set_options(timeout=30_000)
-
-
-@pytest.fixture
-def serve_fake(tmp_path: Path) -> Iterator[Callable[..., str]]:
-    """`harness ui` whose runs use the fake worker."""
-    running: list[subprocess.Popen[str]] = []
-
-    def start(root: Path, fake: str = "interview") -> str:
-        home = str(tmp_path / "home")
-        env = os.environ | {
-            "HOME": home,
-            "XDG_CONFIG_HOME": home,
-            "APPDATA": home,
-            "PYTHONPATH": str(ROOT),
-            "FAKE_WORKER": fake,
-        }
-        process = subprocess.Popen(
-            [sys.executable, "-m", "tests.fakes.fake_ui", "ui", "--project", str(root)]
-            + ["--no-browser"],
-            stdout=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            env=env,
-            cwd=ROOT,
-        )
-        running.append(process)
-        assert process.stdout is not None
-        line = process.stdout.readline()
-        found = re.search(r"http://\S+", line)
-        assert found, line
-        return found.group()
-
-    yield start
-    for process in running:
-        process.terminate()
-        process.wait(timeout=30)
-
-
-def accept(dialog: Dialog) -> None:
-    dialog.accept()
 
 
 def test_an_empty_folder_says_what_to_set_up(

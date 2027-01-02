@@ -7,10 +7,9 @@ from typing import Any, cast
 from playwright.sync_api import Dialog, Page, Route, expect
 
 from harness.ui import endings
-from tests.browser.test_run_page import accept, serve_fake
+from tests.fakes.browser import accept
 from tests.fakes.worker_project import INTERACTIVE, project
 
-__all__ = ["serve_fake"]
 expect.set_options(timeout=30_000)
 
 
