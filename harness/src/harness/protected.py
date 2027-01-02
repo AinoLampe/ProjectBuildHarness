@@ -344,8 +344,8 @@ def _open_up(top: Path) -> None:
 
 
 def _is_left_out(root: Path, path: Path, name: str, allowed: Path | None) -> bool:
-    """Whether `path`, relative to `root` the POSIX path `name`, is not one of
-    the protected files."""
+    """Whether `path` is not one of the protected files; `name` is its POSIX path
+    relative to `root`."""
     parts = name.split("/")
     if parts[0] == "spec" and len(parts) > 1 and not is_harness_spec_entry(parts[1]):
         return True  # the project's own `spec/` files (PBH-67)
@@ -357,7 +357,8 @@ def _is_left_out(root: Path, path: Path, name: str, allowed: Path | None) -> boo
 
 
 def _entries_below(root: Path, base: Path) -> Iterator[Path]:
-    """The files below `base` and the links among them; a link is not followed."""
+    """The files below `base` and the links among them. A link is not followed,
+    and the kept copies of reverted files are skipped."""
     for directory, subdirs, names in os.walk(base):
         for entry in list(subdirs):
             child = Path(directory) / entry

@@ -61,7 +61,7 @@ def _declared_phasing(folder: ProjectFolder, config: HarnessConfig) -> Phasing:
 
 
 def _refuse_while_unfinished(folder: ProjectFolder, phasing: Phasing) -> None:
-    """Neither open tickets of the active phase nor an open escalation."""
+    """Refuse while the active phase has open tickets or an escalation is open."""
     active_phase = phasing.active
     if active_phase is not None:
         ticket_ids = [spec.id for spec in load_tickets(folder)]
