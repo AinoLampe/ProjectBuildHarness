@@ -122,7 +122,7 @@ harness/
       anthropic_text.py # Messages API
       claude_code_text.py # text stages through the claude CLI
       coding.py         # CodingAgentAdapter protocol
-      claude_code.py    # implementer through claude -p
+      claude_code.py    # implementer and reviewer through claude -p
       claude_cli.py     # what both CLI adapters share
     ui/                 # harness ui
       server.py         # serves the page on this computer only
@@ -154,10 +154,11 @@ harness/
 
 Rules of the structure:
 
-- Test helpers used by more than one test module live in `tests/fakes`; a test
+- Test helpers used by more than one test module live in `tests/fakes` (fixtures
+  in a `conftest.py`, the shared contract suites in `tests/contract`); a test
   module does not import from another test module.
-- A module does not use another module's private members (names starting with
-  `_`); what is needed elsewhere gets a public name.
+- In `src/`, a module does not use another module's private members (names
+  starting with `_`); what is needed elsewhere gets a public name.
 - Ruff limits the complexity of a function to 12 (`C901`, checked in CI). Split a
   function that exceeds it; an exception is a `# noqa: C901` with the reason on
   the same line, and `src/` holds at most three.
