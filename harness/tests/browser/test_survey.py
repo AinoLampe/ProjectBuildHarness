@@ -10,12 +10,10 @@ from playwright.sync_api import Page, Request, Route, expect
 
 from harness.cli import interactive_ask_user
 from harness.contracts import InterviewAnswers, InterviewRound, OpenQuestions, parse_structured
-from tests.browser.test_run_page import serve_fake
 from tests.fakes.fake_interview import SURVEY_JSON
 from tests.fakes.fake_ui import drive
 from tests.fakes.worker_project import INTERACTIVE, project
 
-__all__ = ["serve_fake"]
 expect.set_options(timeout=30_000)
 
 

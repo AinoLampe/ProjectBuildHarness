@@ -7,10 +7,9 @@ from pathlib import Path
 
 from playwright.sync_api import Locator, Page, expect
 
-from tests.browser.test_run_page import accept, serve_fake
+from tests.fakes.browser import accept
 from tests.fakes.worker_project import INTERACTIVE, project
 
-__all__ = ["serve_fake"]  # the fixture
 expect.set_options(timeout=30_000)
 
 # records what would be shown; shared by reloads, as the real permission is

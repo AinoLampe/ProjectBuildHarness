@@ -7,18 +7,9 @@ import pytest
 from playwright.sync_api import Dialog, Page, expect
 
 from harness.config import load_config
-from tests.browser.test_settings_page import (
-    CONFIG,
-    apply_preset,
-    field,
-    group,
-    open_settings,
-    project,
-    save,
-    settings,
-)
+from tests.fakes.browser import apply_preset, field, group, open_settings, save
+from tests.fakes.configs import UI_CONFIG as CONFIG
 
-__all__ = ["project", "settings"]
 MODEL = "models.{}.model"
 NO_PRESET = "No preset (balanced defaults)"
 

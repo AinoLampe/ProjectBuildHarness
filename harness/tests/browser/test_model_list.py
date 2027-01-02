@@ -5,9 +5,7 @@ from pathlib import Path
 from playwright.sync_api import Page, expect
 
 from harness.config import load_config
-from tests.browser.test_settings_page import field, project, save, settings
-
-__all__ = ["project", "settings"]
+from tests.fakes.browser import field, save
 
 
 def options(page: Page) -> list[str]:
