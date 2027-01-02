@@ -122,7 +122,7 @@ def _unreadable_once(
     script[at:at] = [junk, junk]
 
 
-def _build(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orchestrator:
+def _build(folder: ProjectFolder, config: HarnessConfig, clock: Clock) -> Orchestrator:  # noqa: C901 - one branch per fake mode
     del config, clock
     mode = os.environ.get("FAKE_WORKER", "")
     if mode.endswith("parallel"):

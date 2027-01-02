@@ -13,6 +13,7 @@ import shutil
 import stat
 import sys
 import tempfile
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -342,6 +343,33 @@ def _open_up(top: Path) -> None:
             continue  # reported when a file below it cannot be restored
 
 
+def _is_left_out(root: Path, path: Path, name: str, allowed: Path | None) -> bool:
+    """Whether `path`, relative to `root` the POSIX path `name`, is not one of
+    the protected files."""
+    parts = name.split("/")
+    if parts[0] == "spec" and len(parts) > 1 and not is_harness_spec_entry(parts[1]):
+        return True  # the project's own `spec/` files (PBH-67)
+    if name == _KEPT and path.is_dir() and not is_link(path):
+        return True
+    if name.startswith(f"{_KEPT}/"):
+        return True
+    return allowed is not None and (path == allowed or allowed in path.parents)
+
+
+def _entries_below(root: Path, base: Path) -> Iterator[Path]:
+    """The files below `base` and the links among them; a link is not followed."""
+    for directory, subdirs, names in os.walk(base):
+        for entry in list(subdirs):
+            child = Path(directory) / entry
+            if is_link(child):
+                yield child
+                subdirs.remove(entry)  # `os.walk` would go into a junction
+            elif child.relative_to(root).as_posix() == _KEPT:
+                subdirs.remove(entry)
+        for entry in names:
+            yield Path(directory) / entry
+
+
 def _walk(
     root: Path, allowed: Path | None, dirs: tuple[str, ...] = _DIRS
 ) -> tuple[list[str], list[str]]:
@@ -352,32 +380,16 @@ def _walk(
 
     def add(path: Path) -> None:
         name = path.relative_to(root).as_posix()
-        parts = name.split("/")
-        if parts[0] == "spec" and len(parts) > 1 and not is_harness_spec_entry(parts[1]):
-            return  # the project's own `spec/` files (PBH-67)
-        if name == _KEPT and path.is_dir() and not is_link(path):
-            return
-        if name.startswith(f"{_KEPT}/"):
-            return
-        if allowed is not None and (path == allowed or allowed in path.parents):
-            return
-        (links if is_link(path) else files).append(name)
+        if not _is_left_out(root, path, name, allowed):
+            (links if is_link(path) else files).append(name)
 
     for top in dirs:
         base = root / top
         if is_link(base) or base.is_file():
             add(base)
             continue
-        for directory, subdirs, names in os.walk(base):
-            for entry in list(subdirs):
-                child = Path(directory) / entry
-                if is_link(child):
-                    add(child)
-                    subdirs.remove(entry)  # `os.walk` would go into a junction
-                elif child.relative_to(root).as_posix() == _KEPT:
-                    subdirs.remove(entry)
-            for entry in names:
-                add(Path(directory) / entry)
+        for path in _entries_below(root, base):
+            add(path)
     for name in _FILES:
         if is_link(root / name) or (root / name).is_file():
             add(root / name)
