@@ -2,13 +2,13 @@
 
 import json
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 import pytest
 from typer.testing import CliRunner
 
 from harness import cli
-from harness.outcome import EXIT_CODES
+from harness.outcome import EXIT_CODES, Kind
 from harness.ui import endings
 from harness.ui.form import GROUPS
 from harness.ui.progress import run_log
@@ -187,3 +187,8 @@ def test_the_resolve_command_names_a_ticket_only_if_there_is_one(
 
     command = option["command"]
     assert which in command if which else "--ticket" not in command
+
+
+def test_every_kind_of_ending_has_its_entry() -> None:
+    assert set(endings.ENDINGS) == set(get_args(Kind))
+    assert all(e.headline and e.explanation for e in endings.ENDINGS.values())

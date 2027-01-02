@@ -20,6 +20,25 @@ class GateResponse:
     feedback: str | None = None
 
 
+def checked_response(decision: object, edited: object, feedback: object) -> GateResponse:
+    """The user's reply to an approval request, as it reached the harness from
+    outside. An edit needs the changed text and a rejection needs feedback;
+    `ValueError` says what is missing."""
+    match decision:
+        case "approve":
+            return GateResponse("approve")
+        case "edit":
+            if not isinstance(edited, str) or not edited.strip():
+                raise ValueError("an edit needs the changed text")
+            return GateResponse("edit", edited_artifact=edited)
+        case "reject":
+            if not isinstance(feedback, str) or not feedback.strip():
+                raise ValueError("a rejection needs feedback")
+            return GateResponse("reject", feedback=feedback)
+        case other:
+            raise ValueError(f"unknown decision {other!r}")
+
+
 @dataclass(frozen=True)
 class ApprovalRequest:
     """What the user is asked to decide about."""

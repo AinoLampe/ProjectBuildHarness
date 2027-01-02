@@ -24,7 +24,7 @@ from harness.config import load_config
 from harness.contracts import InterviewAnswers, InterviewRound
 from harness.core.clock import SystemClock, archive_stamp
 from harness.folder import ProjectFolder
-from harness.gates import ApprovalRequest, GateResponse
+from harness.gates import ApprovalRequest, GateResponse, checked_response
 from harness.lock import LockFailed, ProjectBusy, project_lock
 from harness.orchestrator import OrchestratorResult
 from harness.outcome import RunOutcome, execute, outcome_of_error
@@ -136,21 +136,9 @@ class Channel:
 
     def gate(self, request: ApprovalRequest) -> GateResponse:
         def parse(reply: Message) -> GateResponse:
-            match reply.get("decision"):
-                case "approve":
-                    return GateResponse("approve")
-                case "edit":
-                    edited = reply.get("edited_artifact")
-                    if not isinstance(edited, str) or not edited.strip():
-                        raise ValueError("an edit needs the changed text")
-                    return GateResponse("edit", edited_artifact=edited)
-                case "reject":
-                    feedback = reply.get("feedback")
-                    if not isinstance(feedback, str) or not feedback.strip():
-                        raise ValueError("a rejection needs feedback")
-                    return GateResponse("reject", feedback=feedback)
-                case other:
-                    raise ValueError(f"unknown decision {other!r}")
+            return checked_response(
+                reply.get("decision"), reply.get("edited_artifact"), reply.get("feedback")
+            )
 
         return self.ask("approval", "decision", parse, **approval_fields(request))
 

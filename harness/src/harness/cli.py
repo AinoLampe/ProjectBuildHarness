@@ -41,13 +41,11 @@ from harness.gates import ApprovalRequest, GateResponse, apply_gate
 from harness.journal import (
     CLOSING_ACTIONS,
     EscalationRecord,
-    answer_questions,
-    choose_proposal,
+    answer_escalation,
     edited_before_rerun,
     latest_escalation_for,
     open_escalations,
     read_run_log,
-    resolve_escalation,
 )
 from harness.lock import LockFailed, ProjectBusy, project_lock
 from harness.orchestrator import Orchestrator, OrchestratorResult
@@ -675,17 +673,19 @@ def resolve(
         raise typer.Exit(code=1)
     folder = ProjectFolder(project)
     try:
+        answers: list[int | str] | None = None
+        proposal: int | None = None
         if choose:
             asked = latest_escalation_for(folder, ticket)
             if asked is not None and asked.questions:
-                answer_questions(folder, ticket, list(choose), SystemClock().now())
+                answers = list(choose)
             elif len(choose) == 1:
-                choose_proposal(folder, ticket, choose[0], SystemClock().now())
+                proposal = choose[0]
             else:
                 raise ValueError("choose one proposal")
-        else:
-            assert answer is not None
-            resolve_escalation(folder, ticket, answer, SystemClock().now())
+        answer_escalation(
+            folder, ticket, SystemClock().now(), answers=answers, choose=proposal, text=answer or ""
+        )
     except ValueError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc

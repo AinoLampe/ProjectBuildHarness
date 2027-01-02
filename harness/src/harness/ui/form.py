@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from pydantic.fields import FieldInfo
 
 from harness.config import MAX_PARALLEL_SESSIONS_LIMIT, HarnessConfig
+from harness.ui.stages import NAMES
 
 
 @dataclass(frozen=True)
@@ -48,12 +49,14 @@ GROUPS = {
 }
 
 STAGES = (
-    Stage("requirements", "Requirements", "text", "Structures your requirements.", "concept"),
-    Stage("survey", "Survey", "agent", "Reads an existing project.", "review"),
-    Stage("concept", "Concept", "text", "Writes the concept and asks you questions."),
-    Stage("guidelines", "Guidelines", "text", "Writes the coding guidelines."),
-    Stage("tickets", "Tickets", "text", "Splits the concept into tickets."),
-    Stage("implement", "Implement", "agent", "Claude Code writes the code."),
+    Stage(
+        "requirements", NAMES["requirements"], "text", "Structures your requirements.", "concept"
+    ),
+    Stage("survey", NAMES["survey"], "agent", "Reads an existing project.", "review"),
+    Stage("concept", NAMES["concept"], "text", "Writes the concept and asks you questions."),
+    Stage("guidelines", NAMES["guidelines"], "text", "Writes the coding guidelines."),
+    Stage("tickets", NAMES["tickets"], "text", "Splits the concept into tickets."),
+    Stage("implement", NAMES["implement"], "agent", "Claude Code writes the code."),
     Stage("review", "Review", "agent", "Claude Code reviews the code."),
 )
 
