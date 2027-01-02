@@ -337,6 +337,21 @@ _FAILED = {
 }
 
 
+def _report_escalation(folder: ProjectFolder, outcome: RunOutcome) -> None:
+    typer.echo("Escalated — this run needs human input before it can continue:")
+    for warning in outcome.messages:
+        typer.echo(f"  - {warning}")
+    for escalation in open_escalations(folder):
+        # several can be open: whose findings and proposals follow
+        typer.echo(f"  [{escalation.kind}] {escalation.ticket or 'run'}:")
+        _echo_escalation_detail(escalation)
+    typer.echo(
+        "Run `harness status --project <dir>` to see open escalations, then "
+        "`harness resolve --project <dir> --ticket <id> --answer ...` (or `--choose N` "
+        "to pick a numbered proposal, or once per question) to answer one."
+    )
+
+
 def _report(folder: ProjectFolder, project: Path, outcome: RunOutcome) -> None:
     if outcome.kind in _FAILED:
         typer.echo(f"Stopped — {_FAILED[outcome.kind]}:", err=True)
@@ -360,18 +375,7 @@ def _report(folder: ProjectFolder, project: Path, outcome: RunOutcome) -> None:
         return
 
     if outcome.kind == "escalation":
-        typer.echo("Escalated — this run needs human input before it can continue:")
-        for warning in outcome.messages:
-            typer.echo(f"  - {warning}")
-        for escalation in open_escalations(folder):
-            # several can be open: whose findings and proposals follow
-            typer.echo(f"  [{escalation.kind}] {escalation.ticket or 'run'}:")
-            _echo_escalation_detail(escalation)
-        typer.echo(
-            "Run `harness status --project <dir>` to see open escalations, then "
-            "`harness resolve --project <dir> --ticket <id> --answer ...` (or `--choose N` "
-            "to pick a numbered proposal, or once per question) to answer one."
-        )
+        _report_escalation(folder, outcome)
         return
 
     if outcome.messages:
